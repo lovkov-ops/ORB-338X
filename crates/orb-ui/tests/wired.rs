@@ -2147,3 +2147,54 @@ fn the_history_keeps_100_steps_and_a_song_opened_forgets_it() {
     h.calls(2);
     assert!(!h.app.undo.can_undo() && !h.app.undo.can_redo());
 }
+
+/// (this fork) In pitch mode Shift changes nothing: the key is heard while the song is
+/// stopped, Shift held or not.
+#[test]
+fn a_shift_click_on_a_key_in_pitch_mode_is_heard() {
+    let mut h = Harness::new();
+    h.click_at(Harness::center("tb303_1.pitch_button"));
+    h.move_to(Harness::center("tb303_1.key7"));
+    h.down(Modifiers::SHIFT);
+    h.up();
+    h.calls(1);
+    assert_eq!(h.app.panel.synth[0].patterns[0][0].note, 7);
+    assert!(h.audio.preview_position().is_some());
+}
+
+/// (this fork) Undo and Redo bring back the tempo and the loop, in the panel and in the
+/// engine; play, the position and record are no steps.
+#[test]
+fn undo_brings_back_the_tempo_and_the_loop() {
+    let mut h = Harness::new();
+    h.click("transport.mode");
+    h.calls(2);
+    let first = h.snap();
+    let steps = h.app.undo.len();
+    h.click("transport.tempo_up");
+    h.click("transport.loop");
+    h.click("transport.loop_start_up");
+    h.calls(2);
+    let last = h.snap();
+    assert_eq!(h.app.undo.len(), steps + 3);
+    assert_eq!(last.tempo, first.tempo + 1000);
+    assert_ne!(last.loop_on, first.loop_on);
+    assert_ne!(last.loop_start, first.loop_start);
+    for _ in 0..3 {
+        h.app.undo();
+    }
+    h.calls(3);
+    let at = |s: &Snapshot| (s.tempo, s.loop_on, s.loop_start, s.loop_end);
+    assert_eq!(at(&h.snap()), at(&first));
+    assert_eq!(h.app.panel.transport.tempo, first.tempo as i32);
+    for _ in 0..3 {
+        h.app.redo();
+    }
+    h.calls(3);
+    assert_eq!(at(&h.snap()), at(&last));
+    h.click("transport.play");
+    h.calls(2);
+    h.click("transport.stop");
+    h.calls(2);
+    assert_eq!(h.app.undo.len(), steps + 3, "play and stop are no steps");
+}

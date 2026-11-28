@@ -852,6 +852,11 @@ impl App {
         self.close_if_allowed(&ctx);
     }
 
+    /// Whether a key of the computer keyboard holds a panel button down (it may repeat).
+    pub(crate) fn any_key_held(&self) -> bool {
+        !self.holds.is_empty()
+    }
+
     /// The computer keyboard (`keys`): a key press acts like a mouse press on its button, a
     /// held repeat button keeps repeating, and the button shows pressed while the key is down.
     /// Auto-repeat events and keys with Ctrl or Cmd (the menu's shortcuts) are ignored, as the
@@ -1064,8 +1069,9 @@ impl App {
                             if !(shift && self.panel.shift_press(&c.id)) {
                                 self.panel.press(&c.id, now);
                                 // a 303 key with Shift held (this fork): its note is written
-                                // but not heard, as a Shift click on a drum's name
-                                if shift && c.section.starts_with("tb303_") {
+                                // but not heard, as a Shift click on a drum's name; in pitch
+                                // mode (not heard at any time) Shift changes nothing
+                                if shift && self.panel.audition.is_some_and(|a| a.3) {
                                     self.panel.audition = None;
                                 }
                             }

@@ -354,9 +354,9 @@ impl Default for Panel {
 }
 
 /// This fork: the panel's side of what the Edit menu's Undo and Redo bring back (undo.rs):
-/// every control's setting, the effects' slots, SOLO and MUTE, Vintage and the rows' on/off.
-/// Not the transport, the pattern selection or the views (FLIP, the COMP faces, the edit
-/// step, pitch mode); the patterns' data is the link's.
+/// every control's setting, the effects' slots, SOLO and MUTE, Vintage, the rows' on/off, the
+/// tempo and the loop. Not the rest of the transport, the pattern selection or the views (FLIP, the
+/// COMP faces, the edit step, pitch mode); the patterns' data is the link's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edits {
     knobs: HashMap<String, i32>,
@@ -375,16 +375,23 @@ pub struct Edits {
     drum_mute: [[bool; 12]; 2],
     vintage: bool,
     enabled: [bool; 4],
+    tempo: i32,
+    looping: bool,
+    /// The loop's start and end.
+    loop_at: [i32; 2],
 }
 
 impl Edits {
-    /// The one knob or fader whose setting is all that differs from `other`, if so (a drag,
-    /// a turn of the wheel: one step of the undo history however many frames it takes).
+    /// The one knob or fader (or the tempo, or the loop's place) whose setting is all that differs
+    /// from `other`, if so (a drag, a turn of the wheel: one step of the undo history however
+    /// many frames it takes).
     pub fn one_control_from(&self, other: &Edits) -> Option<String> {
         let rest = |e: &Edits| {
             let mut e = e.clone();
             e.knobs.clear();
             e.faders.clear();
+            e.tempo = 0;
+            e.loop_at = [0; 2];
             e
         };
         if rest(self) != rest(other) {
@@ -399,9 +406,11 @@ impl Edits {
                     .iter()
                     .filter(|(id, v)| other.faders.get(*id) != Some(v)),
             )
-            .map(|(id, _)| id);
+            .map(|(id, _)| id.as_str())
+            .chain((self.tempo != other.tempo).then_some("transport.tempo"))
+            .chain((self.loop_at != other.loop_at).then_some("transport.loop_at"));
         match (changed.next(), changed.next()) {
-            (Some(id), None) => Some(id.clone()),
+            (Some(id), None) => Some(id.to_string()),
             _ => None,
         }
     }
@@ -764,6 +773,9 @@ impl Panel {
             drum_mute: self.drum_mute,
             vintage: self.vintage,
             enabled: std::array::from_fn(|r| self.rows[r].enabled),
+            tempo: self.transport.tempo,
+            looping: self.transport.looping,
+            loop_at: [self.transport.loop_start, self.transport.loop_end],
         }
     }
 
@@ -841,6 +853,20 @@ impl Panel {
                 self.rows[r].enabled = e.enabled[r];
                 self.set_event(&format!("pattern{}.on", r + 1), e.enabled[r] as i32);
             }
+        }
+        if self.transport.tempo != e.tempo {
+            self.transport.tempo = e.tempo;
+            self.set_event("transport.tempo", e.tempo);
+        }
+        if self.transport.looping != e.looping {
+            self.transport.looping = e.looping;
+            self.set_event("transport.loop", e.looping as i32);
+        }
+        // `{12, start}` then `{16, end}`, as the loop's arrows send them
+        if [self.transport.loop_start, self.transport.loop_end] != e.loop_at {
+            [self.transport.loop_start, self.transport.loop_end] = e.loop_at;
+            self.set_event("transport.loop_start", e.loop_at[0]);
+            self.set_event("transport.loop_end", e.loop_at[1]);
         }
     }
 

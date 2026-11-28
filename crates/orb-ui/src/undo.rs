@@ -1,11 +1,12 @@
 //! This fork: the Edit menu's Undo and Redo (Cmd+Z, Shift+Cmd+Z; Ctrl elsewhere) of every edit
-//! of the song: the controls, the patterns, the effects' slots, SOLO and MUTE, the LFOs'
-//! buttons. Not the transport, the pattern selection, the views, the song mode's recorded
+//! of the song: the controls, the patterns, the effects' slots, SOLO and MUTE, the tempo, the
+//! loop, the LFOs' buttons and the GENERATE menu's choices. Not play, stop, the position and
+//! record, the pattern selection, the views, the song mode's recorded
 //! changes, or opening a song, a mod or a kit (opening a song or a mod forgets the history).
 //!
 //! A frame with input keeps the state from before it ([`State`]); at the frame's end a state
-//! that differs is one step of the history, but a knob's or a fader's drag (or its turns of the
-//! wheel, its arrow keys) is one step however long it takes. Undo and Redo send the engine
+//! that differs is one step of the history, but a knob's or a fader's drag (or a held
+//! arrow of the tempo or the loop) is one step however long it takes. Undo and Redo send the engine
 //! only what differs, as the controls' own changes would, so a song that plays goes on.
 
 use eframe::egui::{self, Ui};
@@ -13,6 +14,7 @@ use eframe::egui::{self, Ui};
 use crate::app::App;
 use crate::lfo::Mode;
 use crate::model::{Edits, Event};
+use crate::scale::ScaleKeys;
 
 /// How many steps the history keeps.
 pub const LIMIT: usize = 100;
@@ -26,7 +28,18 @@ pub struct State {
     panel: Edits,
     /// The link's pattern arrays (every pattern of the four rows); empty without a player.
     patterns: [Vec<u8>; 4],
+    menus: Menus,
+}
+
+/// The part of a [`State`] the app keeps, which sends the engine nothing: the LFOs' buttons
+/// and the GENERATE menu's choices (its scale and key, its rows' buttons).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Menus {
     lfo_mode: [[Mode; 5]; 2],
+    scale_keys: ScaleKeys,
+    op_sel: [[[bool; 5]; 2]; 3],
+    op_done: [[bool; 2]; 3],
+    generated: [bool; 2],
 }
 
 /// The undo and redo steps.
@@ -75,7 +88,7 @@ impl History {
     }
 }
 
-/// Whether a frame's input may edit: a click, a key, the wheel, a held button.
+/// Whether a frame's input may edit: a click, a key, a held button.
 fn has_input(i: &egui::InputState) -> bool {
     i.pointer.any_down()
         || i.events.iter().any(|e| {
@@ -106,7 +119,13 @@ impl App {
                 .as_ref()
                 .map(|l| l.patterns().clone())
                 .unwrap_or_default(),
-            lfo_mode: self.lfo_mode,
+            menus: Menus {
+                lfo_mode: self.lfo_mode,
+                scale_keys: self.scale_keys,
+                op_sel: self.op_sel,
+                op_done: self.op_done,
+                generated: self.generated,
+            },
         }
     }
 
@@ -114,7 +133,7 @@ impl App {
     pub(crate) fn undo_frame_start(&mut self, ui: &Ui) {
         self.undo.edited = false;
         self.undo.before = None;
-        if ui.input(has_input) {
+        if ui.input(has_input) || self.any_key_held() {
             self.undo.before = Some(self.undo_state());
         }
     }
@@ -126,14 +145,14 @@ impl App {
             return;
         };
         let after = self.undo_state();
-        let lfo = after.lfo_mode != before.lfo_mode;
-        if after == before || !(self.undo.edited || lfo) {
+        let menus = after.menus != before.menus;
+        if after == before || !(self.undo.edited || menus) {
             return;
         }
         let one = after
             .panel
             .one_control_from(&before.panel)
-            .filter(|_| after.patterns == before.patterns && !lfo);
+            .filter(|_| after.patterns == before.patterns && !menus);
         let same = match (&one, &self.undo.group) {
             (Some(id), Some((g, t))) => {
                 id == g && (self.panel.held.as_deref() == Some(id) || now - t < SAME_STEP)
@@ -182,7 +201,13 @@ impl App {
 
     /// Brings `s` back, sending the engine what differs.
     fn restore_state(&mut self, s: &State) {
-        self.lfo_mode = s.lfo_mode;
+        self.lfo_mode = s.menus.lfo_mode;
+        self.scale_keys = s.menus.scale_keys;
+        self.op_sel = s.menus.op_sel;
+        self.op_done = s.menus.op_done;
+        self.generated = s.menus.generated;
+        // an open list's items may no longer be the ones offered
+        self.generate_list = None;
         self.panel.restore(&s.panel);
         // an LFO that runs moves around the knob's value brought back
         for c in crate::layout::controls() {

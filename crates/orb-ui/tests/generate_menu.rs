@@ -536,3 +536,18 @@ fn reset_puts_the_menu_back_as_it_starts_and_keeps_the_pattern() {
     assert!(h.app.can_undo(0, false));
     assert_eq!(h.app.generate_open(), Some(0));
 }
+
+/// (this fork) Edit > Undo and Redo bring back the menu's scale and key.
+#[test]
+fn edit_undo_brings_back_the_scale_and_the_key() {
+    let mut h = Harness::new();
+    h.click_at(button(0));
+    let none = *h.app.scale_keys();
+    h.choose_scale(0, "IONIAN");
+    let chosen = *h.app.scale_keys();
+    assert_ne!(none, chosen);
+    h.app.undo();
+    assert_eq!(*h.app.scale_keys(), none);
+    h.app.redo();
+    assert_eq!(*h.app.scale_keys(), chosen);
+}
