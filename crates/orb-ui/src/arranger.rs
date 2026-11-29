@@ -14,12 +14,22 @@
 //! - The machine with the focus is the chosen one: its icon is green. A click on a machine's icon
 //!   or on one of its cells chooses it and opens its picker; an open picker is always the chosen
 //!   machine's, also when it is chosen elsewhere on the panel.
+//! - A click on a cell is also where the song starts to play ([`crate::model::Transport::start`]):
+//!   stopped, the position goes there; playing, it plays on, and Stop goes there. Stop again goes
+//!   to the song's start, as ever.
 //! - A drag from a cell with a pattern repeats it over the cells it crosses.
 //! - A double click empties the cell, a Shift drag all the cells it crosses.
-//! - A Shift click on a cell (or an effect's lane) zooms: four bars from that one, their sixteen
-//!   steps each, and the row's parameters a song can move (`automation.rs`) in a list at the left.
-//!   A click in the list chooses one (green), whose changes the song has are the green line; the
-//!   icons choose the row. A Shift click on the steps, or Escape, goes back to the patterns.
+//! - A Shift click on a cell (or an effect's lane) zooms: three bars, that one in the middle (the
+//!   song's first bar at the left), their sixteen steps each, and the row's parameters a song can
+//!   move (`automation.rs`) in a list at the left. A click in the list chooses one (green), whose
+//!   changes the song has are the green line; the icons choose the row. A Shift click on the steps,
+//!   or Escape, goes back to the patterns. A double click in the list takes all the parameter's
+//!   automation away, the points and what was recorded: it stays at its value at the start.
+//! - On the zoomed steps a press puts a point of the chosen parameter at the step, a drag moves it
+//!   (its value shows), a double click on it takes it away. The values go from point to point in a
+//!   line, to the first one from the song's start; after the last one they stay. An Option drag up
+//!   or down bends the line it starts in, an Option double click straightens it. A switch's values
+//!   do not move in between.
 //! - A double click on a machine's icon empties its whole row; on an effect's it switches the
 //!   effect. A row that is off (its channel muted, its effect off) is dim.
 //! - The wheel moves the rows up and down, and the bars with Shift or sideways; the bar under the
@@ -36,7 +46,9 @@ use eframe::egui::{
 use orb_engine::seq::{ARRANGE_BARS, EMPTY};
 
 use crate::app::{App, FX_NAMES, View, paint_part};
-use crate::automation::{Param, curve, params};
+use crate::automation::{
+    BEND, Key as LaneKey, Lane, Param, Point, STEP, Shape, curve, params, put, shift, take,
+};
 use crate::model::BAR;
 use crate::palette::{BG, INK, INK_DIM};
 
@@ -63,19 +75,23 @@ const HTHUMB: f32 = 24.0;
 const VBAR: (f32, f32, f32, f32) = (286.5, 2.0, 1.0, 43.0);
 /// The zoomed view: the bars it shows, the list's box, its first line, its lines, its scrollbar;
 /// the steps' place, a step's, a beat's and a bar's width.
-pub const ZOOM_BARS: usize = 4;
+pub const ZOOM_BARS: usize = 3;
 const LIST: (f32, f32, f32, f32) = (302.0, 2.0, 32.0, 43.0);
 const LIST_Y: f32 = 3.0;
 const LIST_DY: f32 = 5.0;
 pub const LIST_ROWS: usize = 8;
 const LIST_BAR_X: f32 = 331.0;
 const STEP_X: f32 = 336.1;
-const STEP_W: f32 = 3.0;
-const STEP_DX: f32 = 4.0;
-const BEAT_DX: f32 = 17.0;
-const BAR_DX: f32 = 68.0;
+const STEP_W: f32 = 4.4;
+const STEP_DX: f32 = 5.4;
+const BEAT_DX: f32 = 22.5;
+const BAR_DX: f32 = 90.0;
 /// The line's highest and lowest place.
 const LINE_Y: (f32, f32) = (4.0, 43.0);
+/// How near a press takes hold of a point, a point's radius, an Option drag's bend a pixel.
+const POINT_HIT: f32 = 3.0;
+const POINT_R: f32 = 1.55;
+const BEND_DRAG: f32 = 4.0;
 /// The picker: its size, where its left is from its cell's, its top, its keys.
 const PICK_W: f32 = 160.0;
 const PICK_H: f32 = 112.0;
@@ -136,6 +152,10 @@ enum Grab {
     /// The zoomed view: a Shift press on its steps, a press in its list (a line of it), on the
     /// list's scrollbar (where on the thumb).
     Steps,
+    /// A point of the chosen parameter that moves with the pointer, and where on it.
+    Point(usize, Vec2),
+    /// The line to a point, bent by the pointer: the place it started at and its bend there.
+    Bend(usize, f32, i8),
     List(usize),
     ListBar(f32),
     /// A row's icon.
@@ -171,6 +191,11 @@ pub struct Arranger {
     /// Each row's chosen parameter (its control) and its list's first line.
     chosen: [Option<String>; ROWS],
     list_top: [usize; ROWS],
+    /// The point pressed last and when, and the line (an Option press), for a double click.
+    clicked_point: Option<(usize, f64)>,
+    clicked_line: Option<(usize, f64)>,
+    /// The list's line clicked last (its row, its number) and when.
+    clicked_param: Option<((usize, usize), f64)>,
 }
 
 impl App {
@@ -180,8 +205,10 @@ impl App {
     pub fn set_mode(&mut self, pos: u8) {
         let song = self.panel.transport.song_mode;
         if pos == 0 {
+            self.panel.transport.start = None;
             if song {
                 self.panel.set_switch("transport.mode", 0);
+                self.start_values(false);
             }
             return;
         }
@@ -198,15 +225,56 @@ impl App {
             self.undo_follow_cells();
         }
         if !song {
+            // the song starts with the knobs' values, not with where an LFO has them now
+            self.lfo_pause();
             self.panel.set_switch("transport.mode", 1);
+            self.start_values(true);
         }
         self.panel.transport.arranger = pos == 2;
+        self.panel.transport.start = None;
         if pos == 2 {
             self.arranger.pick = None;
             self.arranger.grab = None;
             self.arranger.zoom = None;
             self.show_position();
         }
+    }
+
+    /// Between the modes' settings and the song's start, where there are points (the others are
+    /// the engine's): the song's become the panel's (`to_song`), or the panel's the song's.
+    fn start_values(&mut self, to_song: bool) {
+        let all: Vec<Param> = (0..ROWS)
+            .flat_map(|r| params(r, &self.panel.slots))
+            .collect();
+        for par in all {
+            let key = (par.device.id(), par.ctrl);
+            let now = self.value_of(&par);
+            let Some(link) = &mut self.link else {
+                return;
+            };
+            let Some(lane) = link.lanes().get(&key) else {
+                continue;
+            };
+            let start = crate::automation::value_at(&lane.under, 0);
+            link.forward(&mut self.panel);
+            if !to_song {
+                link.send_value(&par.id, start);
+                self.panel.adopt(&par.id, i32::from(start));
+                self.lfo_around(&par.id, start);
+            } else if link.set_start(key, now) {
+                self.doc.modified = true;
+            }
+        }
+    }
+
+    /// A parameter's value on the panel.
+    fn value_of(&self, par: &Param) -> u8 {
+        // an insert's amount is its knob's
+        let v = match par.id.strip_suffix("_wet") {
+            Some(knob) => Some(crate::behavior::knob_send(self.panel.knob(knob)) as u8),
+            None => self.panel.value(&par.id),
+        };
+        v.unwrap_or(par.min)
     }
 
     /// The arranger's view (its scroll, the cell its picker is for).
@@ -294,12 +362,16 @@ impl App {
         }
     }
 
-    /// Shows the zoomed view of `row` from bar `bar`.
+    /// Shows the zoomed view of `row` with bar `bar` in its middle (the song's first bar is
+    /// its first).
     pub fn zoom(&mut self, row: usize, bar: usize) {
         self.arranger.pick = None;
         self.arranger.clicked = None;
         self.arranger.clicked_head = None;
-        self.arranger.zoom = Some(bar.min(ARRANGE_BARS - ZOOM_BARS));
+        self.arranger.zoom = Some(
+            bar.saturating_sub(ZOOM_BARS / 2)
+                .min(ARRANGE_BARS - ZOOM_BARS),
+        );
         self.choose_lane(row);
     }
 
@@ -307,7 +379,7 @@ impl App {
     pub fn unzoom(&mut self) {
         if let Some(bar) = self.arranger.zoom.take() {
             let left = self.arranger.left;
-            if !(left..left + SHOWN_BARS).contains(&bar) {
+            if !(left..left + SHOWN_BARS).contains(&(bar + ZOOM_BARS / 2)) {
                 self.arranger.left = bar.min(ARRANGE_BARS - SHOWN_BARS);
             }
         }
@@ -340,12 +412,155 @@ impl App {
         }
     }
 
+    /// A click on line `i` of the list chooses its parameter, a second one soon after takes away
+    /// everything the song moves it to.
+    fn click_param(&mut self, i: usize, now: f64) {
+        let here = (self.arranger.lane, i);
+        let last = self.arranger.clicked_param.take();
+        self.choose_param(i);
+        if last.is_some_and(|(at, t)| at == here && now - t < DOUBLE) {
+            self.clear_param();
+        } else {
+            self.arranger.clicked_param = Some((here, now));
+        }
+    }
+
+    /// Takes away the chosen parameter's automation, its points and what was recorded, in the
+    /// whole song, an edit of it (Undo has it): it stays at its value at the song's start.
+    pub fn clear_param(&mut self) {
+        let (Some(key), Some(par)) = (self.lane_key(), self.lane_param()) else {
+            return;
+        };
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        self.undo.drawing();
+        link.forward(&mut self.panel);
+        if let Some(start) = link.clear_lane(key) {
+            self.lfo_around(&par.id, start);
+            self.undo.edited = true;
+            self.doc.modified = true;
+        }
+    }
+
     /// What the song moves the chosen parameter to.
     pub fn lane_curve(&self) -> Vec<(i32, u8)> {
         match (self.lane_param(), &self.link) {
             (Some(p), Some(link)) => curve(&link.loaded_tracks()[p.device as usize], p.ctrl),
             _ => Vec::new(),
         }
+    }
+
+    /// The chosen parameter's lane's key.
+    fn lane_key(&self) -> Option<LaneKey> {
+        self.lane_param().map(|p| (p.device.id(), p.ctrl))
+    }
+
+    /// The chosen parameter's lane, if it has points.
+    pub fn lane(&self) -> Option<&Lane> {
+        self.link.as_ref()?.lanes().get(&self.lane_key()?)
+    }
+
+    /// The chosen parameter's points.
+    pub fn points(&self) -> &[Point] {
+        self.lane().map_or(&[], |l| &l.points)
+    }
+
+    /// The chosen parameter's points become `points`, an edit of the song (Undo has it).
+    pub fn set_points(&mut self, points: &[Point]) {
+        let (Some(key), Some(par)) = (self.lane_key(), self.lane_param()) else {
+            return;
+        };
+        if points == self.points() {
+            return;
+        }
+        let start = self.value_of(&par);
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        link.forward(&mut self.panel);
+        if link.set_points(key, points, start) {
+            self.undo.edited = true;
+            self.doc.modified = true;
+        }
+    }
+
+    /// Where in the zoomed view a tick and a value of the chosen parameter are (panel pixels).
+    pub fn point_at(&self, tick: i32, value: f32) -> Pos2 {
+        let first = self.arranger.zoom.unwrap_or(0);
+        let x = STEP_X + BAR_DX * (tick as f32 / BAR as f32 - first as f32);
+        let (lo, hi) = (self.lane_param()).map_or((0, 127), |p| (p.min, p.max));
+        let part = (value - f32::from(lo)) / f32::from(hi - lo).max(1.0);
+        let y = LINE_Y.1 - (LINE_Y.1 - LINE_Y.0) * part.clamp(0.0, 1.0);
+        Pos2::new(x, y)
+    }
+
+    /// The tick (a step's) and the value at a place of the zoomed view, inside it.
+    fn place_at(&self, p: Pos2) -> (i32, u8) {
+        let first = self.arranger.zoom.unwrap_or(0) as i32;
+        let steps = ((p.x - STEP_X) / BAR_DX * 16.0).round() as i32;
+        let tick = first * BAR + steps.clamp(0, 16 * ZOOM_BARS as i32 - 1) * STEP;
+        let (lo, hi) = (self.lane_param()).map_or((0, 127), |p| (p.min, p.max));
+        let part = ((LINE_Y.1 - p.y) / (LINE_Y.1 - LINE_Y.0)).clamp(0.0, 1.0);
+        let value = f32::from(lo) + part * f32::from(hi - lo);
+        (tick, value.round() as u8)
+    }
+
+    /// The point at a place of the zoomed view.
+    fn point_under(&self, p: Pos2) -> Option<usize> {
+        let from = |q: &Point| self.point_at(q.tick, f32::from(q.value)).distance(p);
+        let (i, q) =
+            (self.points().iter().enumerate()).min_by(|a, b| from(a.1).total_cmp(&from(b.1)))?;
+        (from(q) <= POINT_HIT).then_some(i)
+    }
+
+    /// A press on the zoomed view's steps.
+    fn press_steps(&mut self, p: Pos2, shift: bool, alt: bool, now: f64) -> Option<Grab> {
+        if shift {
+            return Some(Grab::Steps);
+        }
+        let par = self.lane_param()?;
+        self.undo.drawing();
+        let (last, line) = (
+            self.arranger.clicked_point.take(),
+            self.arranger.clicked_line.take(),
+        );
+        let again = |l: Option<(usize, f64)>, i| l.is_some_and(|(j, t)| j == i && now - t < DOUBLE);
+        let mut points = self.points().to_vec();
+        if alt {
+            let x = (p.x - STEP_X) / BAR_DX + self.arranger.zoom.unwrap_or(0) as f32;
+            let i = self.lane()?.next((x.max(0.0) * BAR as f32) as i32)?;
+            if par.max - par.min == 1 {
+                return None;
+            }
+            if again(line, i) {
+                points[i].shape = Shape::Line(0);
+                self.set_points(&points);
+                return None;
+            }
+            self.arranger.clicked_line = Some((i, now));
+            let bend = match points[i].shape {
+                Shape::Line(b) => b,
+                _ => 0,
+            };
+            return Some(Grab::Bend(i, p.y, bend));
+        }
+        if let Some(i) = self.point_under(p) {
+            if again(last, i) {
+                take(&mut points, i);
+                self.set_points(&points);
+                return None;
+            }
+            self.arranger.clicked_point = Some((i, now));
+            let at = self.point_at(points[i].tick, f32::from(points[i].value));
+            return Some(Grab::Point(i, at - p));
+        }
+        let (tick, value) = self.place_at(p);
+        let i = put(&mut points, tick, value, par.max - par.min == 1);
+        self.set_points(&points);
+        // a second click there takes it away again, unless it found no room
+        self.arranger.clicked_point = Some((i, now));
+        (self.points().len() == points.len()).then_some(Grab::Point(i, Vec2::ZERO))
     }
 
     /// Where line `n` (0..[`LIST_ROWS`]) of the zoomed view's list is (panel pixels).
@@ -506,7 +721,14 @@ impl App {
                         self.move_grab(p);
                         self.release(now);
                     } else if over && r.rect.contains(pos) {
-                        self.arranger.grab = self.grab_at(p, modifiers.shift);
+                        let steps = self.arranger.zoom.is_some()
+                            && p.x >= LIST.0 + LIST.2
+                            && p.y < HBAR.1 - 1.5;
+                        self.arranger.grab = if steps {
+                            self.press_steps(p, modifiers.shift, modifiers.alt, now)
+                        } else {
+                            self.grab_at(p, modifiers.shift)
+                        };
                     }
                 }
                 egui::Event::PointerMoved(pos) => self.move_grab(view.to_panel(pos)),
@@ -543,6 +765,28 @@ impl App {
                     click,
                     shift,
                 });
+            }
+            Some(Grab::Point(i, on)) => {
+                let (tick, value) = self.place_at(p + on);
+                let mut points = self.points().to_vec();
+                if i < points.len() {
+                    shift(&mut points, i, tick, value);
+                    if points != self.points() {
+                        self.arranger.clicked_point = None;
+                        self.set_points(&points);
+                    }
+                }
+            }
+            Some(Grab::Bend(i, y, from)) => {
+                let mut points = self.points().to_vec();
+                let bend = f32::from(from) + (y - p.y) * BEND_DRAG;
+                let most = f32::from(BEND);
+                let shape = Shape::Line(bend.clamp(-most, most).round() as i8);
+                if (p.y - y).abs() >= 0.5 && i < points.len() && points[i].shape != shape {
+                    points[i].shape = shape;
+                    self.arranger.clicked_line = None;
+                    self.set_points(&points);
+                }
             }
             Some(Grab::ListBar(on)) => {
                 let (_, room) = self.list_top();
@@ -598,7 +842,7 @@ impl App {
             }
             Some(Grab::Lane(row, bar)) => self.zoom(row, bar),
             Some(Grab::Steps) => self.unzoom(),
-            Some(Grab::List(n)) => self.choose_param(n),
+            Some(Grab::List(n)) => self.click_param(n, now),
             // zoomed, an icon only chooses its row
             Some(Grab::Head(row)) if self.arranger.zoom.is_some() => self.choose_lane(row),
             Some(Grab::Head(row)) => {
@@ -653,9 +897,6 @@ impl App {
             return Some(Grab::Head(self.cell_at(p).0));
         }
         if self.arranger.zoom.is_some() {
-            if p.x >= LIST.0 + LIST.2 {
-                return shift.then_some(Grab::Steps);
-            }
             if p.x >= LIST_BAR_X {
                 let (y, h) = self.list_thumb()?;
                 let on = if (y..y + h).contains(&p.y) {
@@ -721,7 +962,7 @@ impl App {
     }
 
     /// A click on a cell opens its picker, a second one soon after empties it (the picker is
-    /// then open only if it was before both).
+    /// then open only if it was before both). The song plays from the cell's bar.
     fn click_cell(&mut self, row: usize, bar: usize, now: f64) {
         let first = (self.arranger.clicked)
             .filter(|&(r, b, t, _)| (r, b) == (row, bar) && now - t < DOUBLE);
@@ -733,6 +974,7 @@ impl App {
             self.arranger.clicked = None;
         } else {
             let opens = self.arranger.pick.is_none();
+            self.panel.start_at(bar);
             self.panel.focus = row;
             self.arranger.pick = Some((row, bar));
             self.arranger.clicked = Some((row, bar, now, opens));
@@ -908,18 +1150,73 @@ impl App {
                     p.rect_filled(view.rect(x, y, STEP_W, CELL_H), round(1.5), fill);
                 }
             }
-            let at = view.rect(STEP_X + BAR_DX * bar as f32 + 33.0, ROW_Y, 0.0, CELL_H);
+            let at = view.rect(
+                STEP_X + BAR_DX * (bar as f32 + 0.5) - 0.5,
+                ROW_Y,
+                0.0,
+                CELL_H,
+            );
             let n = (first + bar + 1).to_string();
             paint_word(ui, at.center(), Align2::CENTER_CENTER, &n, 5.0, INK_DIM, k);
         }
         let Some(par) = chosen else { return };
-        let events = self.lane_curve();
-        let x_of = |tick: i32| STEP_X + BAR_DX * (tick as f32 / BAR as f32 - first as f32);
-        let y_of = |v: u8| {
-            let part = v.min(par.max) as f32 / par.max as f32;
-            LINE_Y.1 - (LINE_Y.1 - LINE_Y.0) * part
-        };
+        let x_of = |tick: i32| self.point_at(tick, 0.0).x;
+        let y_of = |v: u8| self.point_at(0, f32::from(v)).y;
         let (lo, hi) = (first as i32 * BAR, (first + ZOOM_BARS) as i32 * BAR);
+        let at = |q: Pos2| view.rect(q.x, q.y, 0.0, 0.0).min;
+        let stroke = Stroke::new((0.6 * k).max(1.0), CHOSEN);
+        if let Some(lane) = self.lane() {
+            let mut line: Vec<Pos2> = Vec::new();
+            let mut was = 0.0;
+            for t in (lo..hi).step_by(6) {
+                let v = lane.at(f64::from(t)) as f32;
+                // a value that stays until here, then is another one
+                let to = lane.next(t - 1).map(|i| lane.points[i].shape);
+                if !line.is_empty() && v != was && !matches!(to, Some(Shape::Line(_))) {
+                    line.push(at(self.point_at(t, was)));
+                }
+                // two points at a place: the line goes to the first one, and from there to the
+                // other
+                if let [first, _, ..] = lane.points_at(t) {
+                    line.push(at(self.point_at(t, f32::from(first.value))));
+                }
+                line.push(at(self.point_at(t, v)));
+                was = v;
+            }
+            line.push(at(self.point_at(hi - 6, was)));
+            p.line(line, stroke);
+            for (i, q) in lane.points.iter().enumerate() {
+                if !(lo..hi).contains(&q.tick) {
+                    continue;
+                }
+                let c = self.point_at(q.tick, f32::from(q.value));
+                p.circle_filled(at(c), POINT_R * k, CHOSEN);
+                if matches!(self.arranger.grab, Some(Grab::Point(j, _)) if j == i) {
+                    let text = if par.max - par.min == 1 {
+                        ["OFF", "ON"][usize::from(q.value > par.min)].to_string()
+                    } else {
+                        q.value.to_string()
+                    };
+                    // beside the point, inside the view
+                    let right = c.x < STEP_X + BAR_DX * ZOOM_BARS as f32 - 18.0;
+                    let dx = if right { 4.0 } else { -4.0 };
+                    let align = if right {
+                        Align2::LEFT_CENTER
+                    } else {
+                        Align2::RIGHT_CENTER
+                    };
+                    let y = c.y.clamp(ROW_Y + 3.0, ROW_Y + 40.0);
+                    let place = at(Pos2::new(c.x + dx, y));
+                    let font = FontId::proportional(4.6 * k);
+                    let galley = p.layout_no_wrap(text.clone(), font, WHITE);
+                    let back = align.anchor_size(place, galley.size()).expand(0.8 * k);
+                    p.rect_filled(back, round(1.0), LABEL);
+                    paint_word(ui, place, align, &text, 4.6, WHITE, k);
+                }
+            }
+            return;
+        }
+        let events = self.lane_curve();
         // the value at the view's start, then each change in it: the value holds between them
         let before = events.partition_point(|e| e.0 <= lo);
         let Some(&(_, mut v)) = events.get(before.saturating_sub(1)) else {
@@ -932,8 +1229,8 @@ impl App {
             v = to;
         }
         line.push((x_of(hi) - 1.0, y_of(v)));
-        let line = line.iter().map(|&(x, y)| view.rect(x, y, 0.0, 0.0).min);
-        p.line(line.collect(), Stroke::new((0.6 * k).max(1.0), CHOSEN));
+        let line = line.iter().map(|&(x, y)| at(Pos2::new(x, y)));
+        p.line(line.collect(), stroke);
     }
 
     /// The name of an effects slot's lane or the master's.

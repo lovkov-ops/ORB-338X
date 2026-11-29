@@ -74,6 +74,9 @@ pub struct Transport {
     /// This fork: the mode switch at ARRANGER, the song's other view (the song mode is on
     /// then). Not saved.
     pub arranger: bool,
+    /// This fork: where the arranger's song starts to play (a click on a cell): Stop goes back
+    /// to it. Any other move of the position forgets it. Not saved.
+    pub start: Option<i32>,
 }
 
 impl Default for Transport {
@@ -88,6 +91,7 @@ impl Default for Transport {
             recording: false,
             looping: false,
             arranger: false,
+            start: None,
         }
     }
 }
@@ -99,6 +103,7 @@ impl Transport {
 
     /// Moves the position by `d` ticks from the start of the current bar (`sub_429DF2`).
     pub fn locate_by(&mut self, d: i32) {
+        self.start = None;
         self.position = (d + BAR * (self.position / BAR)).clamp(0, MAX_POS);
     }
 
@@ -136,12 +141,19 @@ impl Transport {
     }
 
     /// Stop (`sub_429FE6`): record off; stops when playing; when stopped locates to the loop
-    /// start, or to 0 when the position is at or before it.
+    /// start, or to 0 when the position is at or before it. This fork: in the arranger a stop
+    /// goes back to where the song started ([`Transport::start`]), and the next one forgets it.
     pub fn stop(&mut self) {
         self.recording = false;
         if self.playing {
             self.playing = false;
-        } else if self.loop_start >= self.position {
+            if let Some(start) = self.start {
+                self.position = start;
+            }
+            return;
+        }
+        self.start = None;
+        if self.loop_start >= self.position {
             self.position = 0;
         } else {
             self.position = self.loop_start;
@@ -1546,7 +1558,8 @@ impl Panel {
                     self.emit(Event::Press {
                         id: "transport.stop".into(),
                     });
-                } else {
+                }
+                if !was_playing || self.transport.start.is_some() {
                     let position = self.transport.position;
                     self.set_event("transport.position", position);
                 }
@@ -1838,9 +1851,31 @@ impl Panel {
     /// tested, so it works in pattern mode too.
     pub fn locate_loop(&mut self, end: bool) {
         let t = &mut self.transport;
+        t.start = None;
         t.position = (if end { t.loop_end } else { t.loop_start }).clamp(0, MAX_POS);
         let position = t.position;
         self.set_event("transport.position", position);
+    }
+
+    /// The arranger's song starts to play at bar `bar` (this fork, a click on a cell): when
+    /// stopped the position goes there. Record goes off for the move (what was recorded ends
+    /// where it was) and on again.
+    pub fn start_at(&mut self, bar: usize) {
+        let t = &mut self.transport;
+        let start = (bar as i32 * BAR).min(MAX_POS);
+        t.start = Some(start);
+        if t.playing {
+            return;
+        }
+        t.position = start;
+        let recording = t.recording;
+        if recording {
+            self.set_event("transport.record", 0);
+        }
+        self.set_event("transport.start", start);
+        if recording {
+            self.set_event("transport.record", 1);
+        }
     }
 
     /// A click on 303 `k`'s step LED `i` (0..=15, this fork): that step becomes the edit step.

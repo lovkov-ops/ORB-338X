@@ -31,18 +31,19 @@
 //! it sends) to fill the 303 step editor, the drum step strips and the length and shuffle
 //! displays when a pattern is selected.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use orb_engine::frame::voices::VoiceMix;
 use orb_engine::frame::{Engine, LoadRefused, MixerParams};
 use orb_engine::samples::{STARTUP_ID, SampleSet};
-use orb_engine::seq::Event as TrackEvent;
+use orb_engine::seq::{Event as TrackEvent, POOL_NODES};
 use orb_engine::song::{Device, Song};
 use orb_engine::tables::Tables;
 use orb_engine::tr909;
 use orb_player::{Audio, CALL_FRAMES, Command, LiveBlock, Player, Preview};
 
+use crate::automation::{Key, Lane, Point, Points, UNIT, can_have, changed, value_at};
 use crate::model::{Event, Panel, Step303};
 
 /// The devices of the four pattern sections (rows).
@@ -59,7 +60,8 @@ pub const ROW_DEVICES: [Device; 4] = [
 pub enum Msg {
     /// Song msg 35 `{id, v}` (`docs/song_load.md` section 3): 0 song mode, 1 play, 2 record,
     /// 3 loop, 4 tempo (BPM * 1000), 8 locate (ticks), 12 loop start, 16 loop end, 20 shuffle,
-    /// 21 the Vintage sound model (the Edit menu's item 323, handler 0x42C32E).
+    /// 21 the Vintage sound model (the Edit menu's item 323, handler 0x42C32E). This fork: 9
+    /// where the arranger's song starts (ticks).
     Global { id: u8, value: u32 },
     /// Song msg 41 `[device, sub, data...]`.
     Device { dev: u8, sub: u8, data: Vec<u8> },
@@ -627,6 +629,24 @@ pub fn meter_state(byte: u8) -> u8 {
     ((frac * 10.0).ceil() as u8).clamp(1, 10)
 }
 
+/// The nodes of a song's pool the automation leaves free (for recording).
+const ROOM: usize = 4000;
+
+/// What was taken away of each parameter ([`Link::clear_lane`]), the last time last.
+pub type Cleared = BTreeMap<Key, Vec<Vec<(i32, u8)>>>;
+
+/// Controller `ctrl`'s events in a track, one a tick (of one tick the last one counts).
+fn events_of(track: &[TrackEvent], ctrl: u8) -> Vec<(i32, u8)> {
+    let mut l: Vec<(i32, u8)> = Vec::new();
+    for e in track.iter().filter(|e| e.ctrl == ctrl) {
+        match l.last_mut() {
+            Some(x) if x.0 == e.tick => x.1 = e.value,
+            _ => l.push((e.tick, e.value)),
+        }
+    }
+    l
+}
+
 /// The bars of the rows' tracks (the arranger's, this fork).
 fn row_cells(tracks: &[Vec<TrackEvent>; 9]) -> [Vec<u8>; 4] {
     ROW_DEVICES.map(|d| orb_engine::seq::cells(&tracks[d as usize]))
@@ -672,6 +692,14 @@ pub struct Link {
     /// The arrangement changes sent to the open song: a publication of its tracks that does
     /// not count them all yet is older than `loaded`.
     arranges_sent: u64,
+    /// This fork's automation: the song's lanes, the changes sent to the open song (as
+    /// `arranges_sent`), and where a recording has changed them ([`Link::take_recorded`]).
+    lanes: BTreeMap<Key, Lane>,
+    automations_sent: u64,
+    lanes_recorded: Vec<(Key, i32, i32)>,
+    /// What [`Link::clear_lane`] took away, for Undo: the events under the points, or the
+    /// track's.
+    cleared: Cleared,
     /// The song's end sent last ([`Link::send_end`]).
     end_sent: i32,
     /// The open song's saved blocks while the engine plays it in song mode
@@ -752,6 +780,10 @@ impl Link {
             loaded_at: None,
             cells,
             arranges_sent: 0,
+            lanes: BTreeMap::new(),
+            automations_sent: 0,
+            lanes_recorded: Vec::new(),
+            cleared: Cleared::new(),
             end_sent: orb_engine::seq::NO_END,
             saved: None,
             shown_gr: None,
@@ -948,6 +980,10 @@ impl Link {
         self.loaded_at = None;
         self.cells = row_cells(&self.loaded);
         self.arranges_sent = 0;
+        self.lanes.clear();
+        self.lanes_recorded.clear();
+        self.cleared.clear();
+        self.automations_sent = 0;
         // the open song stops first (task-090): the new song then becomes current at once, at
         // its start, stopped, instead of waiting as the pending song behind a playing one
         self.backlog.push_back(Command::Stop);
@@ -1217,6 +1253,7 @@ impl Link {
             "transport.loop" => return global(3),
             "transport.tempo" => return global(4),
             "transport.position" | "transport.bar" => return global(8),
+            "transport.start" => return global(9),
             "transport.loop_start" => return global(12),
             "transport.loop_end" => return global(16),
             "transport.shuffle" => return global(20),
@@ -1289,6 +1326,7 @@ impl Link {
                 3 => Command::LoopOn(*value != 0),
                 4 => Command::Tempo(*value),
                 8 => Command::Locate(*value),
+                9 => Command::StartAt(*value),
                 12 => Command::LoopStart(*value),
                 16 => Command::LoopEnd(*value),
                 20 => Command::Shuffle(*value as u8),
@@ -1367,6 +1405,28 @@ impl Link {
             }
         }
         self.flush();
+    }
+
+    /// This fork: what the song's points give control `id` at `tick`, if it has points.
+    pub fn drawn_value(&self, id: &str, tick: i32) -> Option<u8> {
+        let &(d, ctrl) = self.controls.get(id)?;
+        let lane = self.lanes.get(&(d.id(), ctrl))?;
+        // as the engine has it: the value of the last event
+        let at = tick.max(0) / UNIT * UNIT;
+        Some(lane.at(f64::from(at)).round() as u8)
+    }
+
+    /// This fork: an LFO's value of control `id`, whose points it moves around (`None`: no
+    /// more), which is not recorded ([`Command::Modulate`]).
+    pub fn send_modulated(&mut self, id: &str, value: Option<u8>) {
+        if let Some(&(device, ctrl)) = self.controls.get(id) {
+            self.backlog.push_back(Command::Modulate {
+                device,
+                ctrl,
+                value,
+            });
+            self.flush();
+        }
     }
 
     /// This fork: synth `k`'s (0, 1) sub-oscillator as a song keeps it, its level and its
@@ -1490,15 +1550,197 @@ impl Link {
         if t.generation >= self.tracks_from
             && at != self.loaded_at
             && t.arranges >= self.arranges_sent
+            && t.automations >= self.automations_sent
         {
-            self.loaded = std::array::from_fn(|i| t.events[i].to_vec());
+            let was = std::mem::replace(
+                &mut self.loaded,
+                std::array::from_fn(|i| t.events[i].to_vec()),
+            );
             self.cells = row_cells(&self.loaded);
             self.loaded_at = at;
             if t.merges > 0 {
                 self.recorded_at = at;
             }
             self.send_end();
+            self.follow_lanes(&was);
             self.flush();
+        }
+    }
+
+    /// The lanes after the tracks, `was` until now, changed: what was recorded over a lane's
+    /// points is what plays there.
+    fn follow_lanes(&mut self, was: &[Vec<TrackEvent>; 9]) {
+        let keys: Vec<Key> = self.lanes.keys().copied().collect();
+        for key in keys {
+            let before = events_of(&was[key.0 as usize], key.1);
+            let now = events_of(&self.loaded[key.0 as usize], key.1);
+            let Some((lo, hi)) = changed(&before, &now) else {
+                continue;
+            };
+            self.lanes_recorded.push((key, lo, hi));
+            if let Some(lane) = self.lanes.get_mut(&key) {
+                lane.record(lo, hi, &now);
+                // without points it is no lane any more
+                if lane.points.is_empty() {
+                    self.lanes.remove(&key);
+                    self.send_events(key, false, &now);
+                }
+            }
+        }
+    }
+
+    /// This fork's automation: the parameters and the ticks a recording has changed the lanes
+    /// in since the last call.
+    pub fn take_recorded(&mut self) -> Vec<(Key, i32, i32)> {
+        std::mem::take(&mut self.lanes_recorded)
+    }
+
+    /// The lanes by parameter.
+    pub fn lanes(&self) -> &BTreeMap<Key, Lane> {
+        &self.lanes
+    }
+
+    /// The lanes' points.
+    pub fn points(&self) -> Points {
+        let of = |(k, l): (&Key, &Lane)| (*k, l.points.clone());
+        self.lanes.iter().map(of).collect()
+    }
+
+    /// Parameter `key`'s points become `points`, in the player and, at once, in the link's
+    /// copy of the tracks; `start` is its value at the song's start when the song has none.
+    /// False, with nothing changed, when a song has no room for them.
+    pub fn set_points(&mut self, key: Key, points: &[Point], start: u8) -> bool {
+        if !can_have(key) {
+            return false;
+        }
+        let mut lane = self.lanes.get(&key).cloned().unwrap_or_else(|| {
+            let mut under = events_of(&self.loaded[key.0 as usize], key.1);
+            if under.first().is_none_or(|e| e.0 > 0) {
+                under.insert(0, (0, start));
+            }
+            Lane {
+                points: Vec::new(),
+                under,
+            }
+        });
+        lane.points = points.to_vec();
+        self.put_lane(key, lane)
+    }
+
+    /// Parameter `key`'s value at the song's start becomes `start`, if it has points; whether it
+    /// was another one.
+    pub fn set_start(&mut self, key: Key, start: u8) -> bool {
+        let Some(lane) = self.lanes.get(&key) else {
+            return false;
+        };
+        let mut lane = lane.clone();
+        lane.under.retain(|e| e.0 > 0);
+        lane.under.insert(0, (0, start));
+        lane != self.lanes[&key] && self.put_lane(key, lane)
+    }
+
+    /// Takes parameter `key`'s points and everything recorded of it away: it stays at its value
+    /// at the song's start, which is returned; none when it has nothing but that.
+    pub fn clear_lane(&mut self, key: Key) -> Option<u8> {
+        let under = match self.lanes.get(&key) {
+            Some(lane) => lane.under.clone(),
+            None => events_of(&self.loaded[key.0 as usize], key.1),
+        };
+        if !can_have(key) || !(self.lanes.contains_key(&key) || under.iter().any(|e| e.0 > 0)) {
+            return None;
+        }
+        let start = value_at(&under, 0);
+        // a track without a start value has none after
+        let rest: Vec<(i32, u8)> = under.iter().copied().filter(|e| e.0 <= 0).collect();
+        self.lanes.remove(&key);
+        self.send_events(key, false, &rest);
+        self.cleared.entry(key).or_default().push(under);
+        self.flush_marked();
+        Some(start)
+    }
+
+    /// What [`Link::clear_lane`] has taken away.
+    pub fn cleared(&self) -> &Cleared {
+        &self.cleared
+    }
+
+    /// Back to (Undo) or on to (Redo) a state that had `then` cleared; the points are the
+    /// caller's.
+    pub fn set_cleared(&mut self, then: &Cleared) {
+        let keys: Vec<Key> = self.cleared.keys().chain(then.keys()).copied().collect();
+        for key in keys {
+            let depth = |c: &Cleared| c.get(&key).map_or(0, Vec::len);
+            while depth(&self.cleared) > depth(then) {
+                let under = self.cleared.get_mut(&key).and_then(Vec::pop);
+                self.lanes.remove(&key);
+                self.send_events(key, false, &under.unwrap_or_default());
+            }
+            while depth(&self.cleared) < depth(then) {
+                if self.clear_lane(key).is_none() {
+                    break;
+                }
+            }
+            if let Some(c) = then.get(&key) {
+                self.cleared.insert(key, c.clone());
+            } else {
+                self.cleared.remove(&key);
+            }
+        }
+        self.flush_marked();
+    }
+
+    fn put_lane(&mut self, key: Key, lane: Lane) -> bool {
+        let events = lane.render();
+        let all: usize = self.loaded.iter().map(Vec::len).sum();
+        let had = &self.loaded[key.0 as usize];
+        let had = had.iter().filter(|e| e.ctrl == key.1).count();
+        if events.len() > had && all - had + events.len() > POOL_NODES - ROOM {
+            return false;
+        }
+        self.send_events(key, !lane.points.is_empty(), &events);
+        if lane.points.is_empty() {
+            self.lanes.remove(&key);
+        } else {
+            self.lanes.insert(key, lane);
+        }
+        self.flush_marked();
+        true
+    }
+
+    fn send_events(&mut self, (d, ctrl): Key, kept: bool, events: &[(i32, u8)]) {
+        let Some(device) = crate::automation::device(d) else {
+            return;
+        };
+        let track = &mut self.loaded[d as usize];
+        *track = orb_engine::seq::automate_events(track, ctrl, events);
+        self.automations_sent += 1;
+        self.backlog.push_back(Command::Automate {
+            device,
+            ctrl,
+            kept,
+            events: orb_engine::seq::event_bytes(events).into(),
+        });
+    }
+
+    /// The lanes an `.rbsx` kept, into the song just loaded (after its `.rbsx` part's tracks).
+    /// Where the song's track is another one (changed by another program) it counts as
+    /// recorded over the points.
+    pub fn load_lanes(&mut self, lanes: &[(Key, Lane)]) {
+        for (key, lane) in lanes {
+            let mut lane = lane.clone();
+            if !can_have(*key) || lane.points.is_empty() {
+                continue;
+            }
+            let has = events_of(&self.loaded[key.0 as usize], key.1);
+            // a controller this fork adds is not in the song's own tracks
+            if !has.is_empty()
+                && let Some((lo, hi)) = changed(&lane.render(), &has)
+            {
+                lane.record(lo, hi, &has);
+            }
+            if !lane.points.is_empty() {
+                self.put_lane(*key, lane);
+            }
         }
     }
 
@@ -1586,6 +1828,10 @@ impl Link {
     ) {
         let t = &mut panel.transport;
         t.position = s.tick;
+        // (this fork) the song's end goes to its start, and plays from there
+        if t.playing && !s.playing {
+            t.start = None;
+        }
         t.playing = s.playing;
         t.song_mode = s.song_mode;
         t.arranger &= s.song_mode;

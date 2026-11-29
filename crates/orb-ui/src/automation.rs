@@ -1,5 +1,12 @@
 //! This fork's arranger, zoomed (a Shift click): the parameters of a row that a song can move,
-//! and what it moves them to (the tracks' events; they are only shown here).
+//! and what it moves them to: the tracks' events, and the points drawn over them.
+//!
+//! A parameter's [`Lane`] is its points, in tick order, and the events under them (what was
+//! recorded before). From the song's start to the last point the song plays the points, after
+//! it what is under them; a point's [`Shape`] says how the values go to it from the point
+//! before (the first one: from the song's start value, pattern mode's). Two points can be at one
+//! place: the values jump there from the first one to the second. The link sends a lane as the
+//! events it makes ([`Lane::render`]), so a song plays and saves it as any other.
 //!
 //! A track has the controllers 0..=127 (`orb_engine::seq`, as the original's). A control of the
 //! panel whose controller is past them (the EQ, the chorus, the flanger, the phaser, the reverb,
@@ -9,6 +16,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use orb_engine::seq::{LAST_EVENT_TICK, automates};
 use orb_engine::song::Device;
 
 use crate::link::{MixerTarget, controls, mixer_target};
@@ -26,7 +34,8 @@ pub struct Param {
     /// The track it is in and its controller there.
     pub device: Device,
     pub ctrl: u8,
-    /// Its highest value.
+    /// Its values.
+    pub min: u8,
     pub max: u8,
 }
 
@@ -96,11 +105,13 @@ fn param(id: String, label: &str) -> Option<Param> {
         _ if name.ends_with("_switch") => 1,
         _ => 127,
     };
+    let min = u8::from(name == "steps");
     Some(Param {
         label: label.to_string(),
         id,
         device,
         ctrl,
+        min,
         max,
     })
 }
@@ -203,6 +214,247 @@ pub fn curve(events: &[orb_engine::seq::Event], ctrl: u8) -> Vec<(i32, u8)> {
     c
 }
 
+/// A parameter of the song: its track's device (by id) and its controller.
+pub type Key = (u8, u8);
+/// The points of the song's lanes.
+pub type Points = std::collections::BTreeMap<Key, Vec<Point>>;
+
+/// The ticks between a track's events, and of the points' places (a step).
+pub const UNIT: i32 = 24;
+pub const STEP: i32 = 48;
+/// The last place of a point.
+pub const LAST_POINT: i32 = LAST_EVENT_TICK / STEP * STEP;
+/// A line's strongest bend.
+pub const BEND: i8 = 100;
+
+/// How the values go to a point from the one before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// In a line, bent up (above 0) or down, to [`BEND`].
+    Line(i8),
+    /// They stay (a switch's).
+    Hold,
+    /// As what is under the points (recorded over the points there).
+    Under,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Point {
+    pub tick: i32,
+    pub value: u8,
+    pub shape: Shape,
+}
+
+/// A parameter's points and the events under them (one at the song's start among these).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lane {
+    pub points: Vec<Point>,
+    pub under: Vec<(i32, u8)>,
+}
+
+/// The device whose id is `d`.
+pub fn device(d: u8) -> Option<Device> {
+    Device::ALL.into_iter().find(|x| x.id() == d)
+}
+
+/// Whether a lane can be `key`'s.
+pub fn can_have(key: Key) -> bool {
+    device(key.0).is_some_and(|d| automates(d, key.1))
+}
+
+/// The value that `events` (in tick order) have at `tick`.
+pub fn value_at(events: &[(i32, u8)], tick: i32) -> u8 {
+    let i = events.partition_point(|e| e.0 <= tick);
+    i.checked_sub(1).map_or(0, |i| events[i].1)
+}
+
+/// The part of the way (0..1) from `a` to `b` at the part `u` of the time, bent.
+fn bent(u: f64, a: u8, b: u8, bend: i8) -> f64 {
+    // up is to the higher value sooner when the line rises, later when it falls
+    let c = f64::from(bend) / 20.0 * if b < a { -1.0 } else { 1.0 };
+    if c == 0.0 {
+        u
+    } else {
+        (1.0 - (-c * u).exp()) / (1.0 - (-c).exp())
+    }
+}
+
+impl Lane {
+    /// The point the values at `tick` go to, if there is one.
+    pub fn next(&self, tick: i32) -> Option<usize> {
+        let i = self.points.partition_point(|p| p.tick <= tick);
+        (i < self.points.len()).then_some(i)
+    }
+
+    /// The points at `tick`.
+    pub fn points_at(&self, tick: i32) -> &[Point] {
+        let i = self.points.partition_point(|p| p.tick < tick);
+        let n = self.points[i..].partition_point(|p| p.tick == tick);
+        &self.points[i..i + n]
+    }
+
+    /// The last point's tick.
+    fn last(&self) -> i32 {
+        self.points.last().map_or(-1, |p| p.tick)
+    }
+
+    /// The value at `tick`, before it is rounded.
+    pub fn at(&self, tick: f64) -> f64 {
+        let t = tick as i32;
+        let i = self.points.partition_point(|p| f64::from(p.tick) <= tick);
+        let before = i.checked_sub(1).map(|i| self.points[i]);
+        let Some(to) = self.points.get(i) else {
+            // after the last point: its value until the next event under the points
+            let later = self
+                .under
+                .iter()
+                .take_while(|e| f64::from(e.0) <= tick)
+                .filter(|e| e.0 > self.last())
+                .last();
+            let v = later.map(|e| e.1).or(before.map(|p| p.value));
+            return f64::from(v.unwrap_or_else(|| value_at(&self.under, t)));
+        };
+        let start = value_at(&self.under, 0);
+        let (t0, a) = before.map_or((0, start), |p| (p.tick, p.value));
+        match to.shape {
+            Shape::Hold => f64::from(a),
+            // at the point itself its own value
+            Shape::Under if before.is_some() && t == t0 => f64::from(a),
+            Shape::Under => f64::from(value_at(&self.under, t)),
+            Shape::Line(bend) => {
+                let u = (tick - f64::from(t0)) / f64::from(to.tick - t0);
+                let (x, y) = (f64::from(a), f64::from(to.value));
+                x + (y - x) * bent(u, a, to.value, bend)
+            }
+        }
+    }
+
+    /// The events the song plays for the lane: one at its start, then one where the value
+    /// changes.
+    pub fn render(&self) -> Vec<(i32, u8)> {
+        let mut out: Vec<(i32, u8)> = Vec::new();
+        let mut put = |t: i32, v: u8| {
+            if out.last().is_none_or(|l| l.1 != v) {
+                out.push((t, v));
+            }
+        };
+        if self.points.is_empty() {
+            return self.under.clone();
+        }
+        let last = self.last();
+        for t in (0..=last).step_by(UNIT as usize) {
+            put(t, self.at(f64::from(t)).round() as u8);
+        }
+        for &(t, v) in self.under.iter().filter(|e| e.0 > last) {
+            put(t, v);
+        }
+        out
+    }
+
+    /// `events`, what the song has now for the lane, were recorded over it: in `lo..hi`
+    /// ([`changed`]) the points go, and the part between the points around it is what was
+    /// recorded.
+    pub fn record(&mut self, lo: i32, hi: i32, events: &[(i32, u8)]) {
+        let before = self.points.iter().rev().find(|p| p.tick < lo);
+        let after = self.points.iter().find(|p| p.tick >= hi);
+        let from = before.map_or(0, |p| p.tick);
+        let to = after.map_or(hi, |p| p.tick);
+        // past the last point the song had what is under it already
+        let mut under = self.under.clone();
+        under.retain(|e| e.0 < from);
+        under.push((from, value_at(events, from)));
+        under.extend(events.iter().filter(|e| e.0 > from && e.0 < to));
+        let held = value_at(&self.under, to);
+        let back = if after.is_some() {
+            held
+        } else {
+            value_at(events, to)
+        };
+        under.push((to, back));
+        let rest = if after.is_some() {
+            &self.under[..]
+        } else {
+            events
+        };
+        under.extend(rest.iter().filter(|e| e.0 > to));
+        self.under = under;
+        erase(&mut self.points, lo, hi);
+    }
+}
+
+/// The points after something was recorded in `lo..hi`: the ones there go, and what is under
+/// them plays between the ones around it.
+pub fn erase(points: &mut Vec<Point>, lo: i32, hi: i32) {
+    points.retain(|p| !(lo..hi).contains(&p.tick));
+    let mut from = 0;
+    for p in points {
+        // the values between `from` and the point
+        if from < hi && p.tick > lo {
+            p.shape = Shape::Under;
+        }
+        from = p.tick;
+    }
+}
+
+/// Where the values of two lists of events differ: the first tick and the one after the last;
+/// none when they do not.
+pub fn changed(a: &[(i32, u8)], b: &[(i32, u8)]) -> Option<(i32, i32)> {
+    let mut ticks: Vec<i32> = a.iter().chain(b).map(|e| e.0).collect();
+    ticks.sort_unstable();
+    ticks.dedup();
+    let differ = |t: &i32| value_at(a, *t) != value_at(b, *t);
+    let lo = ticks.iter().copied().find(differ)?;
+    let last = ticks.iter().rposition(differ)?;
+    let hi = ticks.get(last + 1).copied().unwrap_or(LAST_EVENT_TICK + 1);
+    Some((lo, hi))
+}
+
+/// Puts a point of `value` at `tick`; which one it is. One that is there already goes before
+/// it: the values jump from the one to the other. Of two there (a switch: of one) the nearest
+/// takes the value.
+pub fn put(points: &mut Vec<Point>, tick: i32, value: u8, switch: bool) -> usize {
+    let i = points.partition_point(|p| p.tick <= tick);
+    let first = points.partition_point(|p| p.tick < tick);
+    let shape = if switch { Shape::Hold } else { Shape::Line(0) };
+    if i - first >= if switch { 1 } else { 2 } {
+        let near = |&k: &usize| points[k].value.abs_diff(value);
+        let k = (first..i).min_by_key(near).unwrap_or(first);
+        points[k].value = value;
+        return k;
+    }
+    // a line through what is recorded between two points is drawn over it
+    if let Some(p) = points.get_mut(i) {
+        p.shape = shape;
+    }
+    points.insert(i, Point { tick, value, shape });
+    i
+}
+
+/// Moves point `i` to `tick` and `value`, between the ones around it, also right above or below
+/// one of them (no two of a switch, no three at a place).
+pub fn shift(points: &mut [Point], i: usize, tick: i32, value: u8) {
+    let at = |k: usize| points.get(k).map(|p| p.tick);
+    let two = points[i].shape != Shape::Hold;
+    let gap = |next: Option<i32>, t: i32| if two && next != Some(t) { 0 } else { STEP };
+    let lo = i.checked_sub(1).map_or(0, |b| {
+        let before = b.checked_sub(1).and_then(at);
+        points[b].tick + gap(before, points[b].tick)
+    });
+    let hi = at(i + 1).map_or(LAST_POINT, |t| t - gap(at(i + 2), t));
+    points[i].tick = tick.min(hi).max(lo);
+    points[i].value = value;
+}
+
+/// Takes point `i` away; the next one's values then go to it in a straight line.
+pub fn take(points: &mut Vec<Point>, i: usize) {
+    points.remove(i);
+    if let Some(p) = points.get_mut(i)
+        && let Shape::Line(_) = p.shape
+    {
+        p.shape = Shape::Line(0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +493,159 @@ mod tests {
                 assert!(!l[..i].iter().any(same), "{}", p.id);
             }
         }
+    }
+
+    fn point(tick: i32, value: u8, shape: Shape) -> Point {
+        Point { tick, value, shape }
+    }
+
+    #[test]
+    fn a_lane_plays_its_points_and_then_what_is_under() {
+        let mut lane = Lane {
+            points: vec![
+                point(96, 40, Shape::Line(0)),
+                point(192, 40, Shape::Hold),
+                point(240, 0, Shape::Line(0)),
+            ],
+            under: vec![(0, 0), (24, 90), (480, 7)],
+        };
+        let r = [
+            (0, 0),
+            (24, 10),
+            (48, 20),
+            (72, 30),
+            (96, 40),
+            (216, 20),
+            (240, 0),
+            (480, 7),
+        ];
+        assert_eq!(lane.render(), r);
+        // a bend: up is above the line, rising and falling, down below it
+        for (a, b) in [(0u8, 100u8), (100, 0)] {
+            lane.under = vec![(0, a)];
+            let at = |lane: &Lane| lane.at(384.0);
+            for (bend, above) in [(60, true), (-60, false)] {
+                lane.points = vec![point(768, b, Shape::Line(bend))];
+                assert_eq!(at(&lane) > 50.0, above, "{a} {b} {bend}: {}", at(&lane));
+            }
+            lane.points = vec![point(768, b, Shape::Line(0))];
+            assert_eq!(at(&lane), 50.0);
+            let r = lane.render();
+            assert_eq!((r[0], *r.last().unwrap()), ((0, a), (768, b)));
+            assert_eq!(r.len(), 33);
+        }
+        lane.points.clear();
+        assert_eq!(lane.render(), lane.under);
+    }
+
+    #[test]
+    fn a_recording_takes_the_points_it_crosses() {
+        let mut lane = Lane {
+            points: vec![
+                point(0, 10, Shape::Line(0)),
+                point(768, 100, Shape::Line(30)),
+                point(1536, 10, Shape::Line(0)),
+                point(2304, 100, Shape::Line(0)),
+            ],
+            under: vec![(0, 64), (3072, 1)],
+        };
+        let was = lane.render();
+        // 600..1200 is recorded, which goes back to the lane after it
+        let mut now: Vec<(i32, u8)> = was.clone();
+        now.retain(|e| e.0 < 600 || e.0 >= 1200);
+        now.extend([(600, 3), (720, 5), (1200, value_at(&was, 1200))]);
+        now.sort_unstable();
+        now.dedup_by_key(|e| e.0);
+        let (lo, hi) = changed(&was, &now).unwrap();
+        assert_eq!((lo, hi), (600, 1200));
+        lane.record(lo, hi, &now);
+        assert_eq!(changed(&lane.render(), &now), None);
+        assert_eq!(lane.points.len(), 3);
+        assert_eq!(lane.points[1], point(1536, 10, Shape::Under));
+        assert_eq!(lane.points[2].shape, Shape::Line(0));
+        // over the last point: what follows is under it
+        let was = lane.render();
+        let mut now = was.clone();
+        now.retain(|e| e.0 < 2000);
+        now.extend([(2016, 77), (2400, 100), (3072, 1)]);
+        let (lo, hi) = changed(&was, &now).unwrap();
+        lane.record(lo, hi, &now);
+        assert_eq!(lane.points.len(), 2);
+        assert_eq!(changed(&lane.render(), &now), None);
+        // all of them
+        let was = lane.render();
+        let now = [(0, 5), (4000, 6)];
+        let (lo, hi) = changed(&was, &now).unwrap();
+        lane.record(lo, hi, &now);
+        assert!(lane.points.is_empty());
+        assert_eq!(changed(&lane.render(), &now), None);
+    }
+
+    #[test]
+    fn points_are_put_moved_and_taken() {
+        let mut l = Vec::new();
+        assert_eq!(put(&mut l, 480, 10, false), 0);
+        assert_eq!(put(&mut l, 96, 20, false), 0);
+        assert_eq!(put(&mut l, 960, 1, false), 2);
+        shift(&mut l, 1, 600, 30);
+        assert_eq!((l[1].tick, l[1].value), (600, 30));
+        // between the ones around it, also right above or below one of them
+        shift(&mut l, 1, 5000, 9);
+        assert_eq!((l[1].tick, l[1].value), (960, 9));
+        shift(&mut l, 1, -5, 9);
+        assert_eq!(l[1].tick, 96);
+        // never three
+        assert_eq!(put(&mut l, 480, 70, false), 2);
+        shift(&mut l, 2, 0, 70);
+        assert_eq!(l[2].tick, 96 + STEP);
+        assert_eq!(
+            put(&mut l, 96, 12, false),
+            1,
+            "the nearest one takes the value"
+        );
+        assert_eq!((l[0].value, l[1].value, l.len()), (20, 12, 4));
+        shift(&mut l, 3, i32::MAX, 9);
+        assert_eq!(l[3].tick, LAST_POINT);
+        l[1].shape = Shape::Line(50);
+        take(&mut l, 0);
+        assert_eq!(l[0].shape, Shape::Line(0));
+        // one of a switch
+        let mut l = Vec::new();
+        assert_eq!(put(&mut l, 96, 1, true), 0);
+        assert_eq!(put(&mut l, 96, 0, true), 0);
+        assert_eq!(put(&mut l, 480, 1, true), 1);
+        assert_eq!((l[0].value, l[1].shape), (0, Shape::Hold));
+        shift(&mut l, 1, 0, 1);
+        assert_eq!(l[1].tick, 96 + STEP);
+    }
+
+    #[test]
+    fn two_points_at_one_place_jump() {
+        let lane = Lane {
+            points: vec![
+                point(96, 40, Shape::Line(0)),
+                point(96, 100, Shape::Line(0)),
+                point(192, 60, Shape::Line(0)),
+                point(192, 10, Shape::Line(0)),
+            ],
+            under: vec![(0, 0)],
+        };
+        let r = [
+            (0, 0),
+            (24, 10),
+            (48, 20),
+            (72, 30),
+            (96, 100),
+            (120, 90),
+            (144, 80),
+            (168, 70),
+            (192, 10),
+        ];
+        assert_eq!(lane.render(), r);
+        assert!(lane.at(95.9) < 41.0 && lane.at(191.9) > 59.0);
+        assert_eq!(lane.points_at(96), &lane.points[..2]);
+        assert!(lane.points_at(95).is_empty());
+        assert_eq!((lane.next(95), lane.next(96)), (Some(0), Some(2)));
     }
 
     #[test]

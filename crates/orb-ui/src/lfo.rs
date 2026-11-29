@@ -1,6 +1,7 @@
 //! The LFOs of a bass synth's five large knobs (this fork): CUTOFF, RESO, ENV MOD, DECAY and
 //! ACCENT each have their own. An LFO moves its knob's value up and down around the value the
-//! knob is set to, while the knob stays where the user put it.
+//! knob is set to, while the knob stays where the user put it. Where the song has points for
+//! the knob (automation.rs) it moves it around these, and is not recorded.
 //!
 //! Two small knobs drive it: RATE and AMOUNT, how far the value moves (0: no movement, full:
 //! the whole range above and below the knob's value, clipped to 0..=127). They sit under the
@@ -167,6 +168,11 @@ pub struct Runner {
     pub base: Option<u8>,
     /// The last value sent to the engine.
     pub sent: Option<u8>,
+    /// The LFO moves the value around the knob's points in the song (automation.rs), which
+    /// the song then does not set itself: the value they had last. A knob moved while the
+    /// song records is the value to move around until the record ends.
+    drawn: Option<u8>,
+    touched: bool,
 }
 
 impl Runner {
@@ -183,6 +189,8 @@ impl Runner {
             rng,
             base: None,
             sent: None,
+            drawn: None,
+            touched: false,
         }
     }
 
@@ -285,6 +293,7 @@ impl App {
                 self.lfo_mode[synth][param] = Mode::default();
                 self.lfo_run[synth][param].base = None;
                 self.lfo_run[synth][param].sent = None;
+                self.lfo_run[synth][param].drawn = None;
             }
         }
     }
@@ -296,6 +305,30 @@ impl App {
             && self.lfo_run[k][p].base.is_some()
         {
             self.lfo_run[k][p].base = self.panel.value(id);
+            self.lfo_run[k][p].touched = self.panel.transport.recording;
+        }
+    }
+
+    /// Knob `id`'s value is `v`, which an LFO that runs on it moves around.
+    pub(crate) fn lfo_around(&mut self, id: &str, v: u8) {
+        if let Some((k, p)) = target_of(id)
+            && self.lfo_run[k][p].base.is_some()
+        {
+            self.lfo_run[k][p].base = Some(v);
+        }
+    }
+
+    /// The engine's values of the knobs an LFO runs on become the panel's, until the LFOs send
+    /// theirs again.
+    pub(crate) fn lfo_pause(&mut self) {
+        for k in 0..2 {
+            for p in 0..PARAMS.len() {
+                let run = &mut self.lfo_run[k][p];
+                if let (Some(b), Some(link)) = (run.base, &mut self.link) {
+                    run.sent = None;
+                    link.send_value(&ids(k, p)[0], b);
+                }
+            }
         }
     }
 
@@ -363,6 +396,24 @@ impl App {
             return false;
         };
         let run = &mut self.lfo_run[k][p];
+        let t = &self.panel.transport;
+        run.touched &= t.recording;
+        let drawn = match link.drawn_value(&knob, t.position) {
+            Some(v) if t.song_mode && amount > 0.0 => Some(v),
+            _ => None,
+        };
+        if run.drawn.is_some() && drawn.is_none() {
+            // the song sets the value itself again
+            link.send_modulated(&knob, None);
+            run.sent = None;
+            if amount <= 0.0 {
+                run.base = None;
+            }
+        }
+        if drawn.is_some() && drawn != run.drawn && !run.touched {
+            run.base = drawn;
+        }
+        run.drawn = drawn;
         if amount <= 0.0 {
             if let Some(b) = run.base.take() {
                 link.send_value(&knob, b);
@@ -385,7 +436,12 @@ impl App {
         run.advance(dt, rate, mode, t.tempo, position);
         let v = modulate(base, amount, run.value(mode.shape));
         if run.sent != Some(v) {
-            link.send_value(&knob, v);
+            if drawn.is_some() {
+                // not recorded: it would be over the points
+                link.send_modulated(&knob, Some(v));
+            } else {
+                link.send_value(&knob, v);
+            }
             run.sent = Some(v);
         }
         // the knob shows the user's value, not the engine's moved one

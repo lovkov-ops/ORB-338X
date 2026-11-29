@@ -588,6 +588,7 @@ impl App {
         self.events_seen = 0;
         self.fresh_song = false;
         self.arranger = Default::default();
+        self.panel.transport.start = None;
     }
 
     /// The app's start (`sub_480AA0`, docs/ui_spec.md section 18): the song named on the
@@ -1042,7 +1043,7 @@ impl App {
                 Event::Press { .. } => false,
                 Event::Set { id, .. } => !matches!(
                     id.as_str(),
-                    "transport.position" | "transport.bar" | "transport.record"
+                    "transport.position" | "transport.bar" | "transport.start" | "transport.record"
                 ),
                 _ => true,
             }

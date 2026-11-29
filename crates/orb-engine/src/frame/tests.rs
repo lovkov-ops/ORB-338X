@@ -1870,6 +1870,78 @@ fn the_modes_leave_an_arranged_song_its_bars() {
     assert_eq!(bars(&e), [9, 9, 9, 9]);
 }
 
+/// This fork's automation: a controller's events are replaced, the others stay; song mode plays
+/// them, at once, and the modes' switch leaves them their start.
+#[test]
+fn an_automation_replaces_a_controllers_events() {
+    use crate::seq::{Event, automate_events, automates, event_bytes};
+    use song::Device as D;
+    let mut e = Engine::new(tables(), Devices::implemented(None));
+    e.frame.shared_modes = true;
+    let track = |e: &Engine| e.frame.seq.events(1).to_vec();
+    let live = |e: &mut Engine| e.frame.devices.device_mut(D::Tb303_1).live()[3];
+    let used = e.frame.seq.pool.used();
+    let first = [(0, 10), (768, 90), (1536, 20)];
+    let want = automate_events(&track(&e), 3, &first);
+    e.automate(D::Tb303_1, 3, true, &event_bytes(&first));
+    assert_eq!(track(&e), want);
+    assert_eq!(e.frame.seq.pool.used(), used + 2);
+    assert_ne!(live(&mut e), 10, "pattern mode is the panel's");
+    e.device_param(D::Tb303_1, 3, 77);
+    e.set_song_mode(1);
+    assert_eq!(live(&mut e), 10, "the song's start, not the panel's");
+    e.locate(768);
+    assert_eq!(live(&mut e), 90);
+    // a change is played at once
+    let second = [(0, 10), (24, 11), (768, 55), (800, 3)];
+    let want = automate_events(&track(&e), 3, &second);
+    e.automate(D::Tb303_1, 3, true, &event_bytes(&second));
+    assert_eq!(track(&e), want);
+    assert_eq!(live(&mut e), 55);
+    // and from there on the next events
+    e.play();
+    let mut buf = vec![0i16; 2 * 64];
+    while e.frame.seq.tick_pos() < 801 {
+        e.render(&mut buf, 64);
+    }
+    assert_eq!(live(&mut e), 3);
+    e.stop();
+    // the other tracks and controllers are as they were, in order
+    for i in 0..9 {
+        let l = e.frame.seq.events(i);
+        assert!(l.windows(2).all(|w| w[0].tick <= w[1].tick), "{i}");
+    }
+    let other =
+        |l: &[Event]| -> Vec<Event> { (l.iter().filter(|x| x.ctrl != 3).copied()).collect() };
+    assert_eq!(other(&track(&e)), other(&want));
+    // a panel's LFO has the value until it gives it back
+    e.modulate(D::Tb303_1, 3, Some(99));
+    e.locate(24);
+    assert_eq!(live(&mut e), 99);
+    e.automate(D::Tb303_1, 3, true, &event_bytes(&second));
+    assert_eq!(live(&mut e), 99);
+    e.modulate(D::Tb303_1, 3, None);
+    assert_eq!(live(&mut e), 11);
+    // without an automation the panel's value is the start again
+    e.locate(0);
+    e.automate(D::Tb303_1, 3, false, &event_bytes(&[(0, 10)]));
+    e.set_song_mode(0);
+    e.device_param(D::Tb303_1, 3, 42);
+    e.set_song_mode(1);
+    assert_eq!(live(&mut e), 42);
+    // not the arrangement's, and only what fits
+    assert!(!automates(D::Tr909, 1) && automates(D::Delay, 1) && !automates(D::Mixer, 128));
+    let before = track(&e);
+    e.automate(D::Tb303_1, 1, true, &event_bytes(&[(0, 5)]));
+    assert_eq!(track(&e), before);
+    let many: Vec<(i32, u8)> = (0..31_900).map(|k| (24 * k, (k % 128) as u8)).collect();
+    for c in 2..8 {
+        e.automate(D::Mixer, 60 + c, true, &event_bytes(&many));
+    }
+    assert!(e.frame.seq.pool.free() >= 1);
+    assert_eq!(track(&e), before);
+}
+
 /// This fork's arranger, heard: an empty bar of the 303 is silent, the others are not, and the
 /// next bar is the pattern's again.
 #[test]

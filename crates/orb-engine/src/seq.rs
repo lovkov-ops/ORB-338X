@@ -732,6 +732,54 @@ impl Track {
         self.flush(pool, buf);
     }
 
+    /// This fork's automation (not in the original): the track's events of controller `ctrl`
+    /// become `events` ([`event_bytes`], in tick order); only a full pool loses some, the last
+    /// ones. Nothing allocates. The applied place is found again by the caller.
+    fn replace(&mut self, pool: &mut Pool, ctrl: u8, events: &[u8]) {
+        let (s, end) = (pool.start(self.list), pool.ends[self.list]);
+        let mut w = s;
+        for i in s..end {
+            let e = pool.nodes[i];
+            if e.ctrl != ctrl {
+                pool.nodes[w] = e;
+                w += 1;
+            }
+        }
+        pool.nodes.drain(w..end);
+        for e in &mut pool.ends[self.list..] {
+            *e -= end - w;
+        }
+        self.next = 0;
+        let new = events.as_chunks::<5>().0;
+        let n = new.len().min(pool.free().saturating_sub(1));
+        let used = pool.nodes.len();
+        pool.nodes.resize(
+            used + n,
+            Event {
+                tick: 0,
+                ctrl,
+                value: 0,
+            },
+        );
+        pool.nodes.copy_within(w..used, w + n);
+        // the list and the new ones from the back, a new one before the list's of its tick
+        let (mut i, mut j, mut at) = (w, n, w + n);
+        while j > 0 {
+            at -= 1;
+            let (tick, value) = event_of(&new[j - 1]);
+            if i > s && pool.nodes[i - 1].tick >= tick {
+                i -= 1;
+                pool.nodes[at] = pool.nodes[i];
+            } else {
+                j -= 1;
+                pool.nodes[at] = Event { tick, ctrl, value };
+            }
+        }
+        for e in &mut pool.ends[self.list..] {
+            *e += n;
+        }
+    }
+
     /// The clock's apply loop (0x1001F2C6, 0x1001F032, 0x1001FADB): every event after the applied
     /// one with `tick <= t`, in list order, skipping held controllers.
     pub fn advance(&mut self, pool: &Pool, t: i32, mut apply: impl FnMut(Event)) {
@@ -826,6 +874,44 @@ pub fn arrange_events(d: Device, events: &[Event], bar: usize, cells: &[u8]) -> 
     track.events(&pool).to_vec()
 }
 
+/// This fork's automation: whether a song's automation can have controller `ctrl` of device
+/// `d`: a track's (0..=127), not a machine's ENABLED or PATTERN, which the arrangement has.
+pub fn automates(d: Device, ctrl: u8) -> bool {
+    let machine = (Device::Tb303_1.id()..=Device::Tr909.id()).contains(&d.id());
+    ctrl <= 127 && !(machine && arranges(ctrl))
+}
+
+/// This fork's automation: `(tick, value)` events as [`Sequencer::automate`] takes them, five
+/// bytes each.
+pub fn event_bytes(events: &[(i32, u8)]) -> Vec<u8> {
+    let bytes = |&(t, v): &(i32, u8)| {
+        let [a, b, c, d] = t.to_le_bytes();
+        [a, b, c, d, v]
+    };
+    events.iter().flat_map(bytes).collect()
+}
+
+fn event_of(b: &[u8; 5]) -> (i32, u8) {
+    let tick = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    (tick.clamp(0, LAST_EVENT_TICK), b[4].min(127))
+}
+
+/// This fork's automation: `list`, a track's events, after [`Sequencer::automate`] of the same
+/// (the panel's copy of the track).
+pub fn automate_events(list: &[Event], ctrl: u8, events: &[(i32, u8)]) -> Vec<Event> {
+    let mut out: Vec<Event> = Vec::with_capacity(list.len() + events.len());
+    let mut new = events.iter().peekable();
+    let of = |&(tick, value): &(i32, u8)| Event { tick, ctrl, value };
+    for e in list.iter().filter(|e| e.ctrl != ctrl) {
+        while let Some(n) = new.next_if(|n| n.0 <= e.tick) {
+            out.push(of(n));
+        }
+        out.push(*e);
+    }
+    out.extend(new.map(of));
+    out
+}
+
 /// The song's sequencer and transport state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sequencer {
@@ -849,6 +935,14 @@ pub struct Sequencer {
     pub merges: u64,
     /// Not in the original: the arrangement changes ([`Sequencer::arrange`]).
     pub arranges: u64,
+    /// Not in the original: the automation changes ([`Sequencer::automate`]), and by device
+    /// the controllers that have an automation, a bit each: their start values stay the song's
+    /// when the mode changes.
+    pub automations: u64,
+    automated: [u128; TRACKS],
+    /// This fork: the controllers the panel's LFOs move around an automation, a bit each: the
+    /// song does not set these ([`Sequencer::modulate`]).
+    modulated: [u128; TRACKS],
     /// This fork: the tick the arrangement ends at, as the song end does ([`SONG_END`]);
     /// [`NO_END`] (the original's) for none.
     pub end: i32,
@@ -882,6 +976,9 @@ impl Default for Sequencer {
             revision: 0,
             merges: 0,
             arranges: 0,
+            automations: 0,
+            automated: [0; TRACKS],
+            modulated: [0; TRACKS],
             end: NO_END,
             buf: MergeBuf::default(),
         }
@@ -927,7 +1024,7 @@ impl Sequencer {
             let state = tr.chase(&self.pool, p);
             let d = devices.device_mut(tr.device);
             for (c, &v) in state.iter().enumerate() {
-                if v != 0xFF {
+                if v != 0xFF && self.modulated[tr.list] >> c & 1 == 0 {
                     d.set_param(c as u8, v);
                 }
             }
@@ -938,7 +1035,12 @@ impl Sequencer {
     fn advance_all(&mut self, t: i32, devices: &mut Devices) {
         for tr in &mut self.tracks {
             let d = devices.device_mut(tr.device);
-            tr.advance(&self.pool, t, |e| d.set_param(e.ctrl, e.value));
+            let own = self.modulated[tr.list];
+            tr.advance(&self.pool, t, |e| {
+                if own >> (e.ctrl & 127) & 1 == 0 {
+                    d.set_param(e.ctrl, e.value);
+                }
+            });
         }
     }
 
@@ -1034,6 +1136,32 @@ impl Sequencer {
             self.advance_all(p, devices);
         } else if self.song_mode() {
             self.chase_all(p, devices);
+        }
+        self.pos = p as f64;
+        devices.for_each(|d| d.relocate(p, p));
+        self.last_tick = p;
+    }
+
+    /// This fork's arranger (not in the original): a locate, stopped, that leaves the settings
+    /// the song does not move as they are: of a track only the arrangement, the automation and
+    /// the controllers with an event after the song's start are chased.
+    pub fn start_at(&mut self, p: i32, devices: &mut Devices) {
+        let p = p.max(0);
+        if self.song_mode() {
+            for tr in &mut self.tracks {
+                let mut moved: u128 = 3 | self.automated[tr.list];
+                for e in tr.events(&self.pool).iter().filter(|e| e.tick > 0) {
+                    moved |= 1 << (e.ctrl & 127);
+                }
+                moved &= !self.modulated[tr.list];
+                let state = tr.chase(&self.pool, p);
+                let d = devices.device_mut(tr.device);
+                for (c, &v) in state.iter().enumerate() {
+                    if v != 0xFF && moved >> c & 1 != 0 {
+                        d.set_param(c as u8, v);
+                    }
+                }
+            }
         }
         self.pos = p as f64;
         devices.for_each(|d| d.relocate(p, p));
@@ -1151,6 +1279,67 @@ impl Sequencer {
         if !playing {
             dev.relocate(now, now);
         }
+    }
+
+    /// This fork's automation (not a message of the original): the events of controller `ctrl`
+    /// of device `d`'s track become `events` ([`event_bytes`]), which are an automation's
+    /// (`kept`) or no more. In song mode the device then has what they have at the position,
+    /// unless it is being recorded. Every call counts in [`Sequencer::automations`].
+    pub fn automate(
+        &mut self,
+        d: Device,
+        ctrl: u8,
+        kept: bool,
+        events: &[u8],
+        devices: &mut Devices,
+    ) {
+        self.automations += 1;
+        self.revision += 1;
+        if !automates(d, ctrl) {
+            return;
+        }
+        let i = d.id() as usize;
+        let bit = 1u128 << ctrl;
+        self.automated[i] = (self.automated[i] & !bit) | if kept { bit } else { 0 };
+        let (now, song_mode) = (self.tick_pos(), self.song_mode());
+        let tr = &mut self.tracks[i];
+        tr.replace(&mut self.pool, ctrl, events);
+        let v = tr.chase(&self.pool, now)[ctrl as usize];
+        let own = self.modulated[i] & bit != 0;
+        if song_mode && v != 0xFF && !tr.hold[ctrl as usize] && !own {
+            devices.device_mut(d).set_param(ctrl, v);
+        }
+    }
+
+    /// This fork: a panel's LFO moves controller `ctrl` of device `d` around its automation:
+    /// its value now, which is not recorded, and the song sets it no more; `None`: the song
+    /// sets it again, in song mode at once to what it has at the position.
+    pub fn modulate(&mut self, d: Device, ctrl: u8, value: Option<u8>, devices: &mut Devices) {
+        if !automates(d, ctrl) {
+            return;
+        }
+        let i = d.id() as usize;
+        let bit = 1u128 << ctrl;
+        if let Some(v) = value {
+            self.modulated[i] |= bit;
+            devices.device_mut(d).set_param(ctrl, v);
+            return;
+        }
+        if self.modulated[i] & bit == 0 {
+            return;
+        }
+        self.modulated[i] &= !bit;
+        let (now, song_mode) = (self.tick_pos(), self.song_mode());
+        let tr = &mut self.tracks[i];
+        let v = tr.chase(&self.pool, now)[ctrl as usize];
+        if song_mode && v != 0xFF && !tr.hold[ctrl as usize] {
+            devices.device_mut(d).set_param(ctrl, v);
+        }
+    }
+
+    /// This fork: whether controller `ctrl` of track `i` has an automation.
+    pub fn automated(&self, i: usize, ctrl: u8) -> bool {
+        ctrl <= 127 && self.automated[i] >> ctrl & 1 == 1
     }
 
     /// This fork: whether track `i`'s bars are arranged: it is a channel device's, and the

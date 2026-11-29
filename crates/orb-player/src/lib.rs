@@ -142,6 +142,8 @@ pub enum Command {
     Stop,
     /// Song msg 35 `{8,tick}`: locate.
     Locate(u32),
+    /// This fork: where the arranger's song starts ([`Engine::start_at`]).
+    StartAt(u32),
     /// Song msg 35 `{0,m}`: song mode (`true`) or pattern mode.
     SongMode(bool),
     /// Song msg 35 `{2,v}`: record on or off ([`Engine::set_record`]; off merges the recording).
@@ -204,6 +206,22 @@ pub enum Command {
         device: Device,
         bar: usize,
         cells: Box<[u8]>,
+    },
+    /// This fork's automation (not a message of the original): a controller's events in a
+    /// device's track ([`Engine::automate`], [`orb_engine::seq::event_bytes`]). The box goes
+    /// back through the garbage queue.
+    Automate {
+        device: Device,
+        ctrl: u8,
+        kept: bool,
+        events: Box<[u8]>,
+    },
+    /// This fork (not a message of the original): a panel's LFO's value of an automated
+    /// controller ([`Engine::modulate`]).
+    Modulate {
+        device: Device,
+        ctrl: u8,
+        value: Option<u8>,
     },
     /// This fork's arranger: the tick the song ends at ([`Engine::set_song_end`]).
     SongEnd(i32),
@@ -445,6 +463,8 @@ pub struct Tracks {
     pub merges: u64,
     /// This fork: its [`orb_engine::seq::Sequencer::arranges`].
     pub arranges: u64,
+    /// This fork: its [`orb_engine::seq::Sequencer::automations`].
+    pub automations: u64,
     /// Tracks 0..8 (by device id), in list order: `events[i]` is track i's list (the recording
     /// lists, 9..17, are empty). Its clone reserves the pool again (the triple buffer's three
     /// copies).
@@ -733,6 +753,7 @@ impl Audio {
             }
             Command::Stop => self.target().stop(),
             Command::Locate(t) => self.target().locate(t),
+            Command::StartAt(t) => self.target().start_at(t),
             Command::SongMode(on) => self.target().set_song_mode(on as u8),
             Command::Record(on) => self.target().set_record(on as u8),
             Command::LoopOn(on) => self.target().set_loop_on(on as u8),
@@ -800,6 +821,20 @@ impl Audio {
                 self.target().arrange(device, bar, &cells);
                 self.throw(Garbage::Bytes(cells));
             }
+            Command::Automate {
+                device,
+                ctrl,
+                kept,
+                events,
+            } => {
+                self.target().automate(device, ctrl, kept, &events);
+                self.throw(Garbage::Bytes(events));
+            }
+            Command::Modulate {
+                device,
+                ctrl,
+                value,
+            } => self.target().modulate(device, ctrl, value),
             Command::MixerChannel {
                 channel,
                 field,
@@ -972,6 +1007,7 @@ impl Audio {
             t.revision = now.1;
             t.merges = f.seq.merges;
             t.arranges = f.seq.arranges;
+            t.automations = f.seq.automations;
             t.events.copy_tracks_from(&f.seq.pool);
             self.tracks.publish();
             self.tracks_published = Some(now);

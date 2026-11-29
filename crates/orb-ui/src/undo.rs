@@ -1,8 +1,9 @@
 //! This fork: the Edit menu's Undo and Redo (Cmd+Z, Shift+Cmd+Z; Ctrl elsewhere) of every edit
-//! of the song: the controls, the patterns, the effects' slots, SOLO and MUTE, the tempo, the
-//! loop, the LFOs' buttons and the GENERATE menu's choices. Not play, stop, the position and
-//! record, the mode, the pattern selection, the views, the song mode's recorded
-//! changes, or opening a song, a mod or a kit (opening a song or a mod forgets the history).
+//! of the song: the controls, the patterns, the arranger's bars and points, the effects' slots,
+//! SOLO and MUTE, the tempo, the loop, the LFOs' buttons and the GENERATE menu's choices. Not play,
+//! stop, the position and record, the mode, the pattern selection, the views, the song mode's
+//! recorded changes, or opening a song, a mod or a kit (opening a song or a mod forgets the
+//! history).
 //!
 //! A frame with input keeps the state from before it ([`State`]); at the frame's end a state
 //! that differs is one step of the history, but a knob's or a fader's drag (or a held
@@ -12,7 +13,9 @@
 use eframe::egui::{self, Ui};
 
 use crate::app::App;
+use crate::automation::{Key, Points, erase};
 use crate::lfo::Mode;
+use crate::link::Cleared;
 use crate::model::{Edits, Event};
 use crate::scale::ScaleKeys;
 
@@ -30,6 +33,10 @@ pub struct State {
     patterns: [Vec<u8>; 4],
     /// The rows' bars (arranger.rs); empty without a player.
     cells: [Vec<u8>; 4],
+    /// The automation's points (automation.rs).
+    points: Points,
+    /// The automation taken away as a whole ([`crate::link::Link::clear_lane`]).
+    cleared: Cleared,
     menus: Menus,
 }
 
@@ -60,6 +67,9 @@ pub struct History {
     /// engine's (a recording's).
     seen: [Vec<u8>; 4],
 }
+
+/// The history's step of the points a press on the automation's lines moves.
+const DRAWN: &str = "arranger.points";
 
 impl History {
     pub fn can_undo(&self) -> bool {
@@ -110,6 +120,25 @@ impl History {
         }
     }
 
+    /// A recording over parameter `key`'s points in `lo..hi` is no step either: every state
+    /// loses the ones there.
+    fn follow_recorded(&mut self, key: Key, lo: i32, hi: i32) {
+        let states = self.undo.iter_mut().chain(&mut self.redo);
+        for s in states.chain(&mut self.before) {
+            if let Some(p) = s.points.get_mut(&key) {
+                erase(p, lo, hi);
+                if p.is_empty() {
+                    s.points.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// A press on the automation's lines: what it changes is a step of its own.
+    pub(crate) fn drawing(&mut self) {
+        self.group = None;
+    }
+
     fn push(&mut self, s: State) {
         self.undo.push(s);
         if self.undo.len() > LIMIT {
@@ -155,6 +184,10 @@ impl App {
                 .as_ref()
                 .map(|l| std::array::from_fn(|r| l.cells(r).to_vec()))
                 .unwrap_or_default(),
+            points: self.link.as_ref().map(|l| l.points()).unwrap_or_default(),
+            cleared: (self.link.as_ref())
+                .map(|l| l.cleared().clone())
+                .unwrap_or_default(),
             menus: Menus {
                 lfo_mode: self.lfo_mode,
                 scale_keys: self.scale_keys,
@@ -167,7 +200,10 @@ impl App {
 
     /// Takes the bars the engine changed ([`History::follow_cells`]).
     pub(crate) fn undo_follow_cells(&mut self) {
-        if let Some(link) = &self.link {
+        if let Some(link) = &mut self.link {
+            for (key, lo, hi) in link.take_recorded() {
+                self.undo.follow_recorded(key, lo, hi);
+            }
             for r in 0..4 {
                 self.undo.follow_cells(r, link.cells(r));
             }
@@ -198,10 +234,22 @@ impl App {
         let one = after
             .panel
             .one_control_from(&before.panel)
-            .filter(|_| after.patterns == before.patterns && after.cells == before.cells && !menus);
+            .filter(|_| after.patterns == before.patterns && after.cells == before.cells && !menus)
+            .filter(|_| after.points == before.points);
+        // the points a press moves are one step (the panel's knobs may move with them)
+        let one = if after.cleared != before.cleared {
+            None
+        } else if after.points != before.points {
+            Some(DRAWN.to_string())
+        } else {
+            one
+        };
         let same = match (&one, &self.undo.group) {
             (Some(id), Some((g, t))) => {
-                id == g && (self.panel.held.as_deref() == Some(id) || now - t < SAME_STEP)
+                id == g
+                    && (id == DRAWN
+                        || self.panel.held.as_deref() == Some(id)
+                        || now - t < SAME_STEP)
             }
             _ => false,
         };
@@ -290,6 +338,16 @@ impl App {
             if let (Some(lo), Some(hi)) = (lo, hi) {
                 link.arrange(row, lo, &then[lo..=hi]);
                 self.undo.seen_cells(row, link.cells(row));
+            }
+        }
+        if *link.cleared() != s.cleared {
+            link.set_cleared(&s.cleared);
+        }
+        let now = link.points();
+        for key in now.keys().chain(s.points.keys()) {
+            let then = s.points.get(key).map_or(&[][..], |p| p);
+            if now.get(key).map_or(&[][..], |p| p) != then {
+                link.set_points(*key, then, 0);
             }
         }
         // the rows' on switches and patterns follow the song's bars, not the state's moment

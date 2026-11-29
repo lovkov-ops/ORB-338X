@@ -192,6 +192,20 @@ impl Engine {
         f.seq.arrange(d, bar, cells, &mut f.devices);
     }
 
+    /// This fork's automation (not a message of the original): controller `ctrl`'s events in
+    /// device `d`'s track become `events` ([`crate::seq::Sequencer::automate`]).
+    pub fn automate(&mut self, d: Device, ctrl: u8, kept: bool, events: &[u8]) {
+        let f = &mut self.frame;
+        f.seq.automate(d, ctrl, kept, events, &mut f.devices);
+    }
+
+    /// This fork (not a message of the original): a panel's LFO's value of an automated
+    /// controller, `None` when it moves it no more ([`crate::seq::Sequencer::modulate`]).
+    pub fn modulate(&mut self, d: Device, ctrl: u8, value: Option<u8>) {
+        let f = &mut self.frame;
+        f.seq.modulate(d, ctrl, value, &mut f.devices);
+    }
+
     /// This fork's arranger: the tick the song ends at ([`crate::seq::Sequencer::end`]).
     pub fn set_song_end(&mut self, tick: i32) {
         self.frame.seq.end = tick;

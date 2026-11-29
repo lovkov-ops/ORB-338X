@@ -2393,7 +2393,11 @@ fn a_shift_click_in_the_arranger_zooms() {
     h.wait();
     h.press_cell(1, 2, Modifiers::SHIFT);
     h.calls(2);
-    assert_eq!(h.app.arranger_view().zoom, Some(2));
+    assert_eq!(
+        h.app.arranger_view().zoom,
+        Some(1),
+        "bar 2 is the middle one"
+    );
     assert_eq!(h.app.arranger_view().lane, 1);
     assert_eq!(h.app.panel.focus, 1);
     assert!(h.app.picker_rect().is_none(), "the picker is closed");
@@ -2444,7 +2448,7 @@ fn a_shift_click_in_the_arranger_zooms() {
     h.wait();
     let step = mid(h.app.step_rect(1, 5));
     h.click_at(step);
-    assert_eq!(h.app.arranger_view().zoom, Some(2));
+    assert_eq!(h.app.arranger_view().zoom, Some(1));
     assert_eq!(h.cells(1, 20), cells);
     h.move_to(step);
     h.down(Modifiers::SHIFT);
@@ -2454,13 +2458,14 @@ fn a_shift_click_in_the_arranger_zooms() {
     h.wait();
     h.press_cell(0, 4, Modifiers::SHIFT);
     h.app.zoom(0, 998);
-    assert_eq!(h.app.arranger_view().zoom, Some(995));
+    assert_eq!(h.app.arranger_view().zoom, Some(996));
     h.key(egui::Key::Escape);
     assert_eq!(h.app.arranger_view().zoom, None);
     let left = h.app.arranger_view().left;
-    assert!((left..left + 18).contains(&995), "{left}");
-    // an effect's lane: the row is its, the machine chosen stays
+    assert!((left..left + 18).contains(&997), "{left}");
+    // an effect's lane: the row is its, the machine chosen stays; the first bar is the first
     h.app.zoom(0, 0);
+    assert_eq!(h.app.arranger_view().zoom, Some(0));
     h.wait();
     h.app.unzoom();
     let focus = h.app.panel.focus;
@@ -2560,6 +2565,335 @@ fn the_zoomed_arranger_shows_what_the_song_moves() {
     assert!(curve.iter().any(|&(t, x)| t > 0 && x == v), "{curve:?}");
     h.app.choose_param(2);
     assert!(h.app.lane_curve().is_empty());
+}
+
+/// (this fork) The zoomed arranger's points: a press puts one, a drag moves it, a double click
+/// takes it away, an Option drag bends the line to it; each is one step of the undo, heard at
+/// once, and the engine's track is the app's.
+#[test]
+fn points_are_drawn_in_the_zoomed_arranger() {
+    use orb_ui::automation::{Point, Shape, value_at};
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 0, 0);
+    h.put(0, 9, 0);
+    h.click("transport.stop");
+    h.calls(2);
+    h.app.zoom(0, 0);
+    h.frame(vec![]);
+    // nothing chosen: nothing is drawn
+    h.click_at(h.app.point_at(96, 100.0));
+    assert!(h.app.points().is_empty());
+    h.app.choose_param(1);
+    let start = h.app.panel.value("tb303_1.cutoff").unwrap();
+    let steps = h.app.undo.len();
+    let points = |h: &Harness| h.app.points().to_vec();
+    let same = |h: &mut Harness| {
+        h.calls(2);
+        let lane = h.app.link.as_ref().unwrap().loaded_tracks()[1].clone();
+        assert_eq!(h.audio.current_mut().frame.seq.events(1), lane);
+    };
+    h.click_at(h.app.point_at(768, 100.0));
+    let line = |tick, value| Point {
+        tick,
+        value,
+        shape: Shape::Line(0),
+    };
+    assert_eq!(points(&h), [line(768, 100)]);
+    assert_eq!(h.app.undo.len(), steps + 1);
+    same(&mut h);
+    let c = h.app.lane_curve();
+    assert_eq!(c[0], (0, start));
+    assert_eq!(value_at(&c, 768), 100);
+    let mid = (u16::from(start) + 100) / 2;
+    assert!(u16::from(value_at(&c, 384)).abs_diff(mid) <= 1, "{c:?}");
+    // a press and a drag: one step; inside the view and between the points around it
+    h.wait();
+    h.move_to(h.app.point_at(1536, 20.0));
+    h.down(Modifiers::NONE);
+    h.move_to(h.app.point_at(1200, 40.0));
+    h.move_to(h.app.point_at(1152, 33.0));
+    h.up();
+    assert_eq!(points(&h), [line(768, 100), line(1152, 33)]);
+    assert_eq!(h.app.undo.len(), steps + 2);
+    h.wait();
+    h.move_to(h.app.point_at(1152, 33.0));
+    h.down(Modifiers::NONE);
+    h.move_to(h.app.point_at(816, -500.0));
+    h.up();
+    assert_eq!(points(&h)[1], line(816, 0));
+    assert_eq!(h.app.undo.len(), steps + 3);
+    same(&mut h);
+    // an Option drag bends, an Option double click straightens; a press alone does neither
+    h.wait();
+    let on = h.app.point_at(384, 60.0);
+    h.move_to(on);
+    h.down(Modifiers::ALT);
+    h.up();
+    assert_eq!(points(&h)[0], line(768, 100));
+    h.wait();
+    h.down(Modifiers::ALT);
+    h.move_to(on + Vec2::new(0.0, -10.0));
+    h.up();
+    assert_eq!(points(&h)[0].shape, Shape::Line(40));
+    assert_eq!(h.app.undo.len(), steps + 4);
+    assert!(u16::from(value_at(&h.app.lane_curve(), 384)) > mid + 3);
+    h.move_to(on);
+    h.wait();
+    for _ in 0..2 {
+        h.down(Modifiers::ALT);
+        h.up();
+    }
+    assert_eq!(points(&h)[0], line(768, 100));
+    h.app.undo();
+    assert_eq!(points(&h)[0].shape, Shape::Line(40));
+    same(&mut h);
+    // a double click takes the point away
+    h.wait();
+    for _ in 0..2 {
+        h.click_at(h.app.point_at(816, 0.0));
+    }
+    assert_eq!(points(&h).len(), 1);
+    h.app.undo();
+    assert_eq!(points(&h).len(), 2);
+    h.app.redo();
+    assert_eq!(points(&h).len(), 1);
+    // played
+    h.click("transport.play");
+    let mut seen = std::collections::HashSet::new();
+    while h.app.panel.transport.position < 780 {
+        h.calls(2);
+        seen.insert(engine_knob(&mut h, "tb303_1.cutoff"));
+    }
+    assert_eq!(engine_knob(&mut h, "tb303_1.cutoff"), 100);
+    assert!(seen.len() > 8, "{seen:?}");
+    // a change while it plays is heard at once
+    h.move_to(h.app.point_at(768, 100.0));
+    h.down(Modifiers::NONE);
+    h.move_to(h.app.point_at(768, 5.0));
+    h.calls(2);
+    assert_eq!(engine_knob(&mut h, "tb303_1.cutoff"), 5);
+    h.up();
+    h.click("transport.stop");
+    h.calls(2);
+    same(&mut h);
+    // the line's start is pattern mode's value, its points stay
+    let was = points(&h);
+    h.app.panel.set_knob("tb303_1.cutoff", 1000);
+    h.click_mode(0);
+    h.calls(2);
+    h.app.panel.set_knob("tb303_1.cutoff", 1000);
+    h.calls(2);
+    h.click_mode(2);
+    h.calls(2);
+    let c = h.app.lane_curve();
+    assert_eq!((c[0], c.last()), ((0, 127), Some(&(768, 5))));
+    assert_eq!(points(&h), was);
+    same(&mut h);
+    // undone to the start: no points, the track as it was
+    while !points(&h).is_empty() {
+        h.app.undo();
+    }
+    h.calls(2);
+    assert!(h.app.lane_curve().is_empty());
+    assert!(h.app.link.as_ref().unwrap().lanes().is_empty());
+    same(&mut h);
+}
+
+/// (this fork) A switch's points have no line between them, the delay's STEPS never 0, a
+/// controller this fork adds starts with its value.
+#[test]
+fn points_of_switches_and_forks() {
+    use orb_ui::automation::Shape;
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 9, 0);
+    h.app.zoom(0, 0);
+    let choose = |h: &mut Harness, label: &str| {
+        let i = h.app.lane_params().iter().position(|p| p.label == label);
+        h.app.choose_param(i.unwrap());
+        h.wait();
+    };
+    choose(&mut h, "WAVE");
+    h.click_at(h.app.point_at(768, 1.0));
+    assert_eq!(h.app.points()[0].shape, Shape::Hold);
+    let was = h.app.lane_curve()[0].1;
+    h.wait();
+    h.click_at(h.app.point_at(1536, f32::from(1 - was)));
+    h.click_at(h.app.point_at(768, f32::from(1 - was)));
+    h.calls(2);
+    let c = h.app.lane_curve();
+    assert!(c.len() <= 3 && c.iter().all(|e| e.1 <= 1), "{c:?}");
+    choose(&mut h, "SUB");
+    let sub = h.app.panel.value("tb303_1.sub").unwrap();
+    h.click_at(h.app.point_at(96, 127.0));
+    assert_eq!(h.app.lane_curve()[0], (0, sub));
+    assert_eq!(h.app.lane_curve().last(), Some(&(96, 127)));
+    h.app.zoom(4, 0);
+    choose(&mut h, "STEPS");
+    h.click_at(h.app.point_at(96, 1.0) + Vec2::new(0.0, 2.0));
+    assert_eq!(h.app.points()[0].value, 1);
+    h.calls(2);
+    let lanes = h.app.link.as_ref().unwrap().lanes().len();
+    assert_eq!(lanes, 3);
+    for t in 0..9 {
+        let app = h.app.link.as_ref().unwrap().loaded_tracks()[t].clone();
+        assert_eq!(h.audio.current_mut().frame.seq.events(t), app, "{t}");
+    }
+}
+
+/// (this fork) A recording over the points takes the ones it crosses, in the undo's states too;
+/// an .rbsx keeps the points and the track, an .rbs the track.
+#[test]
+fn a_recording_over_points_and_a_save() {
+    use orb_ui::automation::{Shape, changed};
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 0, 0);
+    h.put(0, 9, 0);
+    h.click("transport.stop");
+    h.calls(2);
+    h.app.zoom(0, 0);
+    h.app.choose_param(1);
+    h.wait();
+    for (t, v) in [(48, 10.0), (192, 120.0), (2112, 20.0)] {
+        h.click_at(h.app.point_at(t, v));
+        h.wait();
+    }
+    h.calls(2);
+    let was = h.app.lane_curve();
+    h.click("transport.record");
+    h.click("transport.play");
+    while h.app.panel.transport.position < 120 {
+        h.calls(1);
+    }
+    h.drag("tb303_1.cutoff", 20.0);
+    while h.app.panel.transport.position < 400 {
+        h.calls(1);
+    }
+    h.click("transport.record");
+    h.click("transport.stop");
+    h.calls(3);
+    let now = h.app.lane_curve();
+    assert!(changed(&was, &now).is_some(), "recorded");
+    let p = h.app.points().to_vec();
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert_eq!((p[0].tick, p[0].shape), (48, Shape::Line(0)));
+    assert_eq!((p[1].tick, p[1].shape), (2112, Shape::Under));
+    let lane = h.app.lane().unwrap().render();
+    assert_eq!(changed(&lane, &now), None, "{lane:?} {now:?}");
+    // an undo of a point leaves the recording
+    // (the knob's drag is a step of its own)
+    h.app.undo();
+    h.app.undo();
+    assert_eq!(h.app.points().len(), 1);
+    h.app.redo();
+    h.app.redo();
+    h.calls(2);
+    assert_eq!(h.app.points(), p);
+    assert_eq!(changed(&h.app.lane_curve(), &now), None);
+    // a bend draws a line over what was recorded
+    h.move_to(h.app.point_at(1200, 60.0));
+    h.down(Modifiers::ALT);
+    h.move_to(h.app.point_at(1200, 60.0) + Vec2::new(0.0, 5.0));
+    h.up();
+    assert_eq!(h.app.points()[1].shape, Shape::Line(-20));
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(changed(&h.app.lane_curve(), &now), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    for ext in ["rbsx", "rbs"] {
+        let file = dir.path().join(format!("a.{ext}"));
+        h.app.save_to(&file);
+        assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
+        let lanes = h.app.link.as_ref().unwrap().lanes().clone();
+        let mut o = Harness::new();
+        o.app.samples = Some(samples());
+        o.app.open_song(&file);
+        o.calls(3);
+        assert!(o.app.errors.is_empty(), "{:?}", o.app.errors);
+        o.click_mode(2);
+        o.calls(2);
+        o.app.zoom(0, 0);
+        o.app.choose_param(1);
+        assert_eq!(changed(&o.app.lane_curve(), &now), None, "{ext}");
+        let got = o.app.link.as_ref().unwrap().lanes().clone();
+        if ext == "rbsx" {
+            assert_eq!(got, lanes);
+            assert!(!o.app.doc.modified);
+            // the next song has none of them
+            o.app.new_now();
+            assert!(o.app.link.as_ref().unwrap().lanes().is_empty());
+        } else {
+            assert!(got.is_empty());
+        }
+    }
+}
+
+/// (this fork) An LFO moves its knob around the points the song has for it, is not recorded
+/// over them, and leaves the value to the song when it stops or the points go.
+#[test]
+fn an_lfo_moves_around_the_points() {
+    use orb_ui::automation::changed;
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 0, 0);
+    h.put(0, 9, 0);
+    h.click("transport.stop");
+    h.calls(2);
+    h.app.zoom(0, 0);
+    h.app.choose_param(1);
+    h.wait();
+    for (t, v) in [(0, 20.0), (768, 100.0)] {
+        h.click_at(h.app.point_at(t, v));
+        h.wait();
+    }
+    h.calls(2);
+    let curve = h.app.lane_curve();
+    let points = h.app.points().to_vec();
+    let [_, _, amount, _] = orb_ui::lfo::ids(0, 0);
+    h.app
+        .panel
+        .set_knob(&amount, orb_ui::behavior::knob_from_engine(15));
+    // it records, but the LFO is not recorded over the points
+    h.click("transport.record");
+    h.click("transport.play");
+    let (mut off, mut far) = (0, 0);
+    while h.app.panel.transport.position < 1500 {
+        h.calls(1);
+        let at = h.app.panel.transport.position;
+        let line = i32::from(orb_ui::automation::value_at(&curve, at));
+        let d = (i32::from(engine_knob(&mut h, "tb303_1.cutoff")) - line).abs();
+        off += i32::from(d > 4);
+        far = far.max(d);
+    }
+    assert!(off > 20, "it moves: {off}");
+    assert!(far <= 22, "around the line: {far}");
+    // the knob shows the line's value
+    assert_eq!(h.app.panel.value("tb303_1.cutoff"), Some(100));
+    h.click("transport.record");
+    h.calls(2);
+    assert_eq!(h.app.points(), points);
+    assert_eq!(changed(&curve, &h.app.lane_curve()), None);
+    // the LFO off: the line's value
+    h.app
+        .panel
+        .set_knob(&amount, orb_ui::behavior::knob_from_engine(0));
+    h.calls(3);
+    h.calls(2);
+    assert_eq!(engine_knob(&mut h, "tb303_1.cutoff"), 100);
+    h.click("transport.stop");
+    h.calls(2);
+    h.click("transport.play");
+    h.calls(4);
+    let at = h.app.panel.transport.position;
+    let line = orb_ui::automation::value_at(&curve, at);
+    assert!(engine_knob(&mut h, "tb303_1.cutoff").abs_diff(line) <= 3);
 }
 
 /// (this fork) The picker stays open until its CLOSE: after a drag (then it is the dragged
@@ -2816,7 +3150,9 @@ fn a_double_click_on_an_arranger_icon_empties_the_row() {
     }
     double(&mut h, 8);
     assert!(h.app.row_on(8), "the master has no switch");
-    // the on lights
+    // the on lights (the song's start, not the clicked cell's empty bar)
+    h.click("transport.stop");
+    h.calls(2);
     let c = (layout::controls().into_iter()).find(|c| c.id == "pattern3.on");
     let part = |h: &Harness| h.app.panel.part_name(c.as_ref().unwrap(), false, 0.0);
     assert!(h.app.panel.toggle_on("pattern3.on"));
@@ -2994,4 +3330,273 @@ fn an_empty_patterns_key_is_gray() {
             assert_eq!(part(&h, &id), format!("pat_btn_{b}_empty"));
         }
     }
+}
+
+/// (this fork) The song plays from the bar of the cell clicked: Stop goes back to it, the next
+/// Stop to the song's start, and the song's end too. A click while it plays does not move it.
+#[test]
+fn the_song_plays_from_the_cell_clicked() {
+    const BAR: i32 = 768;
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    for bar in 0..6 {
+        h.put(0, bar, bar as u8);
+        h.calls(2);
+    }
+    let at = |h: &mut Harness| {
+        h.calls(2);
+        let t = h.snap().tick;
+        assert_eq!(h.app.panel.transport.position, t);
+        t
+    };
+    h.wait();
+    h.press_cell(0, 3, Modifiers::NONE);
+    assert_eq!(at(&mut h), 3 * BAR);
+    assert_eq!(h.app.panel.rows[0].pattern, 3, "the bar's pattern shows");
+    let modified = h.app.undo.len();
+    h.click("transport.play");
+    h.calls(20);
+    let t = at(&mut h);
+    assert!(t > 3 * BAR && t < 4 * BAR, "{t}");
+    h.click("transport.stop");
+    assert_eq!(at(&mut h), 3 * BAR);
+    assert!(!h.snap().playing);
+    // a click while it plays moves where it starts, not the song
+    h.click("transport.play");
+    h.calls(20);
+    h.press_cell(0, 1, Modifiers::NONE);
+    let t = at(&mut h);
+    assert!(t > 3 * BAR && t < 4 * BAR, "{t}");
+    h.click("transport.stop");
+    assert_eq!(at(&mut h), BAR);
+    assert_eq!(h.app.undo.len(), modified, "no step of Undo");
+    // Stop again: the song's start, where it stops from then on as ever
+    h.click("transport.stop");
+    assert_eq!(at(&mut h), 0);
+    h.click("transport.play");
+    h.calls(20);
+    h.click("transport.stop");
+    assert_eq!(at(&mut h), 0);
+    // Shift and a drag do not move it; a double click empties the cell and moves it once
+    h.press_cell(0, 2, Modifiers::SHIFT);
+    h.calls(2);
+    h.press_cell(0, 2, Modifiers::SHIFT);
+    let (a, b) = (h.cell(0, 3), h.cell(0, 4));
+    h.click_mode(1);
+    h.click_mode(2);
+    h.move_to(a);
+    h.down(Modifiers::NONE);
+    h.move_to(b);
+    h.up();
+    assert_eq!(at(&mut h), 0);
+    // any other move forgets it
+    h.wait();
+    h.press_cell(0, 2, Modifiers::NONE);
+    h.click("transport.ff");
+    assert_eq!(at(&mut h), 12 * BAR);
+    h.click("transport.rewind");
+    assert_eq!(at(&mut h), 2 * BAR);
+    h.click("transport.play");
+    h.calls(160);
+    let t = at(&mut h);
+    h.click("transport.stop");
+    assert_eq!(at(&mut h), t - t % BAR);
+    // record stays on over the click
+    h.wait();
+    h.click("transport.record");
+    h.press_cell(0, 1, Modifiers::NONE);
+    assert_eq!(at(&mut h), BAR);
+    assert!(h.app.panel.transport.recording);
+    assert_eq!(h.app.panel.rows[0].pattern, 1);
+    h.click("transport.record");
+    // a knob the song does not move stays as it was set
+    h.drag("tb303_1.cutoff", -20.0);
+    h.calls(2);
+    let knob = engine_knob(&mut h, "tb303_1.cutoff");
+    assert_ne!(knob, 20, "not the song's");
+    h.wait();
+    h.press_cell(0, 2, Modifiers::NONE);
+    h.calls(2);
+    assert_eq!(engine_knob(&mut h, "tb303_1.cutoff"), knob);
+    // the song's end goes to its start
+    h.wait();
+    h.press_cell(0, 5, Modifiers::NONE);
+    h.click("transport.play");
+    h.calls(20);
+    assert!(h.snap().playing);
+    for _ in 0..200 {
+        h.calls(4);
+        if !h.snap().playing {
+            break;
+        }
+    }
+    assert_eq!(at(&mut h), 0);
+    assert_eq!(h.app.panel.transport.start, None);
+}
+
+/// (this fork) A parameter's automation starts with what pattern mode had, also when an LFO
+/// moves it and after the song was elsewhere; a switch to pattern mode and back changes nothing.
+#[test]
+fn an_automation_starts_with_pattern_modes_value() {
+    use orb_ui::automation::value_at;
+    let mut h = Harness::new_song();
+    h.audio.current_mut().frame.shared_modes = true;
+    h.drag("tb303_1.cutoff", 20.0);
+    h.drag("tb303_1.reso", 9.0);
+    h.drag("tb303_1.decay", -7.0);
+    let [_, _, amount, _] = orb_ui::lfo::ids(0, 1);
+    let turned = orb_ui::behavior::knob_from_engine(90);
+    h.app.panel.set_knob(&amount, turned);
+    let val = |h: &Harness, id: &str| h.app.panel.value(id).unwrap();
+    let (cutoff, reso) = (val(&h, "tb303_1.cutoff"), val(&h, "tb303_1.reso"));
+    let decay = val(&h, "tb303_1.decay");
+    // the LFO is away from the knob
+    let mut n = 0;
+    while engine_knob(&mut h, "tb303_1.reso").abs_diff(reso) < 20 {
+        h.calls(2);
+        n += 1;
+        assert!(n < 2000);
+    }
+    h.click_mode(2);
+    h.calls(3);
+    h.put(0, 0, 0);
+    h.put(0, 9, 0);
+    h.click("transport.stop");
+    let start = |h: &Harness| value_at(&h.app.lane_curve(), 0);
+    let draw = |h: &mut Harness, i: usize, t: i32, v: f32| {
+        h.app.zoom(0, 0);
+        h.app.choose_param(i);
+        h.wait();
+        h.click_at(h.app.point_at(t, v));
+        h.calls(2);
+    };
+    draw(&mut h, 1, 768, 127.0);
+    assert_eq!(start(&h), cutoff);
+    draw(&mut h, 2, 768, 127.0);
+    assert_eq!(start(&h), reso, "the knob's, not the LFO's");
+    draw(&mut h, 4, 0, 3.0);
+    draw(&mut h, 4, 768, 127.0);
+    assert_eq!(start(&h), 3, "the point there");
+    // and back from where the song is elsewhere
+    h.click("transport.ff");
+    h.calls(2);
+    assert_eq!(val(&h, "tb303_1.cutoff"), 127);
+    h.click_mode(0);
+    h.calls(3);
+    assert_eq!(val(&h, "tb303_1.cutoff"), cutoff);
+    assert_eq!(engine_knob(&mut h, "tb303_1.cutoff"), cutoff);
+    assert_eq!(val(&h, "tb303_1.reso"), reso);
+    assert_eq!(val(&h, "tb303_1.decay"), decay, "not the point's");
+    h.click_mode(2);
+    h.calls(3);
+    h.app.zoom(0, 0);
+    h.app.choose_param(1);
+    assert_eq!(start(&h), cutoff);
+    assert_eq!(h.app.points().len(), 1);
+    // a knob turned in pattern mode is the new start, of drawn and of recorded ones
+    h.click_mode(0);
+    h.calls(3);
+    h.drag("tb303_1.cutoff", -11.0);
+    let cutoff = val(&h, "tb303_1.cutoff");
+    h.click_mode(2);
+    h.calls(3);
+    h.app.zoom(0, 0);
+    h.app.choose_param(1);
+    assert_eq!(start(&h), cutoff);
+    assert_eq!(value_at(&h.app.lane_curve(), 768), 127);
+    let track = h.app.link.as_ref().unwrap().loaded_tracks()[1].clone();
+    assert_eq!(h.audio.current_mut().frame.seq.events(1), track);
+}
+
+/// (this fork) A double click on a parameter in the zoomed arranger's list takes its whole
+/// automation away, drawn and recorded; Undo and Redo, again and again. Other parameters keep
+/// theirs.
+#[test]
+fn a_double_click_in_the_list_takes_the_automation_away() {
+    use orb_ui::automation::value_at;
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 0, 0);
+    h.put(0, 9, 0);
+    h.click("transport.stop");
+    h.calls(2);
+    h.app.zoom(0, 0);
+    let mid = |r: (f32, f32, f32, f32)| Pos2::new(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+    let double = |h: &mut Harness, n: usize| {
+        h.wait();
+        for _ in 0..2 {
+            h.click_at(mid(h.app.param_rect(n)));
+        }
+        h.calls(2);
+    };
+    let same = |h: &mut Harness| {
+        h.calls(2);
+        let track = h.app.link.as_ref().unwrap().loaded_tracks()[1].clone();
+        assert_eq!(h.audio.current_mut().frame.seq.events(1), track);
+        let wrong = track.iter().filter(|e| e.ctrl == 4 && e.tick > 0).count();
+        (h.app.points().len(), h.app.lane_curve().len(), wrong)
+    };
+    // nothing there: no step
+    let steps = h.app.undo.len();
+    double(&mut h, 1);
+    assert_eq!(h.app.undo.len(), steps);
+    // recorded
+    h.click("transport.record");
+    h.click("transport.play");
+    h.calls(20);
+    h.drag("tb303_1.cutoff", 20.0);
+    h.calls(20);
+    h.click("transport.stop");
+    h.calls(3);
+    h.click("transport.stop");
+    h.calls(3);
+    let recorded = h.app.lane_curve();
+    assert!(recorded.len() > 1);
+    // and drawn, RESO too
+    h.app.choose_param(2);
+    h.wait();
+    h.click_at(h.app.point_at(768, 100.0));
+    h.wait();
+    h.click_at(mid(h.app.param_rect(1)));
+    for (t, v) in [(1152, 90.0), (1536, 5.0)] {
+        h.wait();
+        h.click_at(h.app.point_at(t, v));
+    }
+    let drawn = h.app.lane_curve();
+    let start = value_at(&drawn, 0);
+    let was = same(&mut h);
+    assert!(was.0 == 2 && was.2 > 0, "{was:?}");
+    let steps = h.app.undo.len();
+    // two lines, one click each, or two slow ones take nothing away
+    h.wait();
+    h.click_at(mid(h.app.param_rect(2)));
+    h.click_at(mid(h.app.param_rect(1)));
+    h.wait();
+    h.click_at(mid(h.app.param_rect(1)));
+    assert_eq!((same(&mut h), h.app.undo.len()), (was, steps));
+    double(&mut h, 1);
+    assert_eq!(same(&mut h), (0, 0, was.2));
+    assert_eq!(h.app.undo.len(), steps + 1);
+    assert_eq!(engine_knob(&mut h, "tb303_1.cutoff"), start);
+    for _ in 0..2 {
+        h.app.undo();
+        assert_eq!(same(&mut h), was);
+        assert_eq!(h.app.lane_curve(), drawn);
+        h.app.redo();
+        assert_eq!(same(&mut h), (0, 0, was.2));
+    }
+    h.app.undo();
+    // what is under the points is back as well
+    for _ in 0..2 {
+        h.app.undo();
+    }
+    assert_eq!((h.app.points().len(), h.app.lane_curve()), (0, recorded));
+    // the recorded alone, and its Undo
+    let was = same(&mut h);
+    double(&mut h, 1);
+    assert_eq!(same(&mut h).1, 0);
+    h.app.undo();
+    assert_eq!(same(&mut h), was);
 }

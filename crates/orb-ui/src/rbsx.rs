@@ -19,6 +19,7 @@ use eframe::egui::{
 };
 
 use crate::app::App;
+use crate::automation::{BEND, Key as LaneKey, LAST_POINT, Lane, Point, Shape, can_have};
 use crate::browser::{Browser, Mode};
 use crate::generate::Op;
 use crate::lfo;
@@ -79,6 +80,9 @@ pub struct GenState {
     /// song's value or has song-mode events (`crate::link::fork_mixer_ids`): the controller,
     /// its pattern-mode value and its track's events, in controller order.
     pub mixer_fx: Vec<FxSetting>,
+    /// The arranger's automation (this fork, automation.rs): the parameters' points and the
+    /// events under them (the song's tracks have what these make).
+    pub lanes: Vec<(LaneKey, Lane)>,
     /// An older file (version 1), whose effects slots held the compressor: `mixer_fx` is
     /// still to be moved to the channels' compressors ([`move_comp_to_channels`]).
     pub comp_in_slots: bool,
@@ -112,6 +116,55 @@ fn track_of(text: &str) -> Vec<(i32, u8)> {
         .collect();
     track.sort_by_key(|&(t, _)| t);
     track
+}
+
+/// The automation's lines in an `.rbsx`: `auto.<device>.<controller>`.
+const LANE: &str = "auto.";
+
+/// A lane's points as an `.rbsx` writes them, `tick:value:shape,...`: a line's bend, `h` a
+/// value that stays, `u` what is under the points.
+fn points_text(points: &[Point]) -> String {
+    let one = |p: &Point| {
+        let shape = match p.shape {
+            Shape::Line(b) => b.to_string(),
+            Shape::Hold => "h".into(),
+            Shape::Under => "u".into(),
+        };
+        format!("{}:{}:{shape}", p.tick, p.value)
+    };
+    points.iter().map(one).collect::<Vec<_>>().join(",")
+}
+
+/// A lane's points from their text, leniently, as [`track_of`].
+fn points_of(text: &str) -> Vec<Point> {
+    let one = |e: &str| {
+        let mut f = e.trim().split(':');
+        let tick: i32 = f.next()?.trim().parse().ok()?;
+        let value: u32 = f.next()?.trim().parse().ok()?;
+        let shape = match f.next()?.trim() {
+            "h" => Shape::Hold,
+            "u" => Shape::Under,
+            b => Shape::Line(b.parse::<i8>().ok()?.clamp(-BEND, BEND)),
+        };
+        let fits = (0..=LAST_POINT).contains(&tick) && tick % 24 == 0;
+        fits.then_some(Point {
+            tick,
+            value: value.min(127) as u8,
+            shape,
+        })
+    };
+    let mut points: Vec<Point> = text.split(',').filter_map(one).collect();
+    points.sort_by_key(|p| p.tick);
+    // two at a place at most (a jump)
+    let mut i = 2;
+    while i < points.len() {
+        if points[i].tick == points[i - 2].tick {
+            points.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    points
 }
 
 /// An LFO's settings: its RATE and AMOUNT knobs' values (0..=127) and its buttons.
@@ -237,6 +290,11 @@ pub fn encode(state: &GenState) -> Vec<u8> {
             "{dev}.kit={}",
             state.kits[k].as_deref().unwrap_or("")
         ));
+    }
+    for ((d, ctrl), lane) in &state.lanes {
+        let key = format!("{LANE}{d}.{ctrl}");
+        lines.push(format!("{key}={}", points_text(&lane.points)));
+        lines.push(format!("{key}.under={}", track_text(&lane.under)));
     }
     let mut body = lines.join("\n").into_bytes();
     body.push(b'\n');
@@ -382,6 +440,26 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
         state.kits[k] = get(&format!("{dev}.kit"))
             .filter(|v| !v.is_empty())
             .map(String::from);
+    }
+    for (name, text) in &values {
+        let Some((d, ctrl)) = name
+            .strip_prefix(LANE)
+            .and_then(|k| k.split_once('.'))
+            .and_then(|(d, c)| Some((d.parse().ok()?, c.parse().ok()?)))
+        else {
+            continue;
+        };
+        let points = points_of(text);
+        let mut under = get(&format!("{name}.under"))
+            .map(track_of)
+            .unwrap_or_default();
+        // every lane has its value at the song's start
+        if under.first().is_none_or(|e| e.0 > 0) {
+            under.insert(0, (0, 0));
+        }
+        if can_have((d, ctrl)) && !points.is_empty() {
+            state.lanes.push(((d, ctrl), Lane { points, under }));
+        }
     }
     Some(state)
 }
@@ -562,8 +640,9 @@ impl App {
                 );
                 ui.label(
                     RichText::new(
-                        "The song has GENERATE settings. An .rbsx keeps them with the song; \
-                         an .rbs stays a plain ReBirth song without them.",
+                        "The song has settings of this app (GENERATE, the effects, the \
+                         automation's points). An .rbsx keeps them with the song; an .rbs \
+                         stays a plain ReBirth song without them.",
                     )
                     .color(INK_DIM),
                 );
@@ -644,6 +723,11 @@ impl App {
                     .unwrap_or_default()
             }),
             mixer_fx: self.mixer_fx_state(),
+            lanes: self
+                .link
+                .as_ref()
+                .map(|l| l.lanes().iter().map(|(k, l)| (*k, l.clone())).collect())
+                .unwrap_or_default(),
             comp_in_slots: false,
             kits: std::array::from_fn(|k| {
                 self.kit_of(k).map(|kit| match kit {
@@ -734,6 +818,8 @@ impl App {
             for (ctrl, v, track) in &state.mixer_fx {
                 link.send_fork_track(orb_engine::song::Device::Mixer, *ctrl, *v, track);
             }
+            // the automation, over these tracks
+            link.load_lanes(&state.lanes);
         }
         // the drum machines' FLIP faces (this fork) and their own kits
         self.voice_mix_seen = state.voice_mix;
@@ -768,6 +854,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_points_at_a_place_are_kept_in_order() {
+        let text = "48:90:0,48:10:-5,96:1:h";
+        let l = points_of(text);
+        assert_eq!(points_text(&l), text);
+        assert_eq!((l[0].value, l[1].value), (90, 10));
+        // a third one is left out
+        assert_eq!(points_text(&points_of(&format!("{text},48:5:0"))), text);
+    }
 
     fn s(name: &str) -> usize {
         SCALES.iter().position(|(n, _)| *n == name).unwrap()

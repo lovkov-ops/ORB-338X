@@ -2740,6 +2740,13 @@ impl Engine {
         f.seq.locate(tick as i32, &mut f.devices);
     }
 
+    /// This fork (not a message of the original): where the arranger's song starts
+    /// ([`crate::seq::Sequencer::start_at`]).
+    pub fn start_at(&mut self, tick: u32) {
+        let f = &mut self.frame;
+        f.seq.start_at(tick as i32, &mut f.devices);
+    }
+
     /// Song msg 35 `{1,1}` (`sub_1001BF50`).
     pub fn play(&mut self) {
         let f = &mut self.frame;
@@ -2809,7 +2816,8 @@ impl Engine {
                     let arranged = f.seq.arranged(i);
                     for ctrl in starts {
                         // an arranged song's first bar is the song's, not the panel's
-                        if arranged && ctrl < 2 {
+                        // (nor is an automation's start)
+                        if (arranged && ctrl < 2) || f.seq.automated(i, ctrl) {
                             continue;
                         }
                         if let Some(v) = live_value(&mut f.devices, d, ctrl) {
@@ -2831,6 +2839,22 @@ impl Engine {
                             if let Some(&v) = dev.pattern_params().get(ctrl) {
                                 dev.set_param(ctrl as u8, v);
                             }
+                        }
+                    }
+                    // what the song moves goes back to its start, not to where the song is
+                    let i = d.id() as usize;
+                    let (mut start, mut moved) = ([0xFF; 128], 0u128);
+                    for e in f.seq.events(i).iter().filter(|e| e.ctrl <= 127) {
+                        if e.tick <= 0 {
+                            start[e.ctrl as usize] = e.value;
+                        } else if crate::seq::automates(d, e.ctrl) {
+                            moved |= 1 << e.ctrl;
+                        }
+                    }
+                    let dev = f.devices.device_mut(d);
+                    for (c, &v) in start.iter().enumerate() {
+                        if moved >> c & 1 != 0 && v != 0xFF {
+                            dev.set_param(c as u8, v);
                         }
                     }
                 }
