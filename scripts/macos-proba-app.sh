@@ -25,4 +25,5 @@ export BUNDLE_ID=net.emphased.openrb338.proba
 export APP_ENV="ORB_UI_EDITION=PROBA $(date +%H:%M)
 ORB_UI_CONFIG=$home/settings.toml
 ORB_UI_LOG_DIR=$home"
-exec "$root/scripts/macos-app.sh" "$target" "$ui"
+# OUT: another folder for the bundle (scripts/package-proba-dmg.sh)
+exec "$root/scripts/macos-app.sh" "${OUT:-$target}" "$ui"
