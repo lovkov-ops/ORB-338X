@@ -2293,8 +2293,8 @@ fn the_arranger_opens_empty_on_a_new_song() {
     }
 }
 
-/// (this fork) The picker sets a cell, a drag repeats it, a Shift click and a double click
-/// empty it; Undo and Redo take each back.
+/// (this fork) The picker sets a cell, a drag repeats it, a double click
+/// empties it; Undo and Redo take each back.
 #[test]
 fn the_arranger_sets_repeats_and_empties_cells() {
     let mut h = Harness::new_song();
@@ -2321,11 +2321,13 @@ fn the_arranger_sets_repeats_and_empties_cells() {
     assert_eq!(h.cells(2, 7), full);
     assert_eq!(h.app.undo.len(), 2);
     assert!(h.app.picker_rect().is_some(), "open after a drag");
-    // Shift click
-    h.press_cell(2, 3, Modifiers::SHIFT);
+    // a double click on a cell
+    h.wait();
+    h.press_cell(2, 3, Modifiers::NONE);
+    h.press_cell(2, 3, Modifiers::NONE);
     h.calls(2);
     assert_eq!(h.engine_cells(2, 5), [EMPTY, 10, 10, EMPTY, 10]);
-    // double click
+    // and on the next
     h.wait();
     h.press_cell(2, 4, Modifiers::NONE);
     assert!(h.app.arranger_view().pick.is_some());
@@ -2372,6 +2374,192 @@ fn the_arranger_sets_repeats_and_empties_cells() {
     assert!(end < orb_engine::seq::NO_END);
     assert_eq!(end, orb_engine::seq::arrangement_end(&[h.cells(2, 999)]));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// (this fork) A Shift click zooms four bars, with the row's parameters; a Shift click on the
+/// steps or Escape shows the patterns again, the cells unchanged.
+#[test]
+fn a_shift_click_in_the_arranger_zooms() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(1, 2, 5);
+    let cells = h.cells(1, 20);
+    let mid = |r: (f32, f32, f32, f32)| Pos2::new(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+    let chosen = |h: &Harness| h.app.lane_param().map(|p| p.label);
+    let labels = |h: &Harness| -> Vec<String> {
+        (h.app.lane_params().into_iter().map(|p| p.label)).collect()
+    };
+    h.wait();
+    h.press_cell(1, 2, Modifiers::SHIFT);
+    h.calls(2);
+    assert_eq!(h.app.arranger_view().zoom, Some(2));
+    assert_eq!(h.app.arranger_view().lane, 1);
+    assert_eq!(h.app.panel.focus, 1);
+    assert!(h.app.picker_rect().is_none(), "the picker is closed");
+    assert_eq!(h.cells(1, 20), cells, "a Shift click empties nothing");
+    assert_eq!(chosen(&h), None);
+    // the list: a line is chosen, also after a scroll
+    h.click_at(mid(h.app.param_rect(1)));
+    assert_eq!(chosen(&h).as_deref(), Some("CUTOFF"));
+    let p = mid(h.app.param_rect(4));
+    h.move_to(p);
+    h.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -3000.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    }]);
+    h.wait();
+    assert_eq!(h.app.arranger_view().top, 0, "the rows do not scroll");
+    h.click_at(mid(h.app.param_rect(7)));
+    assert_eq!(chosen(&h).as_ref(), labels(&h).last());
+    // the list's scrollbar
+    let at = Pos2::new(332.0, 43.0);
+    h.move_to(at);
+    h.down(Modifiers::NONE);
+    h.move_to(Pos2::new(332.0, 3.0));
+    h.up();
+    h.click_at(mid(h.app.param_rect(0)));
+    assert_eq!(chosen(&h).as_deref(), Some("TUNE"));
+    // the icons choose the row, each with its own parameter; a double click empties nothing
+    for _ in 0..2 {
+        h.click_at(mid(h.app.head_rect(2).unwrap()));
+    }
+    assert_eq!((h.app.arranger_view().lane, h.app.panel.focus), (2, 2));
+    assert!(h.app.arranger_view().pick.is_none());
+    assert_eq!(chosen(&h), None);
+    for _ in 0..2 {
+        h.click_at(mid(h.app.head_rect(1).unwrap()));
+    }
+    assert_eq!(chosen(&h).as_deref(), Some("TUNE"));
+    h.calls(2);
+    assert_eq!(h.cells(1, 20), cells);
+    // a machine chosen elsewhere
+    h.app.panel.focus = 3;
+    h.frame(vec![]);
+    assert_eq!(h.app.arranger_view().lane, 3);
+    // a plain click on the steps does nothing, a Shift click goes back
+    h.wait();
+    let step = mid(h.app.step_rect(1, 5));
+    h.click_at(step);
+    assert_eq!(h.app.arranger_view().zoom, Some(2));
+    assert_eq!(h.cells(1, 20), cells);
+    h.move_to(step);
+    h.down(Modifiers::SHIFT);
+    h.up();
+    assert_eq!(h.app.arranger_view().zoom, None);
+    // the last bars, and Escape
+    h.wait();
+    h.press_cell(0, 4, Modifiers::SHIFT);
+    h.app.zoom(0, 998);
+    assert_eq!(h.app.arranger_view().zoom, Some(995));
+    h.key(egui::Key::Escape);
+    assert_eq!(h.app.arranger_view().zoom, None);
+    let left = h.app.arranger_view().left;
+    assert!((left..left + 18).contains(&995), "{left}");
+    // an effect's lane: the row is its, the machine chosen stays
+    h.app.zoom(0, 0);
+    h.wait();
+    h.app.unzoom();
+    let focus = h.app.panel.focus;
+    h.app.zoom(5, 0);
+    h.frame(vec![]);
+    assert_eq!((h.app.arranger_view().lane, h.app.panel.focus), (5, focus));
+    assert_eq!(labels(&h), ["AMOUNT", "SHAPE", "ON"]);
+    // a mode is another view
+    h.click_mode(0);
+    h.click_mode(2);
+    assert_eq!(h.app.arranger_view().zoom, None);
+    assert_eq!(h.cells(1, 20), cells);
+}
+
+/// (this fork) Every parameter the zoomed arranger lists is moved by a song's event.
+#[test]
+fn a_song_moves_every_parameter_the_arranger_lists() {
+    use orb_engine::frame::{FX_DELAY, FX_DIST, FX_PCF, FX_RVRB};
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 0, 0);
+    h.put(0, 9, 0);
+    let slots = [
+        [FX_DELAY, FX_DIST, FX_PCF, FX_RVRB],
+        [FX_DELAY, FX_DELAY, FX_DIST, FX_DIST],
+        [FX_PCF, FX_PCF, FX_RVRB, FX_RVRB],
+    ];
+    let mut all: Vec<orb_ui::automation::Param> = Vec::new();
+    for s in &slots {
+        for p in (0..9).flat_map(|row| orb_ui::automation::params(row, s)) {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+    }
+    let live = |h: &mut Harness, p: &orb_ui::automation::Param| -> u8 {
+        let s = h.snap();
+        if p.device != Device::Mixer {
+            return engine_value(&s, p.device, p.ctrl);
+        }
+        if let Some(v) = orb_engine::frame::is_fork_mixer(p.ctrl)
+            .then(|| s.mixer.fork(p.ctrl))
+            .flatten()
+        {
+            return v;
+        }
+        let ch = &s.mixer.channels[(p.ctrl - 5) as usize / 6];
+        match (p.ctrl - 5) % 6 {
+            1 => ch.level,
+            2 => ch.pan,
+            3 => ch.send,
+            4 => ch.dist,
+            k => panic!("{}: {k}", p.id),
+        }
+    };
+    let mut want = Vec::new();
+    for p in &all {
+        let was = live(&mut h, p);
+        assert!(was <= p.max, "{}: {was} of {}", p.id, p.max);
+        let to = if was == p.max { p.max / 2 } else { p.max };
+        want.push((p, was, to));
+        let seq = &mut h.audio.current_mut().frame.seq;
+        assert!(seq.track_mut(p.device as usize).insert(48, p.ctrl, to));
+    }
+    assert!(want.len() > 70, "{}", want.len());
+    h.click("transport.play");
+    h.calls(60);
+    assert!(h.app.panel.transport.position > 48);
+    for (p, was, to) in want {
+        assert_ne!(was, to, "{}", p.id);
+        assert_eq!(live(&mut h, p), to, "{} {:?}", p.id, (p.device, p.ctrl));
+    }
+}
+
+/// (this fork) The zoomed arranger's line is what the song moves the chosen parameter to, a
+/// recording's changes too.
+#[test]
+fn the_zoomed_arranger_shows_what_the_song_moves() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 0, 0);
+    h.put(0, 9, 0);
+    h.app.zoom(0, 0);
+    h.app.choose_param(1);
+    assert!(h.app.lane_curve().is_empty());
+    h.click("transport.record");
+    h.click("transport.play");
+    h.calls(20);
+    h.drag("tb303_1.cutoff", 20.0);
+    let v = h.app.panel.value("tb303_1.cutoff").unwrap();
+    h.calls(10);
+    h.click("transport.record");
+    h.calls(2);
+    let curve = h.app.lane_curve();
+    assert!(curve.iter().any(|&(t, x)| t > 0 && x == v), "{curve:?}");
+    h.app.choose_param(2);
+    assert!(h.app.lane_curve().is_empty());
 }
 
 /// (this fork) The picker stays open until its CLOSE: after a drag (then it is the dragged

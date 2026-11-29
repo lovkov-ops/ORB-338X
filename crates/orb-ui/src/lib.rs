@@ -10,6 +10,7 @@ pub mod app;
 pub mod arranger;
 pub mod art;
 pub mod audition;
+pub mod automation;
 pub mod behavior;
 pub mod browser;
 pub mod crash;

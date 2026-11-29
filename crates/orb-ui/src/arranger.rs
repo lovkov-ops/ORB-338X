@@ -15,7 +15,11 @@
 //!   or on one of its cells chooses it and opens its picker; an open picker is always the chosen
 //!   machine's, also when it is chosen elsewhere on the panel.
 //! - A drag from a cell with a pattern repeats it over the cells it crosses.
-//! - A Shift click or a double click empties the cell; a Shift drag all the cells it crosses.
+//! - A double click empties the cell, a Shift drag all the cells it crosses.
+//! - A Shift click on a cell (or an effect's lane) zooms: four bars from that one, their sixteen
+//!   steps each, and the row's parameters a song can move (`automation.rs`) in a list at the left.
+//!   A click in the list chooses one (green), whose changes the song has are the green line; the
+//!   icons choose the row. A Shift click on the steps, or Escape, goes back to the patterns.
 //! - A double click on a machine's icon empties its whole row; on an effect's it switches the
 //!   effect. A row that is off (its channel muted, its effect off) is dim.
 //! - The wheel moves the rows up and down, and the bars with Shift or sideways; the bar under the
@@ -32,6 +36,7 @@ use eframe::egui::{
 use orb_engine::seq::{ARRANGE_BARS, EMPTY};
 
 use crate::app::{App, FX_NAMES, View, paint_part};
+use crate::automation::{Param, curve, params};
 use crate::model::BAR;
 use crate::palette::{BG, INK, INK_DIM};
 
@@ -56,6 +61,21 @@ const CELL_W: f32 = 16.0;
 const HBAR: (f32, f32, f32, f32) = (288.0, 47.0, 318.0, 2.0);
 const HTHUMB: f32 = 24.0;
 const VBAR: (f32, f32, f32, f32) = (286.5, 2.0, 1.0, 43.0);
+/// The zoomed view: the bars it shows, the list's box, its first line, its lines, its scrollbar;
+/// the steps' place, a step's, a beat's and a bar's width.
+pub const ZOOM_BARS: usize = 4;
+const LIST: (f32, f32, f32, f32) = (302.0, 2.0, 32.0, 43.0);
+const LIST_Y: f32 = 3.0;
+const LIST_DY: f32 = 5.0;
+pub const LIST_ROWS: usize = 8;
+const LIST_BAR_X: f32 = 331.0;
+const STEP_X: f32 = 336.1;
+const STEP_W: f32 = 3.0;
+const STEP_DX: f32 = 4.0;
+const BEAT_DX: f32 = 17.0;
+const BAR_DX: f32 = 68.0;
+/// The line's highest and lowest place.
+const LINE_Y: (f32, f32) = (4.0, 43.0);
 /// The picker: its size, where its left is from its cell's, its top, its keys.
 const PICK_W: f32 = 160.0;
 const PICK_H: f32 = 112.0;
@@ -108,7 +128,16 @@ enum Grab {
         value: u8,
         /// A press without Shift on an empty cell: its drag does nothing.
         click: bool,
+        /// With Shift: without a drag it zooms.
+        shift: bool,
     },
+    /// A Shift press on the lane of a row without patterns, at a bar.
+    Lane(usize, usize),
+    /// The zoomed view: a Shift press on its steps, a press in its list (a line of it), on the
+    /// list's scrollbar (where on the thumb).
+    Steps,
+    List(usize),
+    ListBar(f32),
     /// A row's icon.
     Head(usize),
     /// The bars' scrollbar, where on the thumb (panel pixels), and the rows'.
@@ -134,6 +163,14 @@ pub struct Arranger {
     wheel: Vec2,
     /// The position the view followed last.
     position: i32,
+    /// The zoomed view's first bar, while it shows.
+    pub zoom: Option<usize>,
+    /// The zoomed view's row, and the focus it has followed.
+    pub lane: usize,
+    lane_focus: usize,
+    /// Each row's chosen parameter (its control) and its list's first line.
+    chosen: [Option<String>; ROWS],
+    list_top: [usize; ROWS],
 }
 
 impl App {
@@ -167,6 +204,7 @@ impl App {
         if pos == 2 {
             self.arranger.pick = None;
             self.arranger.grab = None;
+            self.arranger.zoom = None;
             self.show_position();
         }
     }
@@ -241,6 +279,101 @@ impl App {
         self.arranging() && (on(AREA) || self.picker_rect().is_some_and(on))
     }
 
+    /// The first bar shown and how many are.
+    fn shown(&self) -> (usize, usize) {
+        match self.arranger.zoom {
+            Some(bar) => (bar, ZOOM_BARS),
+            None => (self.arranger.left, SHOWN_BARS),
+        }
+    }
+
+    fn set_first(&mut self, bar: usize) {
+        match &mut self.arranger.zoom {
+            Some(z) => *z = bar,
+            None => self.arranger.left = bar,
+        }
+    }
+
+    /// Shows the zoomed view of `row` from bar `bar`.
+    pub fn zoom(&mut self, row: usize, bar: usize) {
+        self.arranger.pick = None;
+        self.arranger.clicked = None;
+        self.arranger.clicked_head = None;
+        self.arranger.zoom = Some(bar.min(ARRANGE_BARS - ZOOM_BARS));
+        self.choose_lane(row);
+    }
+
+    /// The patterns again, with the zoomed bar in view.
+    pub fn unzoom(&mut self) {
+        if let Some(bar) = self.arranger.zoom.take() {
+            let left = self.arranger.left;
+            if !(left..left + SHOWN_BARS).contains(&bar) {
+                self.arranger.left = bar.min(ARRANGE_BARS - SHOWN_BARS);
+            }
+        }
+    }
+
+    /// The zoomed view's row becomes `row`, a machine also the chosen one.
+    fn choose_lane(&mut self, row: usize) {
+        if row < 4 {
+            self.panel.focus = row;
+        }
+        self.arranger.lane = row.min(ROWS - 1);
+        self.arranger.lane_focus = self.panel.focus;
+    }
+
+    /// The zoomed row's parameters.
+    pub fn lane_params(&self) -> Vec<Param> {
+        params(self.arranger.lane, &self.panel.slots)
+    }
+
+    /// The zoomed row's chosen parameter.
+    pub fn lane_param(&self) -> Option<Param> {
+        let id = self.arranger.chosen[self.arranger.lane].as_ref()?;
+        self.lane_params().into_iter().find(|p| p.id == *id)
+    }
+
+    /// Chooses parameter `i` of the zoomed row's list.
+    pub fn choose_param(&mut self, i: usize) {
+        if let Some(p) = self.lane_params().into_iter().nth(i) {
+            self.arranger.chosen[self.arranger.lane] = Some(p.id);
+        }
+    }
+
+    /// What the song moves the chosen parameter to.
+    pub fn lane_curve(&self) -> Vec<(i32, u8)> {
+        match (self.lane_param(), &self.link) {
+            (Some(p), Some(link)) => curve(&link.loaded_tracks()[p.device as usize], p.ctrl),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Where line `n` (0..[`LIST_ROWS`]) of the zoomed view's list is (panel pixels).
+    pub fn param_rect(&self, n: usize) -> (f32, f32, f32, f32) {
+        let w = LIST_BAR_X - LIST.0 - 0.5;
+        (LIST.0, LIST_Y + LIST_DY * n as f32, w, LIST_DY)
+    }
+
+    /// Where step `step` (0..16) of the zoomed view's bar `bar` (0..[`ZOOM_BARS`]) is.
+    pub fn step_rect(&self, bar: usize, step: usize) -> (f32, f32, f32, f32) {
+        let x = BAR_DX * bar as f32 + BEAT_DX * (step / 4) as f32 + STEP_DX * (step % 4) as f32;
+        (STEP_X + x, ROW_Y, STEP_W, ROW_DY * SHOWN_ROWS as f32 - 1.0)
+    }
+
+    /// The list's first line and how far it scrolls.
+    fn list_top(&self) -> (usize, usize) {
+        let room = self.lane_params().len().saturating_sub(LIST_ROWS);
+        (self.arranger.list_top[self.arranger.lane].min(room), room)
+    }
+
+    /// The list's scrollbar's thumb (top, height), if the list scrolls.
+    fn list_thumb(&self) -> Option<(f32, f32)> {
+        let (top, room) = self.list_top();
+        let (y, all) = (LIST.1 + 1.0, LIST.3 - 2.0);
+        let h = (all * LIST_ROWS as f32 / (LIST_ROWS + room) as f32).max(8.0);
+        (room > 0).then(|| (y + (all - h) * top as f32 / room as f32, h))
+    }
+
     /// The bars the grid can show: to the last bar with a pattern and a bit more.
     fn bars(&self) -> usize {
         let last = (0..4)
@@ -250,7 +383,8 @@ impl App {
         // a song that was not made here plays on to its last bar
         let last = if last + 1 == ARRANGE_BARS { 0 } else { last };
         let now = (self.panel.transport.position / BAR).max(0) as usize;
-        let first = self.arranger.left + SHOWN_BARS;
+        let (first, n) = self.shown();
+        let first = first + n;
         (last.max(now).max(first) + 16).clamp(64, ARRANGE_BARS)
     }
 
@@ -259,9 +393,9 @@ impl App {
         let now = self.panel.transport.position;
         self.arranger.position = now;
         let bar = (now / BAR).max(0) as usize;
-        let left = &mut self.arranger.left;
-        if !(*left..*left + SHOWN_BARS).contains(&bar) {
-            *left = bar.min(ARRANGE_BARS - SHOWN_BARS);
+        let (left, n) = self.shown();
+        if !(left..left + n).contains(&bar) {
+            self.set_first(bar.min(ARRANGE_BARS - n));
         }
     }
 
@@ -273,7 +407,8 @@ impl App {
         if t.position == self.arranger.position {
             return;
         }
-        let shown = self.arranger.left..self.arranger.left + SHOWN_BARS;
+        let (left, n) = self.shown();
+        let shown = left..left + n;
         if (!t.playing || shown.contains(&was)) && self.arranger.grab.is_none() {
             self.show_position();
         }
@@ -283,9 +418,10 @@ impl App {
     /// The bars' scrollbar's thumb (panel pixels: left, width) and the bars it moves over.
     fn bars_thumb(&self) -> (f32, f32, usize) {
         let total = self.bars();
-        let w = (HBAR.2 * SHOWN_BARS as f32 / total as f32).max(HTHUMB);
-        let room = total - SHOWN_BARS;
-        let x = HBAR.0 + (HBAR.2 - w) * (self.arranger.left as f32 / room.max(1) as f32).min(1.0);
+        let (left, n) = self.shown();
+        let w = (HBAR.2 * n as f32 / total as f32).max(HTHUMB);
+        let room = total - n;
+        let x = HBAR.0 + (HBAR.2 - w) * (left as f32 / room.max(1) as f32).min(1.0);
         (x, w, room)
     }
 
@@ -316,6 +452,19 @@ impl App {
             return;
         }
         self.follow_position();
+        // the zoomed row is a machine chosen elsewhere; Escape shows the patterns again
+        if self.arranger.zoom.is_some() {
+            if self.arranger.lane_focus != self.panel.focus {
+                self.choose_lane(self.panel.focus);
+            }
+            let free = !self.browsing()
+                && !self.prompting()
+                && !self.error_open()
+                && self.generate_list.is_none();
+            if free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.unzoom();
+            }
+        }
         // an open picker is the chosen machine's, at the same bar
         if let Some((row, _)) = &mut self.arranger.pick {
             *row = self.panel.focus;
@@ -327,7 +476,7 @@ impl App {
             Sense::click_and_drag(),
         );
         self.arranger_input(ui, view, &r, now);
-        self.arranger_wheel(ui, &r);
+        self.arranger_wheel(ui, view, &r);
         self.paint_arranger(ui, view);
         self.picker(ui, view);
     }
@@ -382,6 +531,7 @@ impl App {
                 from,
                 value,
                 click,
+                shift,
                 ..
             }) => {
                 let to = if click { from } else { self.cell_at(p).1 };
@@ -391,12 +541,21 @@ impl App {
                     to,
                     value,
                     click,
+                    shift,
                 });
+            }
+            Some(Grab::ListBar(on)) => {
+                let (_, room) = self.list_top();
+                if let Some((_, h)) = self.list_thumb() {
+                    let y = (p.y - on - LIST.1 - 1.0) / (LIST.3 - 2.0 - h);
+                    let top = (y.clamp(0.0, 1.0) * room as f32).round() as usize;
+                    self.arranger.list_top[self.arranger.lane] = top;
+                }
             }
             Some(Grab::Bars(on)) => {
                 let (_, w, room) = self.bars_thumb();
                 let x = (p.x - on - HBAR.0) / (HBAR.2 - w);
-                self.arranger.left = (x.clamp(0.0, 1.0) * room as f32).round() as usize;
+                self.set_first((x.clamp(0.0, 1.0) * room as f32).round() as usize);
             }
             Some(Grab::Rows(on)) => {
                 let (_, h) = self.rows_thumb();
@@ -404,7 +563,7 @@ impl App {
                 let room = (ROWS - SHOWN_ROWS) as f32;
                 self.arranger.top = (y.clamp(0.0, 1.0) * room).round() as usize;
             }
-            Some(Grab::Head(_)) | None => {}
+            _ => {}
         }
     }
 
@@ -417,7 +576,12 @@ impl App {
                 to,
                 value,
                 click,
+                shift,
             }) => {
+                if shift && from == to {
+                    self.zoom(row, from);
+                    return;
+                }
                 let cleared = value == EMPTY && !click;
                 if from != to || cleared {
                     let (lo, hi) = (from.min(to), from.max(to));
@@ -432,6 +596,11 @@ impl App {
                     self.click_cell(row, from, now);
                 }
             }
+            Some(Grab::Lane(row, bar)) => self.zoom(row, bar),
+            Some(Grab::Steps) => self.unzoom(),
+            Some(Grab::List(n)) => self.choose_param(n),
+            // zoomed, an icon only chooses its row
+            Some(Grab::Head(row)) if self.arranger.zoom.is_some() => self.choose_lane(row),
             Some(Grab::Head(row)) => {
                 let last = self.arranger.clicked_head;
                 let again = last.is_some_and(|(r, t)| r == row && now - t < DOUBLE);
@@ -483,8 +652,29 @@ impl App {
         if p.x < CELL_X - 0.5 {
             return Some(Grab::Head(self.cell_at(p).0));
         }
+        if self.arranger.zoom.is_some() {
+            if p.x >= LIST.0 + LIST.2 {
+                return shift.then_some(Grab::Steps);
+            }
+            if p.x >= LIST_BAR_X {
+                let (y, h) = self.list_thumb()?;
+                let on = if (y..y + h).contains(&p.y) {
+                    p.y - y
+                } else {
+                    h / 2.0
+                };
+                return Some(Grab::ListBar(on));
+            }
+            let n = ((p.y - LIST_Y) / LIST_DY).floor();
+            return (0.0..LIST_ROWS as f32)
+                .contains(&n)
+                .then(|| Grab::List(self.list_top().0 + n as usize));
+        }
         let (row, bar) = self.cell_at(p);
-        let held = *self.cells(row.min(4)).get(bar).filter(|_| row < 4)?;
+        if row >= 4 {
+            return shift.then_some(Grab::Lane(row, bar));
+        }
+        let held = *self.cells(row).get(bar)?;
         let value = if shift { EMPTY } else { held };
         Some(Grab::Cells {
             row,
@@ -492,6 +682,7 @@ impl App {
             to: bar,
             value,
             click: !shift && held == EMPTY,
+            shift,
         })
     }
 
@@ -548,21 +739,37 @@ impl App {
         }
     }
 
-    fn arranger_wheel(&mut self, ui: &Ui, r: &egui::Response) {
+    fn arranger_wheel(&mut self, ui: &Ui, view: &View, r: &egui::Response) {
         if !r.hovered() {
             self.arranger.wheel = Vec2::ZERO;
             return;
         }
         let d = ui.input(|i| i.smooth_scroll_delta());
         let room = self.bars_thumb().2 as i32;
+        let (first, _) = self.shown();
+        // over the zoomed view's list the wheel scrolls the list
+        let over = ui
+            .input(|i| i.pointer.latest_pos())
+            .map(|p| view.to_panel(p));
+        let list = self.arranger.zoom.is_some()
+            && over.is_some_and(|p| (LIST.0..LIST.0 + LIST.2).contains(&p.x));
+        let (line, lines) = self.list_top();
+        let lane = self.arranger.lane;
         let a = &mut self.arranger;
         a.wheel -= d / Vec2::new(r.rect.width() * CELL_DX / AREA.2, WHEEL_ROW);
         let (dx, dy) = (a.wheel.x.trunc(), a.wheel.y.trunc());
         a.wheel -= Vec2::new(dx, dy);
         if dx != 0.0 {
-            a.left = (a.left as i32 + dx as i32).clamp(0, room) as usize;
+            let bar = (first as i32 + dx as i32).clamp(0, room) as usize;
+            match &mut a.zoom {
+                Some(z) => *z = bar,
+                None => a.left = bar,
+            }
         }
-        if dy != 0.0 {
+        if dy != 0.0 && list {
+            let to = line as i32 + dy as i32;
+            a.list_top[lane] = to.clamp(0, lines as i32) as usize;
+        } else if dy != 0.0 {
             let top = a.top as i32 + dy as i32;
             a.top = top.clamp(0, (ROWS - SHOWN_ROWS) as i32) as usize;
         }
@@ -579,10 +786,18 @@ impl App {
             // a row that is off: its colors sunk into the background
             let fade = |c: Color32| if on { c } else { c.lerp_to_gamma(BG, 0.65) };
             let head = view.rect(HEAD_X, y, HEAD_W, CELL_H);
-            let chosen = row < 4 && row == self.panel.focus;
+            let zoomed = self.arranger.zoom.is_some();
+            let chosen = if zoomed {
+                row == self.arranger.lane
+            } else {
+                row < 4 && row == self.panel.focus
+            };
             let fill = if chosen { CHOSEN } else { fade(color(row)) };
             p.rect_filled(head, round(2.0), fill);
-            paint_icon(ui, view, y);
+            paint_icon(ui, view, y, if chosen { WHITE } else { ICON });
+            if zoomed {
+                continue;
+            }
             if row >= 4 {
                 let w = CELL_DX * SHOWN_BARS as f32 - 1.0;
                 p.rect_filled(view.rect(CELL_X, y, w, CELL_H), round(2.0), LANE);
@@ -632,16 +847,93 @@ impl App {
                 }
             }
         }
+        if let Some(first) = self.arranger.zoom {
+            self.paint_zoom(ui, view, first);
+        }
         let (x, w, _) = self.bars_thumb();
         p.rect_filled(view.rect(x, HBAR.1, w, HBAR.3), round(1.0), THUMB);
         let (y, h) = self.rows_thumb();
         p.rect_filled(view.rect(VBAR.0, y, VBAR.2, h), round(0.5), THUMB);
         // the playhead: the song's position
-        let t = self.panel.transport.position as f32 / BAR as f32 - self.arranger.left as f32;
-        if (0.0..SHOWN_BARS as f32).contains(&t) {
-            let x = CELL_X - 0.5 + CELL_DX * t;
+        let (left, n) = self.shown();
+        let t = self.panel.transport.position as f32 / BAR as f32 - left as f32;
+        if (0.0..n as f32).contains(&t) {
+            let x = match self.arranger.zoom {
+                Some(_) => STEP_X - 0.5 + BAR_DX * t,
+                None => CELL_X - 0.5 + CELL_DX * t,
+            };
             p.rect_filled(view.rect(x - 0.5, 1.0, 1.0, 45.5), 0.0, WHITE);
         }
+    }
+
+    /// The zoomed view from bar `first`: the list, the steps and the chosen parameter's line.
+    fn paint_zoom(&self, ui: &Ui, view: &View, first: usize) {
+        let p = ui.painter();
+        let k = view.scale;
+        let round = |px: f32| CornerRadius::same((px * k).round() as u8);
+        p.rect_filled(
+            view.rect(LIST.0, LIST.1, LIST.2, LIST.3),
+            round(3.0),
+            Color32::BLACK,
+        );
+        let list = self.lane_params();
+        let chosen = self.lane_param();
+        let (top, _) = self.list_top();
+        let word = |n: usize, text: &str, color: Color32| {
+            let (x, y, _, h) = self.param_rect(n);
+            let at = view.rect(x + 1.8, y, 0.0, h).left_center();
+            paint_word(ui, at, Align2::LEFT_CENTER, text, 4.2, color, k);
+        };
+        for (n, par) in list.iter().skip(top).take(LIST_ROWS).enumerate() {
+            let is = chosen.as_ref() == Some(par);
+            word(n, &par.label, if is { CHOSEN } else { WHITE });
+        }
+        if list.is_empty() {
+            word(3, "NOTHING", INK_DIM);
+            word(4, "TO MOVE", INK_DIM);
+        }
+        if let Some((y, h)) = self.list_thumb() {
+            p.rect_filled(view.rect(LIST_BAR_X, y, 2.0, h), round(1.0), THUMB);
+        }
+        for bar in 0..ZOOM_BARS {
+            let fill = if (first + bar).is_multiple_of(2) {
+                DARK
+            } else {
+                LIGHT
+            };
+            for step in 0..16 {
+                let (x, ..) = self.step_rect(bar, step);
+                for row in 0..SHOWN_ROWS {
+                    let y = ROW_Y + ROW_DY * row as f32;
+                    p.rect_filled(view.rect(x, y, STEP_W, CELL_H), round(1.5), fill);
+                }
+            }
+            let at = view.rect(STEP_X + BAR_DX * bar as f32 + 33.0, ROW_Y, 0.0, CELL_H);
+            let n = (first + bar + 1).to_string();
+            paint_word(ui, at.center(), Align2::CENTER_CENTER, &n, 5.0, INK_DIM, k);
+        }
+        let Some(par) = chosen else { return };
+        let events = self.lane_curve();
+        let x_of = |tick: i32| STEP_X + BAR_DX * (tick as f32 / BAR as f32 - first as f32);
+        let y_of = |v: u8| {
+            let part = v.min(par.max) as f32 / par.max as f32;
+            LINE_Y.1 - (LINE_Y.1 - LINE_Y.0) * part
+        };
+        let (lo, hi) = (first as i32 * BAR, (first + ZOOM_BARS) as i32 * BAR);
+        // the value at the view's start, then each change in it: the value holds between them
+        let before = events.partition_point(|e| e.0 <= lo);
+        let Some(&(_, mut v)) = events.get(before.saturating_sub(1)) else {
+            return;
+        };
+        let mut line = vec![(x_of(lo), y_of(v))];
+        for &(t, to) in events[before..].iter().take_while(|e| e.0 < hi) {
+            line.push((x_of(t), y_of(v)));
+            line.push((x_of(t), y_of(to)));
+            v = to;
+        }
+        line.push((x_of(hi) - 1.0, y_of(v)));
+        let line = line.iter().map(|&(x, y)| view.rect(x, y, 0.0, 0.0).min);
+        p.line(line.collect(), Stroke::new((0.6 * k).max(1.0), CHOSEN));
     }
 
     /// The name of an effects slot's lane or the master's.
@@ -736,14 +1028,14 @@ impl App {
 }
 
 /// The curve sign on a row's header, the row at `y`.
-fn paint_icon(ui: &Ui, view: &View, y: f32) {
+fn paint_icon(ui: &Ui, view: &View, y: f32, color: Color32) {
     let p = ui.painter();
     let at = |x: f32, dy: f32| view.rect(HEAD_X + x, y + dy, 0.0, 0.0).min;
     let dots = [at(2.5, 5.5), at(3.5, 2.5), at(6.5, 5.5), at(7.5, 2.5)];
     let dots = dots.map(|d| d + Vec2::new(1.0, 1.0) * view.scale);
-    p.line(dots.to_vec(), Stroke::new(0.6 * view.scale, ICON));
+    p.line(dots.to_vec(), Stroke::new(0.6 * view.scale, color));
     for d in dots {
-        p.circle_filled(d, view.scale, ICON);
+        p.circle_filled(d, view.scale, color);
     }
 }
 
