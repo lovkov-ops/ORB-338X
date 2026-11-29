@@ -213,6 +213,15 @@ fn orb_ui_config_names_the_settings_file() {
     }
 }
 
+/// (this fork) The trial version's settings are not the program's.
+#[test]
+fn the_trial_versions_settings_have_their_own_folder() {
+    use orb_ui::settings::folder;
+    assert_eq!(folder(None), "ORB-338X");
+    assert_eq!(folder(Some("PROBA 11:06")), "ORB-338X PROBA");
+    assert_eq!(folder(Some(" ")), "ORB-338X");
+}
+
 /// The fork renamed the program ORB-338X: the settings of the old name carry over once.
 #[test]
 fn the_old_names_settings_carry_over_to_the_new_name_once() {

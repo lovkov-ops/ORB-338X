@@ -114,7 +114,16 @@ pub fn default_file() -> Option<PathBuf> {
     } else {
         home().map(|h| h.join(".config"))
     };
-    base.map(|b| b.join("ORB-338X").join("ui.toml"))
+    base.map(|b| b.join(folder(crate::update::edition())).join("ui.toml"))
+}
+
+/// The settings' folder: the trial version's (this fork: the first word of its
+/// [`crate::update::edition`]) is its own, beside the program's.
+pub fn folder(edition: Option<&str>) -> String {
+    match edition.and_then(|e| e.split_whitespace().next()) {
+        Some(e) => format!("ORB-338X {e}"),
+        None => "ORB-338X".into(),
+    }
 }
 
 /// The program was named OpenRB-338, then OpenRB-338x (this fork), then ORB-338X: a settings
