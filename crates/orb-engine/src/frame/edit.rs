@@ -185,6 +185,18 @@ impl Engine {
         }
     }
 
+    /// This fork's arranger (not a message of the original): bars `bar..` of channel device
+    /// `d`'s track become `cells` ([`crate::seq::Sequencer::arrange`]).
+    pub fn arrange(&mut self, d: Device, bar: usize, cells: &[u8]) {
+        let f = &mut self.frame;
+        f.seq.arrange(d, bar, cells, &mut f.devices);
+    }
+
+    /// This fork's arranger: the tick the song ends at ([`crate::seq::Sequencer::end`]).
+    pub fn set_song_end(&mut self, tick: i32) {
+        self.frame.seq.end = tick;
+    }
+
     /// This fork ([`super::voices`], not a message of the original): the pans and effects
     /// switches of the 808's (`d` [`Device::Tr808`]) or the 909's sounds. Other devices: nothing.
     pub fn voice_mix(&mut self, d: Device, mix: super::voices::VoiceMix) {

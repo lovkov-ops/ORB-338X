@@ -2806,7 +2806,12 @@ impl Engine {
                         .filter(|e| e.tick == 0)
                         .map(|e| e.ctrl)
                         .collect();
+                    let arranged = f.seq.arranged(i);
                     for ctrl in starts {
+                        // an arranged song's first bar is the song's, not the panel's
+                        if arranged && ctrl < 2 {
+                            continue;
+                        }
                         if let Some(v) = live_value(&mut f.devices, d, ctrl) {
                             f.seq.track_mut(i).insert(0, ctrl, v);
                         }
@@ -2817,7 +2822,18 @@ impl Engine {
                 f.seq.revision += 1;
             } else {
                 // this fork: leaving song mode keeps its settings: the pattern-mode copies take
-                // the live values first, so the restore puts back what plays now
+                // the live values first, so the restore puts back what plays now (an arranged
+                // song's bars are no setting: the pattern and the on switch stay pattern mode's)
+                for d in song::Device::ALL {
+                    if f.seq.arranged(d.id() as usize) {
+                        let dev = f.devices.device_mut(d);
+                        for ctrl in 0..2 {
+                            if let Some(&v) = dev.pattern_params().get(ctrl) {
+                                dev.set_param(ctrl as u8, v);
+                            }
+                        }
+                    }
+                }
                 f.devices.for_each(|d| d.set_song_mode(true));
             }
         }

@@ -40,6 +40,7 @@ use crate::keys::KeyMode;
 use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
 use crate::session;
 use crate::shortcuts;
+use crate::update::edition;
 
 /// The height of the menu bar in points.
 pub const MENU_H: f32 = 22.0;
@@ -585,6 +586,8 @@ impl App {
             kit,
         };
         self.events_seen = 0;
+        self.fresh_song = false;
+        self.arranger = Default::default();
     }
 
     /// The app's start (`sub_480AA0`, docs/ui_spec.md section 18): the song named on the
@@ -632,6 +635,7 @@ impl App {
             Kit::Standard,
         );
         self.set_gen_state(Default::default());
+        self.fresh_song = true;
     }
 
     /// File > New: with unsaved changes first asks what to do with them.
@@ -1174,9 +1178,11 @@ impl App {
     }
 
     /// The window's title: the song's name, marked when modified.
+    /// With this fork's trial version its name too ([`edition`]).
     pub fn update_title(&mut self, ctx: &Context) {
         let title = format!(
-            "ORB-338X - {}{}",
+            "ORB-338X{} - {}{}",
+            edition().map_or(String::new(), |e| format!(" {e}")),
             self.doc.name(),
             if self.doc.modified { " *" } else { "" }
         );

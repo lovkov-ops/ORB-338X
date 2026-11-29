@@ -465,26 +465,14 @@ fn top_bar(c: &mut Cuts) {
         c.place(&format!("transport.{id}_down"), d.x0, d.y0);
     }
 
-    // the pattern/song switch: its handle on the right (song); on the left for pattern
-    let track = grp(m, "1.23");
-    let handle = grps(m, &["1.24", "1.25"]);
-    let t = bbox(&track);
-    let hb = bbox(&handle);
-    let shift = (t.x0 + 1.0) - hb.x0;
-    let right = format!("{}{}", body(&track), body(&handle));
-    let left = format!(
-        r#"{}<g transform="translate({} 0)">{}</g>"#,
-        body(&track),
-        crate::svg::n(shift),
-        body(&handle)
-    );
-    c.parts
-        .push(part("switch_mode_1", t.x0, t.y0, t.w(), t.h(), &right));
-    c.parts
-        .push(part("switch_mode_0", t.x0, t.y0, t.w(), t.h(), &left));
-    c.take(&track);
-    c.take(&handle);
-    c.place("transport.mode", t.x0, t.y0);
+    // the mode switch (this fork): three keys side by side over the transport keys, PAT, SNG
+    // and ARR, in place of the drawing's switch and its two labels
+    let old = grps(m, &["1.8", "1.9", "1.23", "1.24", "1.25"]);
+    c.take(&old);
+    for pos in 0..3 {
+        c.parts.push(crate::parts::mode_switch(pos));
+    }
+    c.place("transport.mode", 157.0, 4.5);
 
     // the transport keys: face and icon; lit is the play key's face, pressed a shade
     let keys: [(&str, &[&str], bool); 5] = [
@@ -650,11 +638,19 @@ fn pattern(c: &mut Cuts, r: usize) {
     // the pattern buttons: rim, face, digit; the lit one red with a white digit
     const PAT_ON: [&str; 3] = ["#9c2b25", "#e8503f", "#fbfbf8"];
     const PAT_OFF: [&str; 3] = ["#a7afba", "#dde1e6", "#1b1c1e"];
+    // (this fork: a pattern with nothing in it gray, the arranger's chosen one green)
+    const PAT_EMPTY: [&str; 3] = ["#6e7b8c", "#a1acba", "#1b1c1e"];
+    const PAT_PICK: [&str; 3] = ["#25a23a", "#53d86a", "#fbfbf8"];
     for k in 0..8 {
         let v = grp(m, &at(9 + k));
         let b = bbox(&v);
         if r == 0 {
-            for (state, cols) in [("on", PAT_ON), ("off", PAT_OFF)] {
+            for (state, cols) in [
+                ("on", PAT_ON),
+                ("off", PAT_OFF),
+                ("empty", PAT_EMPTY),
+                ("pick", PAT_PICK),
+            ] {
                 let name = format!("pat_btn_{}_{state}", k + 1);
                 c.parts
                     .push(part(&name, b.x0, b.y0, b.w(), b.h(), &restyle(&v, &cols)));

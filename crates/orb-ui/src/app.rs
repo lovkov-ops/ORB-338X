@@ -199,6 +199,10 @@ pub struct App {
     /// UNDO and REDO steps: the pattern number and its steps (generate.rs).
     pub(crate) generated: [bool; 2],
     pub(crate) gen_undo: [Vec<(u8, [crate::model::Step303; 16])>; 2],
+    /// This fork: the arranger's view, and whether the song is a new one (its first arranging
+    /// empties it, arranger.rs).
+    pub(crate) arranger: crate::arranger::Arranger,
+    pub(crate) fresh_song: bool,
     /// This fork: the Edit menu's Undo and Redo (undo.rs).
     pub undo: crate::undo::History,
     pub(crate) gen_redo: [Vec<(u8, [crate::model::Step303; 16])>; 2],
@@ -290,6 +294,8 @@ impl App {
             op_done: [[false; 2]; 3],
             generated: [false; 2],
             gen_undo: [Vec::new(), Vec::new()],
+            arranger: Default::default(),
+            fresh_song: false,
             undo: Default::default(),
             gen_redo: [Vec::new(), Vec::new()],
             lfo_mode: [[crate::lfo::Mode::default(); 5]; 2],
@@ -751,6 +757,10 @@ impl App {
                 _ => self.panel.background(name),
             };
             let (w, h) = part_size(name);
+            // the arranger (this fork) is where the logo is
+            if name == logo_anim::LOGO_PART && self.arranging() {
+                continue;
+            }
             if name == logo_anim::LOGO_PART {
                 // once per app start, from the first frame the logo is drawn
                 if self.logo_anim && self.logo_start.is_none() {
@@ -790,6 +800,7 @@ impl App {
         self.ctls = ctls;
         self.drum_strips(ui, &view);
         self.instrument_selection(ui, &view);
+        self.arranger_ui(ui, &view, now);
         self.generate_ui(ui, &view);
 
         // a key pressed in pitch mode is heard while the song is stopped (audition.rs)
@@ -820,6 +831,8 @@ impl App {
                 ui.ctx().request_repaint_after(METER_FRAME);
             }
         }
+        // the bars the engine changed (a recording's) are no step of Undo
+        self.undo_follow_cells();
         // the LFOs move their knobs' values in the engine, after the panel took the engine's
         self.lfo_step(ui.ctx(), now);
         // the 303's lit note in pitch mode goes out by itself
@@ -957,6 +970,9 @@ impl App {
         });
         if let Some(p) = pressed {
             let p = view.to_panel(p);
+            if self.on_arranger(p) {
+                return;
+            }
             if let Some(r) = layout::row_at(p.x, p.y) {
                 self.panel.focus = r;
             }
@@ -1059,7 +1075,13 @@ impl App {
                         // (this fork, pattern_clip.rs): it does not select the pattern
                         let menu_click = pattern_button(&c.id).is_some()
                             && ui.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
-                        if self.first_press(ui, c, &r) && !menu_click {
+                        let pressed = self.first_press(ui, c, &r) && !menu_click;
+                        if pressed && c.id == "transport.mode" {
+                            // (this fork) the mode switch's three places: a click chooses its
+                            let x = r.interact_pointer_pos().map_or(0.0, |p| p.x - rect.min.x);
+                            let pos = (3.0 * x / rect.width()).clamp(0.0, 2.0) as u8;
+                            self.set_mode(pos);
+                        } else if pressed {
                             if let Some(k) = generate::synth_of(&c.id) {
                                 self.toggle_generate(k);
                             }
@@ -1624,7 +1646,7 @@ fn save_png(path: &PathBuf, image: &egui::ColorImage) -> Result<(), image::Image
 }
 
 /// The effects a slot can hold (this fork), as an effects slot's title menu lists them.
-const FX_NAMES: [(&str, &str); 7] = [
+pub(crate) const FX_NAMES: [(&str, &str); 7] = [
     ("rvrb", "Reverb"),
     ("delay", "Delay"),
     ("dist", "Distortion"),

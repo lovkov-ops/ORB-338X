@@ -71,6 +71,9 @@ pub struct Transport {
     pub playing: bool,
     pub recording: bool,
     pub looping: bool,
+    /// This fork: the mode switch at ARRANGER, the song's other view (the song mode is on
+    /// then). Not saved.
+    pub arranger: bool,
 }
 
 impl Default for Transport {
@@ -84,6 +87,7 @@ impl Default for Transport {
             playing: false,
             recording: false,
             looping: false,
+            arranger: false,
         }
     }
 }
@@ -320,6 +324,8 @@ pub struct Panel {
     pub vintage: bool,
     /// What the engine must hear, drained by the caller.
     pub events: Vec<Event>,
+    /// This fork: the rows' patterns with something in them; the others' keys are gray.
+    pub filled: [[bool; 32]; 4],
     /// The mixer channels' SOLO and MUTE buttons (this fork). A channel plays when it is not
     /// muted and, while any channel is soloed, is soloed itself; that is the engine's channel
     /// enable, `mixerN.mute` (1: plays), which the panel sends ([`Panel::apply_channels`]).
@@ -540,6 +546,7 @@ impl Panel {
             gr_ccomp: [[0; 9]; 4],
             ccomp_open: [false; 4],
             vintage: false,
+            filled: [[true; 32]; 4],
             events: Vec::new(),
             solo: [false; 4],
             mute: [false; 4],
@@ -1140,6 +1147,11 @@ impl Panel {
         self.switches.get(id).copied().unwrap_or(0)
     }
 
+    /// This fork: the mode switch's place: 0 pattern, 1 song, 2 the arranger.
+    pub fn mode_position(&self) -> u8 {
+        u8::from(self.transport.song_mode) * (1 + u8::from(self.transport.arranger))
+    }
+
     /// The position (0 or 1) a switch draws and a click flips from: its value by
     /// [`behavior::switch_position`]. [`Panel::switch`] keeps the value the song holds.
     pub fn switch_position(&self, id: &str) -> u8 {
@@ -1151,6 +1163,7 @@ impl Panel {
             self.transport.song_mode = v != 0;
             self.set_event(id, v as i32);
             if !self.transport.song_mode {
+                self.transport.arranger = false;
                 // pattern mode turns record off: `{2, 0}` after `{0, 0}`, whatever record was
                 // (`sub_42A058`, 0x42A4B0..0x42A4CC)
                 self.transport.recording = false;
@@ -1268,6 +1281,12 @@ impl Panel {
     /// while it is on, the knobs it covers (every knob of the drum machine but the 909's FLAM).
     pub fn hidden(&self, c: &crate::layout::Ctl) -> bool {
         match c.section.as_str() {
+            // the arranger (this fork) is where these are
+            "transport" => {
+                let name = c.name();
+                self.transport.arranger
+                    && (name == "loop" || name.starts_with("bar") || name.starts_with("loop_"))
+            }
             "tr808f" => !self.flipped(0),
             "tr909f" => !self.flipped(1),
             // (the FLIP face has no instrument switches: their sounds' upper pills choose)
@@ -1569,6 +1588,10 @@ impl Panel {
             let v = row.shuffle[i] as i32;
             self.set_event(&format!("pattern{}.shuffle", r + 1), v);
         } else if name == "on" {
+            // no click in the arranger (this fork), where the bars say what plays
+            if self.transport.arranger {
+                return;
+            }
             let row = &mut self.rows[r];
             row.enabled = !row.enabled;
             let v = row.enabled as i32;
@@ -1956,6 +1979,7 @@ impl Panel {
             // a mixer channel's C key (this fork): green while the channel's COMP or OTT is on
             "ccompkey" => on_off(self.ccomp_mode(mixer_channel(sec)).is_some()),
             "radio" => on_off(self.radio_on(&c.id)),
+            "switch" if c.id == "transport.mode" => format!("{fam}{}", self.mode_position()),
             "switch" | "hswitch" | "vswitch" => format!("{fam}{}", self.switch_position(&c.id)),
             "trigger" if c.id == "transport.play" => {
                 if self.transport.playing {
@@ -1980,7 +2004,13 @@ impl Panel {
                 if let Some(n) = name.strip_prefix("pattern") {
                     let r = index_of(sec, "pattern").unwrap_or(0).min(3);
                     let n: u8 = n.parse().unwrap_or(1);
-                    on_off(self.rows[r].lit_button() == Some(n - 1))
+                    let lit = self.rows[r].lit_button() == Some(n - 1);
+                    let p = (8 * self.rows[r].bank + n - 1).min(31) as usize;
+                    if lit || self.filled[r][p] {
+                        on_off(lit)
+                    } else {
+                        format!("{fam}empty")
+                    }
                 } else {
                     let r = index_of(sec, "pattern").unwrap_or(0).min(3);
                     let letter = name.strip_prefix("bank").unwrap_or("A").as_bytes()[0] - b'A';
@@ -2800,11 +2830,12 @@ mod tests {
         assert_eq!(switches.len(), 20);
         for c in &switches {
             if c.id == "transport.mode" {
-                // the mode switch shows a flag, not a controller value
-                for on in [false, true] {
+                // the mode switch shows its place, not a controller value
+                for (pos, on, arranger) in [(0, false, false), (1, true, false), (2, true, true)] {
                     p.transport.song_mode = on;
+                    p.transport.arranger = arranger;
                     let n = p.part_name(c, false, 0.0);
-                    assert_eq!(n, format!("{}{}", c.family(), u8::from(on)));
+                    assert_eq!(n, format!("{}{pos}", c.family()));
                     assert!(crate::art::part(&n).is_some(), "no part {n}");
                 }
                 continue;

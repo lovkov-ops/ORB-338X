@@ -159,7 +159,7 @@ are in `KNOBS` (`src/parts.rs`) and below:
   scale ticks and slot. Used by the mixer levels, the master and the four PCF faders.
 - Two-position switches, `_0` / `_1` (0 = left or top): `switch_wave_` 34 x 14 (303 waveform: saw | square, the chosen one green,
   the saw and the square printed on its frame: 0 saw, 1 square), `switch_808_` 11 x 17 (shared slots: 0 upper label, 1 lower), `switch_fx_`
-  9 x 18 (PCF BP/LP; delay triplet/16th), `switch_mode_` 26 x 19 (transport: 0 pattern, 1 song).
+  9 x 18 (PCF BP/LP; delay triplet/16th), `switch_mode_` 70 x 14 (transport: PAT, SNG, ARR; 0 pattern, 1 song, 2 arranger on).
   A click anywhere on a two-position switch flips it.
 - `mixsw_dist_`, `mixsw_pcf_`, `mixsw_comp_` (`off` / `on`) 28 x 13: the routing keys of the
   mixer channels (a key with an amber 3D LED and the label; the LED lights when on);
@@ -176,7 +176,7 @@ are in `KNOBS` (`src/parts.rs`) and below:
 | `btn_play_`, `btn_record_` | 32 x 25 | `rest`, `pressed`, `lit` | Play, Record |
 | `btn_stop_`, `btn_rewind_`, `btn_ff_` | 32 x 25 | `rest`, `pressed` | Stop, Rewind, Fast forward |
 | `arrow_inc_`, `arrow_dec_` | 11 x 9 | `rest`, `pressed` | every value display's up / down arrows |
-| `pat_btn_1_` .. `pat_btn_8_` | 14 x 15 | `off`, `on` | pattern grid, 4 x 2 keycaps at (4 + 16 col, 25 + 18 row) of the section |
+| `pat_btn_1_` .. `pat_btn_8_` | 14 x 15 | `off`, `on`, `empty`, `pick` | pattern grid, 4 x 2 keycaps at (4 + 16 col, 25 + 18 row) of the section |
 | `bank_btn_A_` .. `bank_btn_D_` | 14 x 15 | `off`, `on` | bank row, 4 keycaps at (4 + 16 i, 64) |
 | `arrow303_inc_`, `arrow303_dec_` | 11 x 9 | `rest`, `pressed` | 303 Step (up) and Back (down) |
 | `btn_pill_22x10_` | 22 x 10 | `rest`, `pressed` | 303 Pitch mode, Clear |

@@ -627,6 +627,11 @@ pub fn meter_state(byte: u8) -> u8 {
     ((frac * 10.0).ceil() as u8).clamp(1, 10)
 }
 
+/// The bars of the rows' tracks (the arranger's, this fork).
+fn row_cells(tracks: &[Vec<TrackEvent>; 9]) -> [Vec<u8>; 4] {
+    ROW_DEVICES.map(|d| orb_engine::seq::cells(&tracks[d as usize]))
+}
+
 /// The panel's player link.
 pub struct Link {
     player: Player,
@@ -661,6 +666,14 @@ pub struct Link {
     loaded: [Vec<TrackEvent>; 9],
     /// The generation and revision last copied into `loaded`.
     loaded_at: Option<(u32, u64)>,
+    /// This fork's arranger: the bars of the four rows' tracks in `loaded`
+    /// ([`orb_engine::seq::cells`]).
+    cells: [Vec<u8>; 4],
+    /// The arrangement changes sent to the open song: a publication of its tracks that does
+    /// not count them all yet is older than `loaded`.
+    arranges_sent: u64,
+    /// The song's end sent last ([`Link::send_end`]).
+    end_sent: i32,
     /// The open song's saved blocks while the engine plays it in song mode
     /// ([`Link::song_mode_blocks`]).
     saved: Option<SavedBlocks>,
@@ -718,6 +731,7 @@ impl Link {
                 .unwrap_or_default()
         });
         let loaded = std::array::from_fn(|t| audio.current_mut().frame.seq.events(t).to_vec());
+        let cells = row_cells(&loaded);
         let controls = controls();
         let knob_defaults = new_song_knobs(audio.current_mut(), &controls);
         let link = Link {
@@ -736,6 +750,9 @@ impl Link {
             tracks_from: 0,
             loaded,
             loaded_at: None,
+            cells,
+            arranges_sent: 0,
+            end_sent: orb_engine::seq::NO_END,
             saved: None,
             shown_gr: None,
             mixer: Default::default(),
@@ -929,10 +946,14 @@ impl Link {
         self.machine_kit = [None, None];
         self.loaded = std::array::from_fn(|t| engine.frame.seq.events(t).to_vec());
         self.loaded_at = None;
+        self.cells = row_cells(&self.loaded);
+        self.arranges_sent = 0;
         // the open song stops first (task-090): the new song then becomes current at once, at
         // its start, stopped, instead of waiting as the pending song behind a playing one
         self.backlog.push_back(Command::Stop);
         self.backlog.push_back(Command::Load(engine));
+        self.end_sent = orb_engine::seq::NO_END;
+        self.send_end();
         // the new song's sounds' pans and effects switches are neutral (this fork)
         self.voice_mix = [VoiceMix::default(); 2];
         self.recorded_at = None;
@@ -1047,6 +1068,15 @@ impl Link {
                         }
                     }
                 }
+            }
+            // this fork: the patterns with something in them (a note, a hit)
+            for p in 0..32 {
+                let steps = &pat[p * plen + 2..(p + 1) * plen];
+                panel.filled[r][p] = if r < 2 {
+                    steps.chunks_exact(slen).any(|s| s[5] == 0)
+                } else {
+                    steps.iter().any(|&b| b != 0)
+                };
             }
             let sel = panel.rows[r].pattern;
             if self.shown[r] != Some(sel) {
@@ -1374,6 +1404,52 @@ impl Link {
         }
     }
 
+    /// This fork's arranger: the bars of row `row`'s track, each the pattern it plays (0..=31)
+    /// or [`orb_engine::seq::EMPTY`].
+    pub fn cells(&self, row: usize) -> &[u8] {
+        &self.cells[row.min(3)]
+    }
+
+    /// Whether the open song has been arranged: an arrangement change was sent to it, if an
+    /// empty one.
+    pub fn arranged(&self) -> bool {
+        self.arranges_sent > 0
+    }
+
+    /// Whether the rows' tracks have nothing after the song's start (a new song's).
+    pub fn untouched(&self) -> bool {
+        self.loaded[1..=4].iter().flatten().all(|e| e.tick <= 0)
+    }
+
+    /// This fork's arranger: bars `bar..` of row `row`'s track become `cells`, in the player
+    /// ([`Command::Arrange`]) and, at once, in the link's copy of the tracks. No cells: the
+    /// row's device takes what its track has at the position.
+    pub fn arrange(&mut self, row: usize, bar: usize, cells: &[u8]) {
+        let row = row.min(3);
+        let device = ROW_DEVICES[row];
+        let track = &mut self.loaded[device as usize];
+        *track = orb_engine::seq::arrange_events(device, track, bar, cells);
+        self.cells[row] = orb_engine::seq::cells(track);
+        self.arranges_sent += 1;
+        self.backlog.push_back(Command::Arrange {
+            device,
+            bar,
+            cells: cells.into(),
+        });
+        self.send_end();
+        self.flush_marked();
+    }
+
+    /// This fork's arranger: the song ends with the last bar any row has a pattern in
+    /// ([`orb_engine::seq::arrangement_end`]); queued when that bar is another one.
+    fn send_end(&mut self) {
+        let end = orb_engine::seq::arrangement_end(&self.cells);
+        if end != self.end_sent {
+            self.end_sent = end;
+            self.backlog.push_back(Command::SongEnd(end));
+        }
+    }
+
     /// Sends the panel's pending events to the player.
     pub fn forward(&mut self, panel: &mut Panel) {
         let events = std::mem::take(&mut panel.events);
@@ -1411,12 +1487,18 @@ impl Link {
     pub fn refresh_tracks(&mut self) {
         let t = self.player.tracks();
         let at = Some((t.generation, t.revision));
-        if t.generation >= self.tracks_from && at != self.loaded_at {
+        if t.generation >= self.tracks_from
+            && at != self.loaded_at
+            && t.arranges >= self.arranges_sent
+        {
             self.loaded = std::array::from_fn(|i| t.events[i].to_vec());
+            self.cells = row_cells(&self.loaded);
             self.loaded_at = at;
             if t.merges > 0 {
                 self.recorded_at = at;
             }
+            self.send_end();
+            self.flush();
         }
     }
 
@@ -1506,6 +1588,7 @@ impl Link {
         t.position = s.tick;
         t.playing = s.playing;
         t.song_mode = s.song_mode;
+        t.arranger &= s.song_mode;
         t.looping = s.loop_on;
         t.loop_start = s.loop_start as i32;
         t.loop_end = s.loop_end as i32;

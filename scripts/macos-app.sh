@@ -22,7 +22,8 @@
 # (scripts/macos-dev-app.sh after a plain cargo build) can differ from its About box.
 #
 # Environment: SOURCE_DATE_EPOCH, ICNS (an existing .icns: skips rendering one), BUNDLE_ID
-# (default net.emphased.openrb338).
+# (default net.emphased.openrb338), APP_NAME (default ORB-338X: the bundle's and the shown
+# name), APP_ENV (lines NAME=VALUE: the app's environment when it is opened, LSEnvironment).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,7 +38,16 @@ bundle_id=${BUNDLE_ID:-net.emphased.openrb338}
 
 [ "$(uname -s)" = Darwin ] || { echo "macOS only (iconutil, codesign)" >&2; exit 1; }
 
-app=$out/ORB-338X.app
+name=${APP_NAME:-ORB-338X}
+app=$out/$name.app
+environment=""
+if [ -n "${APP_ENV:-}" ]; then
+    xml() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+    environment=$(printf '%s\n' "$APP_ENV" | xml |
+        sed -E 's|^([^=]+)=(.*)$|        <key>\1</key><string>\2</string>|')
+    environment=$(printf '    <key>LSEnvironment</key>\n    <dict>\n%s\n    </dict>\n' \
+        "$environment")
+fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp -p "$ui" "$app/Contents/MacOS/ORB-338X"
@@ -81,9 +91,9 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>ORB-338X</string>
+    <string>$name</string>
     <key>CFBundleDisplayName</key>
-    <string>ORB-338X</string>
+    <string>$name</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -102,6 +112,7 @@ cat > "$app/Contents/Info.plist" <<EOF
     <string>Copyright (C) 2026 the ORB-338X authors. GPL-3.0-only.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+$environment
 </dict>
 </plist>
 EOF

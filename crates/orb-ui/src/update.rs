@@ -172,17 +172,31 @@ fn own() -> Option<(String, bool)> {
     installed(VERSION).map(|(n, r)| (n.to_string(), r))
 }
 
+/// The trial version's name (this fork: `scripts/macos-proba-app.sh` sets `ORB_UI_EDITION`),
+/// shown in the title; it is not updated. None in the program itself.
+pub fn edition() -> Option<&'static str> {
+    static E: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    E.get_or_init(|| std::env::var("ORB_UI_EDITION").ok())
+        .as_deref()
+        .filter(|e| !e.is_empty())
+}
+
 impl App {
     /// The check at startup: runs (from the first frame) when it is on and this is a release
     /// build.
     pub fn check_updates_at_startup(&mut self) {
-        if self.settings.check_updates && own().is_some_and(|(_, release)| release) {
+        let checks = self.settings.check_updates && edition().is_none();
+        if checks && own().is_some_and(|(_, release)| release) {
             self.update.request.get_or_insert(false);
         }
     }
 
     /// Help > Check for Updates (from the next frame).
     pub fn check_updates_now(&mut self) {
+        if let Some(e) = edition() {
+            self.status = Some(format!("{e} has no updates."));
+            return;
+        }
         self.update.request = Some(true);
     }
 

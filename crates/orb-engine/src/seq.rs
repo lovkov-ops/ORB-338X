@@ -34,6 +34,8 @@
 //! hold more than [`POOL_NODES`] nodes (then the DLL refuses nodes orb still gives).
 
 #[cfg(test)]
+mod arrange_tests;
+#[cfg(test)]
 mod merge_tests;
 #[cfg(test)]
 mod tests;
@@ -663,6 +665,73 @@ impl Track {
         state
     }
 
+    /// This fork's arranger (not in the original): bars `bar..` of the track become `cells`
+    /// ([`EMPTY`] or a pattern), and the bars after them play on as before: where they relied
+    /// on an event before them, an event of their own at their first bar replaces it. Only the
+    /// events of controllers 0 and 1 change. Nothing allocates (the new events, two a bar at
+    /// most, fit `buf`), and only a full pool loses events.
+    fn arrange(&mut self, pool: &mut Pool, buf: &mut MergeBuf, bar: usize, cells: &[u8]) {
+        let n = cells.len().min(ARRANGE_BARS.saturating_sub(bar));
+        let (s, end) = (pool.start(self.list), pool.ends[self.list]);
+        // the bars' events: after the line of the bar before, up to the last bar's line
+        let lo = (bar as i32 - 1) * BAR;
+        let hi = (bar + n) as i32 * BAR - BAR;
+        // the values at the line before, at the last bar's line, and whether the bar after has
+        // its own
+        if n == 0 {
+            return;
+        }
+        let (mut before, mut after) = ([0xFFu8; 2], [0xFFu8; 2]);
+        let mut own = [false; 2];
+        for e in pool.nodes[s..end].iter().filter(|e| arranges(e.ctrl)) {
+            let c = e.ctrl as usize;
+            if e.tick <= lo {
+                before[c] = e.value;
+            }
+            if e.tick <= hi {
+                after[c] = e.value;
+            } else if e.tick <= hi + BAR {
+                own[c] = true;
+            }
+        }
+        let mut w = s;
+        for i in s..end {
+            let e = pool.nodes[i];
+            let gone = arranges(e.ctrl) && e.tick <= hi && e.tick > lo;
+            if !gone {
+                pool.nodes[w] = e;
+                w += 1;
+            }
+        }
+        pool.nodes.drain(w..end);
+        for e in &mut pool.ends[self.list..] {
+            *e -= end - w;
+        }
+        // the merge's buffer and flush; the applied place is found again by the caller
+        self.next = 0;
+        buf.0.clear();
+        let mut state = before;
+        for (k, &cell) in cells[..n].iter().enumerate() {
+            let tick = (bar + k) as i32 * BAR;
+            let on = u8::from(cell != EMPTY);
+            let want = [on, if on == 1 { cell.min(31) } else { state[1] }];
+            for c in 0..2 {
+                // the start values stay events of their own, as the song ctor makes them
+                let v = if want[c] == 0xFF { 0 } else { want[c] };
+                if v != state[c] || tick == 0 {
+                    self.add(pool, buf, tick, c as u8, v);
+                    state[c] = v;
+                }
+            }
+        }
+        for c in 0..2 {
+            if !own[c] && after[c] != 0xFF && after[c] != state[c] {
+                self.add(pool, buf, hi + BAR, c as u8, after[c]);
+            }
+        }
+        self.flush(pool, buf);
+    }
+
     /// The clock's apply loop (0x1001F2C6, 0x1001F032, 0x1001FADB): every event after the applied
     /// one with `tick <= t`, in list order, skipping held controllers.
     pub fn advance(&mut self, pool: &Pool, t: i32, mut apply: impl FnMut(Event)) {
@@ -700,6 +769,63 @@ impl Track {
     }
 }
 
+/// This fork's arranger: an empty bar of a channel device's track in [`Sequencer::arrange`]'s
+/// cells (the device is off); any other cell is the pattern `0..=31` the bar plays.
+pub const EMPTY: u8 = 0xFF;
+/// This fork's arranger: the bars a song can have.
+pub const ARRANGE_BARS: usize = 999;
+
+/// This fork's arranger: [`Sequencer::end`] of a song that plays on to the original's end.
+pub const NO_END: i32 = i32::MAX;
+
+/// This fork's arranger: the tick the last bar with a pattern ends at, of the rows' `cells`:
+/// [`NO_END`] when there is no pattern, or the last bar a song can have has one.
+pub fn arrangement_end(cells: &[Vec<u8>]) -> i32 {
+    let last = cells
+        .iter()
+        .filter_map(|r| r.iter().rposition(|&c| c != EMPTY));
+    match last.max() {
+        Some(b) if b + 1 < ARRANGE_BARS => (b as i32 + 1) * BAR,
+        _ => NO_END,
+    }
+}
+
+/// The controllers of the arrangement: a channel device's ENABLED (0) and PATTERN (1).
+fn arranges(ctrl: u8) -> bool {
+    ctrl < 2
+}
+
+/// This fork's arranger: the bars of a channel device's track, from its ENABLED and PATTERN
+/// events: what the device latches at each bar's line.
+pub fn cells(events: &[Event]) -> Vec<u8> {
+    let mut state = [1, 0];
+    let mut it = events.iter().filter(|e| arranges(e.ctrl)).peekable();
+    (0..ARRANGE_BARS as i32)
+        .map(|b| {
+            while let Some(e) = it.next_if(|e| e.tick <= b * BAR) {
+                state[e.ctrl as usize] = e.value;
+            }
+            if state[0] == 0 {
+                EMPTY
+            } else {
+                state[1].min(31)
+            }
+        })
+        .collect()
+}
+
+/// This fork's arranger: `events` of channel device `d`'s track after
+/// [`Sequencer::arrange`] of the same bars (the panel's copy of the track).
+pub fn arrange_events(d: Device, events: &[Event], bar: usize, cells: &[u8]) -> Vec<Event> {
+    let mut pool = Pool::new();
+    let mut track = Track::new(d);
+    for e in events {
+        track.insert(&mut pool, e.tick, e.ctrl, e.value);
+    }
+    track.arrange(&mut pool, &mut MergeBuf::default(), bar, cells);
+    track.events(&pool).to_vec()
+}
+
 /// The song's sequencer and transport state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sequencer {
@@ -721,6 +847,11 @@ pub struct Sequencer {
     pub revision: u64,
     /// Not in the original: the merges that moved recorded events into the tracks.
     pub merges: u64,
+    /// Not in the original: the arrangement changes ([`Sequencer::arrange`]).
+    pub arranges: u64,
+    /// This fork: the tick the arrangement ends at, as the song end does ([`SONG_END`]);
+    /// [`NO_END`] (the original's) for none.
+    pub end: i32,
     /// Not in the original: the merge's new nodes ([`MergeBuf`]).
     buf: MergeBuf,
 }
@@ -750,6 +881,8 @@ impl Default for Sequencer {
             },
             revision: 0,
             merges: 0,
+            arranges: 0,
+            end: NO_END,
             buf: MergeBuf::default(),
         }
     }
@@ -859,7 +992,7 @@ impl Sequencer {
                 }
                 self.advance_all(t, devices);
                 // 0x1001F35F: pos > 767231
-                if self.pos > SONG_END {
+                if self.pos > SONG_END || self.past_end() {
                     self.song_end(devices);
                     return false;
                 }
@@ -872,6 +1005,14 @@ impl Sequencer {
         }
         self.last_tick = t;
         false
+    }
+
+    /// This fork: whether the position is at or past the arrangement's end. Not while
+    /// recording, which may make the song longer, nor before the end of a loop that is on.
+    fn past_end(&self) -> bool {
+        let g = &self.globals;
+        let loops = g.loop_on != 0 && g.loop_end as i32 as f64 > self.pos;
+        self.pos >= self.end as f64 && g.byte2 == 0 && !loops
     }
 
     /// 0x1001F484: record off (`sub_10021194(0)`, with its merge and chase), the host is told
@@ -980,6 +1121,47 @@ impl Sequencer {
             tr.merge(&mut self.pool, &mut self.buf, t);
         }
         self.revision += 1;
+    }
+
+    /// This fork's arranger (not a message of the original): bars `bar..` of channel device
+    /// `d`'s track become `cells` ([`EMPTY`] or the pattern), the others play on as before. In
+    /// song mode the device then has what its track has at the position (while it plays it
+    /// takes it at the next bar's line, as a track's own event). No cells: only that. Every
+    /// call counts in [`Sequencer::arranges`].
+    pub fn arrange(&mut self, d: Device, bar: usize, cells: &[u8], devices: &mut Devices) {
+        self.arranges += 1;
+        self.revision += 1;
+        if !(Device::Tb303_1.id()..=Device::Tr909.id()).contains(&d.id()) {
+            return;
+        }
+        let now = self.tick_pos();
+        let (song_mode, playing) = (self.song_mode(), self.playing());
+        let tr = &mut self.tracks[d.id() as usize];
+        tr.arrange(&mut self.pool, &mut self.buf, bar, cells);
+        let state = tr.chase(&self.pool, now);
+        if !song_mode {
+            return;
+        }
+        let dev = devices.device_mut(d);
+        for c in 0..2u8 {
+            if state[c as usize] != 0xFF && !tr.hold[c as usize] {
+                dev.set_param(c, state[c as usize]);
+            }
+        }
+        if !playing {
+            dev.relocate(now, now);
+        }
+    }
+
+    /// This fork: whether track `i`'s bars are arranged: it is a channel device's, and the
+    /// arranger was opened on the song or one of these has an ENABLED or PATTERN change after
+    /// the start. The start values of these two then stay the song's when the mode changes.
+    pub fn arranged(&self, i: usize) -> bool {
+        (1..=4).contains(&i)
+            && (self.arranges > 0
+                || (1..=4)
+                    .flat_map(|t| self.events(t))
+                    .any(|e| arranges(e.ctrl) && e.tick > 0))
     }
 
     /// The record hook `sub_10012BC0` → `sub_10021340`, which the panel's controller messages

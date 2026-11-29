@@ -7,6 +7,7 @@
 
 pub mod about;
 pub mod app;
+pub mod arranger;
 pub mod art;
 pub mod audition;
 pub mod behavior;

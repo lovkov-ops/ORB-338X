@@ -3,7 +3,7 @@ transport.shuffle	transport	knob	knob_22	27	22.45	22	22
 transport.tempo	transport	display	segb_0..9,segb_blank	60	25	27	16
 transport.tempo_up	transport	repeat	arrow_inc_rest	89.5	25	10	8
 transport.tempo_down	transport	repeat	arrow_dec_rest	89.5	34	10	8
-transport.mode	transport	switch	switch_mode_1	177	4.5	26	14
+transport.mode	transport	switch	switch_mode_1	157	4.5	70	14
 transport.play	transport	trigger	btn_play_lit	113	22	30	23
 transport.stop	transport	trigger	btn_stop_rest	145	22	30	23
 transport.rewind	transport	wind	btn_rewind_rest	177	22	30	23

@@ -198,6 +198,15 @@ pub enum Command {
         value: u8,
         events: Box<[u8]>,
     },
+    /// This fork's arranger (not a message of the original): bars `bar..` of a 303's, the 808's
+    /// or the 909's track ([`Engine::arrange`]). The box goes back through the garbage queue.
+    Arrange {
+        device: Device,
+        bar: usize,
+        cells: Box<[u8]>,
+    },
+    /// This fork's arranger: the tick the song ends at ([`Engine::set_song_end`]).
+    SongEnd(i32),
     /// Mixer msg 145 `{id, v}` ([`Engine::mixer_global`]): 0 the master, 1 the compressor id,
     /// 2 the PCF id (this fork: 64 and 65 the master's limiter).
     MixerGlobal { id: u8, value: u8 },
@@ -434,6 +443,8 @@ pub struct Tracks {
     pub revision: u64,
     /// Its [`orb_engine::seq::Sequencer::merges`]: non-zero when recording changed the tracks.
     pub merges: u64,
+    /// This fork: its [`orb_engine::seq::Sequencer::arranges`].
+    pub arranges: u64,
     /// Tracks 0..8 (by device id), in list order: `events[i]` is track i's list (the recording
     /// lists, 9..17, are empty). Its clone reserves the pool again (the triple buffer's three
     /// copies).
@@ -784,6 +795,11 @@ impl Audio {
                 self.target().fork_track(device, ctrl, value, &list);
                 self.throw(Garbage::Bytes(events));
             }
+            Command::SongEnd(t) => self.target().set_song_end(t),
+            Command::Arrange { device, bar, cells } => {
+                self.target().arrange(device, bar, &cells);
+                self.throw(Garbage::Bytes(cells));
+            }
             Command::MixerChannel {
                 channel,
                 field,
@@ -955,6 +971,7 @@ impl Audio {
             t.generation = now.0;
             t.revision = now.1;
             t.merges = f.seq.merges;
+            t.arranges = f.seq.arranges;
             t.events.copy_tracks_from(&f.seq.pool);
             self.tracks.publish();
             self.tracks_published = Some(now);

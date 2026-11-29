@@ -576,7 +576,9 @@ fn switches(out: &mut Vec<Part>) {
         }));
     }
     switch(out, "switch_fx", 9.0, 18.0, false);
-    switch(out, "switch_mode", 26.0, 19.0, true);
+    for pos in 0..3 {
+        out.push(mode_switch(pos));
+    }
     // Dist, PCF and Comp routing keys of the mixer (and the master's).
     for (kind, text_) in [("dist", "DIST"), ("pcf", "PCF"), ("comp", "COMP")] {
         for (state, on) in [("off", false), ("on", true)] {
@@ -784,16 +786,35 @@ fn transport_buttons(out: &mut Vec<Part>) {
     }
 }
 
+/// The mode switch (this fork): its three keys, the one at `pos` on, white.
+pub fn mode_switch(pos: usize) -> Part {
+    Part::new(format!("switch_mode_{pos}"), 70.0, 14.0, |s| {
+        s.rect(0.0, 0.0, 70.0, 14.0, 2.0, "#1b1c1e");
+        for (k, name) in ["PAT", "SNG", "ARR"].into_iter().enumerate() {
+            let x = 1.0 + 23.0 * k as f32;
+            let (rim, face, ink) = if k == pos {
+                ("#a7afba", "#f4f5f3", "#1b1c1e")
+            } else {
+                ("#232a34", "#313b49", "#9aa7b8")
+            };
+            s.rect(x, 1.0, 22.0, 12.0, 1.5, rim);
+            s.rect(x, 1.0, 22.0, 10.8, 1.5, face);
+            label(s, x + 11.0, 6.4, 4.2, ink, name);
+        }
+    })
+}
+
 fn pattern_buttons(out: &mut Vec<Part>) {
     for k in 1..=8 {
-        for (state, on) in [("off", false), ("on", true)] {
+        for (state, face, rim, ink) in [
+            ("off", "#dde1e6", "#a7afba", pal::BLACK),
+            ("on", "#e8503f", "#9c2b25", pal::WHITE),
+            // (this fork) nothing in the pattern; the arranger's chosen one
+            ("empty", "#a1acba", "#6e7b8c", pal::BLACK),
+            ("pick", "#53d86a", "#25a23a", pal::WHITE),
+        ] {
             out.push(Part::new(format!("pat_btn_{k}_{state}"), 14.0, 15.0, |s| {
-                if on {
-                    keycap(s, 0.0, 0.0, 14.0, 15.0, "#e8503f", "#9c2b25");
-                } else {
-                    keycap(s, 0.0, 0.0, 14.0, 15.0, "#dde1e6", "#a7afba");
-                }
-                let ink = if on { pal::WHITE } else { pal::BLACK };
+                keycap(s, 0.0, 0.0, 14.0, 15.0, face, rim);
                 label(s, 7.0, 6.8, 5.5, ink, &k.to_string());
             }));
         }

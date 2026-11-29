@@ -1,0 +1,760 @@
+//! This fork's arranger: the mode switch's third place. It is the song mode's other view: the
+//! song's bars as a grid at the top bar's right, where the song mode has BAR, START, LENGTH,
+//! LOOP and the logo.
+//!
+//! A row per machine (the 303s, the 808, the 909), then the four effects slots and the master,
+//! four rows at a time; a column per bar, eighteen at a time. A machine's cell holds the pattern
+//! its bar plays; an empty one is silent: the machine is off there (its track's ENABLED is 0,
+//! the PATTERN sections' on lights follow the bars and take no clicks here). The effects' and the
+//! master's rows have no patterns; they are the automation's.
+//!
+//! - A click on a cell opens the picker under the grid: the 32 patterns, the ones with something in
+//!   them white, the others gray, the cell's green. A press on one puts it into the cell. It stays
+//!   open, whatever is done beside it, until its CLOSE (or Escape).
+//! - The machine with the focus is the chosen one: its icon is green. A click on a machine's icon
+//!   or on one of its cells chooses it and opens its picker; an open picker is always the chosen
+//!   machine's, also when it is chosen elsewhere on the panel.
+//! - A drag from a cell with a pattern repeats it over the cells it crosses.
+//! - A Shift click or a double click empties the cell; a Shift drag all the cells it crosses.
+//! - A double click on a machine's icon empties its whole row; on an effect's it switches the
+//!   effect. A row that is off (its channel muted, its effect off) is dim.
+//! - The wheel moves the rows up and down, and the bars with Shift or sideways; the bar under the
+//!   grid is dragged, as is the one at its left for the rows.
+//!
+//! The cells are the machines' track events (`orb_engine::seq::cells`), so a song arranged here
+//! is the song the SONG mode plays, records into and saves. It ends with the last bar that has a
+//! pattern in any row (`orb_engine::seq::Sequencer::end`).
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui,
+    Vec2,
+};
+use orb_engine::seq::{ARRANGE_BARS, EMPTY};
+
+use crate::app::{App, FX_NAMES, View, paint_part};
+use crate::model::BAR;
+use crate::palette::{BG, INK, INK_DIM};
+
+/// The rows: the four machines, the four effects slots and the master.
+pub const ROWS: usize = 9;
+/// The rows shown at once.
+pub const SHOWN_ROWS: usize = 4;
+/// The bars shown at once.
+pub const SHOWN_BARS: usize = 18;
+
+/// The grid's place in the panel: its background, a row's and a bar's places.
+const AREA: (f32, f32, f32, f32) = (286.0, 1.0, 321.0, 48.0);
+const ROW_Y: f32 = 2.0;
+const ROW_DY: f32 = 11.0;
+const CELL_H: f32 = 10.0;
+const HEAD_X: f32 = 288.0;
+const HEAD_W: f32 = 12.0;
+const CELL_X: f32 = 301.0;
+const CELL_DX: f32 = 17.0;
+const CELL_W: f32 = 16.0;
+/// The bars' scrollbar (its thumb's smallest width) and the rows'.
+const HBAR: (f32, f32, f32, f32) = (288.0, 47.0, 318.0, 2.0);
+const HTHUMB: f32 = 24.0;
+const VBAR: (f32, f32, f32, f32) = (286.5, 2.0, 1.0, 43.0);
+/// The picker: its size, where its left is from its cell's, its top, its keys.
+const PICK_W: f32 = 160.0;
+const PICK_H: f32 = 112.0;
+const PICK_DX: f32 = 88.0;
+const PICK_Y: f32 = 53.0;
+const KEY_X: f32 = 28.0;
+const KEY_DX: f32 = 16.0;
+const KEY_Y: f32 = 6.0;
+const KEY_DY: f32 = 21.0;
+const KEY_W: f32 = 14.0;
+const KEY_H: f32 = 15.0;
+/// A second click on a cell this soon (seconds) empties it.
+const DOUBLE: f64 = 0.45;
+/// The wheel's points for a row.
+const WHEEL_ROW: f32 = 24.0;
+
+const DARK: Color32 = Color32::from_rgb(0x30, 0x39, 0x45);
+const LIGHT: Color32 = Color32::from_rgb(0x3b, 0x46, 0x56);
+const LANE: Color32 = Color32::from_rgb(0x26, 0x2d, 0x37);
+const LABEL: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x1e);
+const ICON: Color32 = Color32::from_rgb(0x2d, 0x35, 0x41);
+const CHOSEN: Color32 = Color32::from_rgb(0x53, 0xd8, 0x6a);
+const WHITE: Color32 = Color32::from_rgb(0xfb, 0xfb, 0xf8);
+const THUMB: Color32 = Color32::from_rgb(0x5f, 0x68, 0x76);
+
+/// A row's color: its header, and a machine's cells.
+fn color(row: usize) -> Color32 {
+    match row {
+        0 | 1 => Color32::from_rgb(0xc9, 0xcb, 0xd1),
+        2 => Color32::from_rgb(0xe2, 0x41, 0x3b),
+        3 => Color32::from_rgb(0xf0, 0x8a, 0x24),
+        4..8 => Color32::from_rgb(0x4d, 0x87, 0xd8),
+        _ => Color32::from_rgb(0xcd, 0xb5, 0x4a),
+    }
+}
+
+/// A pattern's name: A1..D8.
+pub fn name(p: u8) -> String {
+    format!("{}{}", char::from(b'A' + p / 8), p % 8 + 1)
+}
+
+/// What a press on the grid does until its release.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grab {
+    /// From a cell of a row: its value fills the cells up to the pointer's bar.
+    Cells {
+        row: usize,
+        from: usize,
+        to: usize,
+        value: u8,
+        /// A press without Shift on an empty cell: its drag does nothing.
+        click: bool,
+    },
+    /// A row's icon.
+    Head(usize),
+    /// The bars' scrollbar, where on the thumb (panel pixels), and the rows'.
+    Bars(f32),
+    Rows(f32),
+}
+
+/// The arranger's view.
+#[derive(Clone, Debug, Default)]
+pub struct Arranger {
+    /// The first row and bar shown.
+    pub top: usize,
+    pub left: usize,
+    /// The cell whose picker is open.
+    pub pick: Option<(usize, usize)>,
+    grab: Option<Grab>,
+    /// The cell clicked last and when, for a double click, and whether its click opened the
+    /// picker.
+    clicked: Option<(usize, usize, f64, bool)>,
+    /// The row's icon clicked last and when.
+    clicked_head: Option<(usize, f64)>,
+    /// The wheel's movement not shown yet: bars, rows.
+    wheel: Vec2,
+    /// The position the view followed last.
+    position: i32,
+}
+
+impl App {
+    /// The mode switch's places (this fork): 0 pattern, 1 song, 2 the arranger. The arranger's
+    /// first opening on a new song that has no recorded changes empties its bars; any other
+    /// song keeps them.
+    pub fn set_mode(&mut self, pos: u8) {
+        let song = self.panel.transport.song_mode;
+        if pos == 0 {
+            if song {
+                self.panel.set_switch("transport.mode", 0);
+            }
+            return;
+        }
+        if pos == 2
+            && let Some(link) = &mut self.link
+            && !link.arranged()
+        {
+            link.forward(&mut self.panel);
+            let empty = self.fresh_song && link.untouched();
+            let cells: &[u8] = if empty { &[EMPTY; ARRANGE_BARS] } else { &[] };
+            for row in 0..4 {
+                link.arrange(row, 0, cells);
+            }
+            self.undo_follow_cells();
+        }
+        if !song {
+            self.panel.set_switch("transport.mode", 1);
+        }
+        self.panel.transport.arranger = pos == 2;
+        if pos == 2 {
+            self.arranger.pick = None;
+            self.arranger.grab = None;
+            self.show_position();
+        }
+    }
+
+    /// The arranger's view (its scroll, the cell its picker is for).
+    pub fn arranger_view(&self) -> &Arranger {
+        &self.arranger
+    }
+
+    /// The bars of machine row `row` (0..=3).
+    pub fn cells(&self, row: usize) -> &[u8] {
+        self.link.as_ref().map_or(&[], |l| l.cells(row))
+    }
+
+    /// Bars `bar..` of machine row `row` become `cells`, an edit of the song (Undo has it).
+    pub fn arrange(&mut self, row: usize, bar: usize, cells: &[u8]) {
+        let end = (bar + cells.len()).min(ARRANGE_BARS);
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        if row >= 4 || bar >= end || link.cells(row)[bar..end] == cells[..end - bar] {
+            return;
+        }
+        link.forward(&mut self.panel);
+        link.arrange(row, bar, &cells[..end - bar]);
+        self.undo.seen_cells(row, link.cells(row));
+        self.undo.edited = true;
+        self.doc.modified = true;
+    }
+
+    /// Where the cell of row `row` and bar `bar` is (panel pixels), while it is shown.
+    pub fn cell_rect(&self, row: usize, bar: usize) -> Option<(f32, f32, f32, f32)> {
+        let r = row.checked_sub(self.arranger.top)?;
+        let b = bar.checked_sub(self.arranger.left)?;
+        (r < SHOWN_ROWS && b < SHOWN_BARS).then(|| {
+            let x = CELL_X + CELL_DX * b as f32;
+            (x, ROW_Y + ROW_DY * r as f32, CELL_W, CELL_H)
+        })
+    }
+
+    /// The picker while it is open (panel pixels).
+    pub fn picker_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let (_, bar) = self.arranger.pick.filter(|_| self.arranging())?;
+        let x = CELL_X + CELL_DX * (bar as f32 - self.arranger.left as f32) - PICK_DX;
+        let (l, w) = (AREA.0, AREA.2);
+        Some((x.clamp(l, l + w - PICK_W), PICK_Y, PICK_W, PICK_H))
+    }
+
+    /// The picker's key of pattern `p`, and its CLOSE.
+    pub fn picker_key_rect(&self, p: u8) -> Option<(f32, f32, f32, f32)> {
+        let (x, y, ..) = self.picker_rect()?;
+        let (col, bank) = ((p % 8) as f32, (p / 8) as f32);
+        let (kx, ky) = (x + KEY_X + KEY_DX * col, y + KEY_Y + KEY_DY * bank);
+        Some((kx, ky, KEY_W, KEY_H))
+    }
+
+    pub fn picker_close_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let (x, y, ..) = self.picker_rect()?;
+        Some((x + 122.0, y + 93.0, 34.0, 15.0))
+    }
+
+    /// Whether the arranger shows.
+    pub(crate) fn arranging(&self) -> bool {
+        self.panel.transport.arranger && self.panel.transport.song_mode
+    }
+
+    /// Whether a panel point is on the arranger or its picker.
+    pub(crate) fn on_arranger(&self, p: Pos2) -> bool {
+        let on = |(x, y, w, h): (f32, f32, f32, f32)| {
+            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)).contains(p)
+        };
+        self.arranging() && (on(AREA) || self.picker_rect().is_some_and(on))
+    }
+
+    /// The bars the grid can show: to the last bar with a pattern and a bit more.
+    fn bars(&self) -> usize {
+        let last = (0..4)
+            .filter_map(|r| self.cells(r).iter().rposition(|&c| c != EMPTY))
+            .max()
+            .unwrap_or(0);
+        // a song that was not made here plays on to its last bar
+        let last = if last + 1 == ARRANGE_BARS { 0 } else { last };
+        let now = (self.panel.transport.position / BAR).max(0) as usize;
+        let first = self.arranger.left + SHOWN_BARS;
+        (last.max(now).max(first) + 16).clamp(64, ARRANGE_BARS)
+    }
+
+    /// Scrolls the bars so that the position shows.
+    fn show_position(&mut self) {
+        let now = self.panel.transport.position;
+        self.arranger.position = now;
+        let bar = (now / BAR).max(0) as usize;
+        let left = &mut self.arranger.left;
+        if !(*left..*left + SHOWN_BARS).contains(&bar) {
+            *left = bar.min(ARRANGE_BARS - SHOWN_BARS);
+        }
+    }
+
+    /// The view follows the position: a page on when it leaves the view it was in, and always
+    /// when it was moved while stopped.
+    fn follow_position(&mut self) {
+        let t = &self.panel.transport;
+        let was = (self.arranger.position / BAR).max(0) as usize;
+        if t.position == self.arranger.position {
+            return;
+        }
+        let shown = self.arranger.left..self.arranger.left + SHOWN_BARS;
+        if (!t.playing || shown.contains(&was)) && self.arranger.grab.is_none() {
+            self.show_position();
+        }
+        self.arranger.position = self.panel.transport.position;
+    }
+
+    /// The bars' scrollbar's thumb (panel pixels: left, width) and the bars it moves over.
+    fn bars_thumb(&self) -> (f32, f32, usize) {
+        let total = self.bars();
+        let w = (HBAR.2 * SHOWN_BARS as f32 / total as f32).max(HTHUMB);
+        let room = total - SHOWN_BARS;
+        let x = HBAR.0 + (HBAR.2 - w) * (self.arranger.left as f32 / room.max(1) as f32).min(1.0);
+        (x, w, room)
+    }
+
+    /// The rows' scrollbar's thumb (top, height).
+    fn rows_thumb(&self) -> (f32, f32) {
+        let h = VBAR.3 * SHOWN_ROWS as f32 / ROWS as f32;
+        let room = (ROWS - SHOWN_ROWS) as f32;
+        let y = VBAR.1 + (VBAR.3 - h) * self.arranger.top as f32 / room;
+        (y, h)
+    }
+
+    /// The row and the bar at a panel point of the grid; past its edges the ones at them.
+    fn cell_at(&self, p: Pos2) -> (usize, usize) {
+        let r = ((p.y - ROW_Y + 0.5) / ROW_DY).clamp(0.0, SHOWN_ROWS as f32 - 0.01) as usize;
+        let b = ((p.x - CELL_X + 0.5) / CELL_DX).clamp(0.0, SHOWN_BARS as f32 - 0.01) as usize;
+        let bar = (self.arranger.left + b).min(ARRANGE_BARS - 1);
+        (self.arranger.top + r, bar)
+    }
+
+    /// The arranger in the top bar, and its picker.
+    pub(crate) fn arranger_ui(&mut self, ui: &mut Ui, view: &View, now: f64) {
+        if self.browsing() || self.prompting() || self.error_open() {
+            self.arranger.pick = None;
+        }
+        if !self.arranging() {
+            self.arranger.pick = None;
+            self.arranger.grab = None;
+            return;
+        }
+        self.follow_position();
+        // an open picker is the chosen machine's, at the same bar
+        if let Some((row, _)) = &mut self.arranger.pick {
+            *row = self.panel.focus;
+        }
+        let area = view.rect(AREA.0, AREA.1, AREA.2, AREA.3);
+        let r = ui.interact(
+            area,
+            egui::Id::unique("orb_arranger"),
+            Sense::click_and_drag(),
+        );
+        self.arranger_input(ui, view, &r, now);
+        self.arranger_wheel(ui, &r);
+        self.paint_arranger(ui, view);
+        self.picker(ui, view);
+    }
+
+    /// The frame's button events one by one: a quick click (a trackpad's tap), or a whole
+    /// double click, comes in one frame.
+    fn arranger_input(&mut self, ui: &Ui, view: &View, r: &egui::Response, now: f64) {
+        let (events, primary, at) = ui.input(|i| {
+            (
+                i.events.clone(),
+                i.pointer.primary_down(),
+                i.pointer.latest_pos(),
+            )
+        });
+        // not under a window or a menu
+        let over = r.contains_pointer() || r.is_pointer_button_down_on();
+        for e in events {
+            match e {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                } => {
+                    let p = view.to_panel(pos);
+                    if !pressed {
+                        self.move_grab(p);
+                        self.release(now);
+                    } else if over && r.rect.contains(pos) {
+                        self.arranger.grab = self.grab_at(p, modifiers.shift);
+                    }
+                }
+                egui::Event::PointerMoved(pos) => self.move_grab(view.to_panel(pos)),
+                _ => {}
+            }
+        }
+        if primary {
+            if let Some(p) = at {
+                self.move_grab(view.to_panel(p));
+            }
+        } else {
+            // a release the window did not see
+            self.arranger.grab = None;
+        }
+    }
+
+    /// The pointer at `p` with the grab held.
+    fn move_grab(&mut self, p: Pos2) {
+        match self.arranger.grab {
+            Some(Grab::Cells {
+                row,
+                from,
+                value,
+                click,
+                ..
+            }) => {
+                let to = if click { from } else { self.cell_at(p).1 };
+                self.arranger.grab = Some(Grab::Cells {
+                    row,
+                    from,
+                    to,
+                    value,
+                    click,
+                });
+            }
+            Some(Grab::Bars(on)) => {
+                let (_, w, room) = self.bars_thumb();
+                let x = (p.x - on - HBAR.0) / (HBAR.2 - w);
+                self.arranger.left = (x.clamp(0.0, 1.0) * room as f32).round() as usize;
+            }
+            Some(Grab::Rows(on)) => {
+                let (_, h) = self.rows_thumb();
+                let y = (p.y - on - VBAR.1) / (VBAR.3 - h);
+                let room = (ROWS - SHOWN_ROWS) as f32;
+                self.arranger.top = (y.clamp(0.0, 1.0) * room).round() as usize;
+            }
+            Some(Grab::Head(_)) | None => {}
+        }
+    }
+
+    /// The grab's end.
+    fn release(&mut self, now: f64) {
+        match self.arranger.grab.take() {
+            Some(Grab::Cells {
+                row,
+                from,
+                to,
+                value,
+                click,
+            }) => {
+                let cleared = value == EMPTY && !click;
+                if from != to || cleared {
+                    let (lo, hi) = (from.min(to), from.max(to));
+                    self.arrange(row, lo, &vec![value; hi - lo + 1]);
+                    // an open picker is then the cell's the drag repeated
+                    self.panel.focus = row;
+                    if !cleared && self.arranger.pick.is_some() {
+                        self.arranger.pick = Some((row, from));
+                    }
+                    self.arranger.clicked = None;
+                } else {
+                    self.click_cell(row, from, now);
+                }
+            }
+            Some(Grab::Head(row)) => {
+                let last = self.arranger.clicked_head;
+                let again = last.is_some_and(|(r, t)| r == row && now - t < DOUBLE);
+                self.arranger.clicked_head = (!again).then_some((row, now));
+                if again {
+                    self.head_action(row, now);
+                } else if row < 4 {
+                    self.choose(row);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A click on machine `row`'s icon: it is chosen and its picker opens, at the bar an open
+    /// one had, else at the position's bar (the first one shown when that is out of view).
+    fn choose(&mut self, row: usize) {
+        self.panel.focus = row;
+        let left = self.arranger.left;
+        let now = (self.panel.transport.position / BAR).max(0) as usize;
+        let bar = match self.arranger.pick {
+            Some((_, bar)) => bar,
+            None if (left..left + SHOWN_BARS).contains(&now) => now.min(ARRANGE_BARS - 1),
+            None => left,
+        };
+        self.arranger.pick = Some((row, bar));
+    }
+
+    /// What a press at `p` takes hold of.
+    fn grab_at(&self, p: Pos2, shift: bool) -> Option<Grab> {
+        if p.y >= HBAR.1 - 1.5 {
+            let (x, w, _) = self.bars_thumb();
+            let on = if (x..x + w).contains(&p.x) {
+                p.x - x
+            } else {
+                w / 2.0
+            };
+            return Some(Grab::Bars(on));
+        }
+        if p.x < HEAD_X {
+            let (y, h) = self.rows_thumb();
+            let on = if (y..y + h).contains(&p.y) {
+                p.y - y
+            } else {
+                h / 2.0
+            };
+            return Some(Grab::Rows(on));
+        }
+        if p.x < CELL_X - 0.5 {
+            return Some(Grab::Head(self.cell_at(p).0));
+        }
+        let (row, bar) = self.cell_at(p);
+        let held = *self.cells(row.min(4)).get(bar).filter(|_| row < 4)?;
+        let value = if shift { EMPTY } else { held };
+        Some(Grab::Cells {
+            row,
+            from: bar,
+            to: bar,
+            value,
+            click: !shift && held == EMPTY,
+        })
+    }
+
+    /// A double click on a row's icon: a machine's bars are emptied, an effect is switched.
+    fn head_action(&mut self, row: usize, now: f64) {
+        if row < 4 {
+            self.arrange(row, 0, &[EMPTY; ARRANGE_BARS]);
+            self.arranger.clicked = None;
+        } else if let Some(id) = self.lane_switch(row) {
+            self.panel.press(&id, now);
+        }
+    }
+
+    /// The on switch of an effects slot's effect; none for the master.
+    fn lane_switch(&self, row: usize) -> Option<String> {
+        let fx = *self.panel.slots.get(row.checked_sub(4)?)?;
+        let kind = crate::model::FX_KINDS.get(fx as usize)?;
+        // of two of one effect, the lower slot's is the second
+        let second = self.panel.slots[..row - 4].contains(&fx);
+        Some(format!("{kind}{}.on", if second { "_b" } else { "" }))
+    }
+
+    /// Whether a row is on: its channel plays, its effect is on.
+    pub fn row_on(&self, row: usize) -> bool {
+        if row < 4 {
+            return self.panel.channel_active(row);
+        }
+        self.lane_switch(row)
+            .is_none_or(|id| self.panel.toggle_on(&id))
+    }
+
+    /// Where row `row`'s icon is (panel pixels), while it is shown.
+    pub fn head_rect(&self, row: usize) -> Option<(f32, f32, f32, f32)> {
+        let r = row.checked_sub(self.arranger.top)?;
+        (r < SHOWN_ROWS).then_some((HEAD_X, ROW_Y + ROW_DY * r as f32, HEAD_W, CELL_H))
+    }
+
+    /// A click on a cell opens its picker, a second one soon after empties it (the picker is
+    /// then open only if it was before both).
+    fn click_cell(&mut self, row: usize, bar: usize, now: f64) {
+        let first = (self.arranger.clicked)
+            .filter(|&(r, b, t, _)| (r, b) == (row, bar) && now - t < DOUBLE);
+        if let Some((.., opened)) = first {
+            self.arrange(row, bar, &[EMPTY]);
+            if opened {
+                self.arranger.pick = None;
+            }
+            self.arranger.clicked = None;
+        } else {
+            let opens = self.arranger.pick.is_none();
+            self.panel.focus = row;
+            self.arranger.pick = Some((row, bar));
+            self.arranger.clicked = Some((row, bar, now, opens));
+        }
+    }
+
+    fn arranger_wheel(&mut self, ui: &Ui, r: &egui::Response) {
+        if !r.hovered() {
+            self.arranger.wheel = Vec2::ZERO;
+            return;
+        }
+        let d = ui.input(|i| i.smooth_scroll_delta());
+        let room = self.bars_thumb().2 as i32;
+        let a = &mut self.arranger;
+        a.wheel -= d / Vec2::new(r.rect.width() * CELL_DX / AREA.2, WHEEL_ROW);
+        let (dx, dy) = (a.wheel.x.trunc(), a.wheel.y.trunc());
+        a.wheel -= Vec2::new(dx, dy);
+        if dx != 0.0 {
+            a.left = (a.left as i32 + dx as i32).clamp(0, room) as usize;
+        }
+        if dy != 0.0 {
+            let top = a.top as i32 + dy as i32;
+            a.top = top.clamp(0, (ROWS - SHOWN_ROWS) as i32) as usize;
+        }
+    }
+
+    fn paint_arranger(&self, ui: &Ui, view: &View) {
+        let p = ui.painter();
+        let k = view.scale;
+        p.rect_filled(view.rect(AREA.0, AREA.1, AREA.2, AREA.3), 0.0, BG);
+        let round = |px: f32| CornerRadius::same((px * k).round() as u8);
+        for row in self.arranger.top..self.arranger.top + SHOWN_ROWS {
+            let y = ROW_Y + ROW_DY * (row - self.arranger.top) as f32;
+            let on = self.row_on(row);
+            // a row that is off: its colors sunk into the background
+            let fade = |c: Color32| if on { c } else { c.lerp_to_gamma(BG, 0.65) };
+            let head = view.rect(HEAD_X, y, HEAD_W, CELL_H);
+            let chosen = row < 4 && row == self.panel.focus;
+            let fill = if chosen { CHOSEN } else { fade(color(row)) };
+            p.rect_filled(head, round(2.0), fill);
+            paint_icon(ui, view, y);
+            if row >= 4 {
+                let w = CELL_DX * SHOWN_BARS as f32 - 1.0;
+                p.rect_filled(view.rect(CELL_X, y, w, CELL_H), round(2.0), LANE);
+                let at = view.rect(CELL_X + 4.0, y, 0.0, CELL_H).left_center();
+                let name = self.lane_name(row);
+                paint_word(ui, at, Align2::LEFT_CENTER, &name, 5.4, fade(INK_DIM), k);
+                continue;
+            }
+            let cells = self.cells(row);
+            for bar in self.arranger.left..(self.arranger.left + SHOWN_BARS).min(ARRANGE_BARS) {
+                let x = CELL_X + CELL_DX * (bar - self.arranger.left) as f32;
+                let rect = view.rect(x, y, CELL_W, CELL_H);
+                let mut cell = cells.get(bar).copied().unwrap_or(EMPTY);
+                if let Some(Grab::Cells {
+                    row: r,
+                    from,
+                    to,
+                    value,
+                    ..
+                }) = self.arranger.grab
+                    && r == row
+                    && (from.min(to)..=from.max(to)).contains(&bar)
+                {
+                    cell = value;
+                }
+                if cell == EMPTY {
+                    let fill = if bar / 4 % 2 == 0 { DARK } else { LIGHT };
+                    p.rect_filled(rect, round(2.0), fill);
+                    let n = (bar + 1).to_string();
+                    paint_word(
+                        ui,
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        &n,
+                        5.0,
+                        INK_DIM,
+                        k,
+                    );
+                } else {
+                    p.rect_filled(rect, round(2.0), fade(color(row)));
+                    let n = name(cell);
+                    paint_word(ui, rect.center(), Align2::CENTER_CENTER, &n, 5.4, LABEL, k);
+                }
+                if self.arranger.pick == Some((row, bar)) {
+                    let stroke = Stroke::new((0.8 * k).max(1.0), CHOSEN);
+                    p.rect_stroke(rect, round(2.0), stroke, egui::StrokeKind::Inside);
+                }
+            }
+        }
+        let (x, w, _) = self.bars_thumb();
+        p.rect_filled(view.rect(x, HBAR.1, w, HBAR.3), round(1.0), THUMB);
+        let (y, h) = self.rows_thumb();
+        p.rect_filled(view.rect(VBAR.0, y, VBAR.2, h), round(0.5), THUMB);
+        // the playhead: the song's position
+        let t = self.panel.transport.position as f32 / BAR as f32 - self.arranger.left as f32;
+        if (0.0..SHOWN_BARS as f32).contains(&t) {
+            let x = CELL_X - 0.5 + CELL_DX * t;
+            p.rect_filled(view.rect(x - 0.5, 1.0, 1.0, 45.5), 0.0, WHITE);
+        }
+    }
+
+    /// The name of an effects slot's lane or the master's.
+    fn lane_name(&self, row: usize) -> String {
+        let Some(&fx) = self.panel.slots.get(row - 4) else {
+            return "MASTER".into();
+        };
+        let kind = crate::model::FX_KINDS.get(fx as usize).copied();
+        let name = kind
+            .and_then(|k| FX_NAMES.iter().find(|f| f.0 == k))
+            .map_or(String::new(), |f| f.1.to_uppercase());
+        // of two of one effect, the lower slot's is the second
+        let second = self.panel.slots[..row - 4].contains(&fx);
+        if second { format!("{name} 2") } else { name }
+    }
+
+    /// The picker of the chosen cell, and its input.
+    fn picker(&mut self, ui: &mut Ui, view: &View) {
+        let (Some((row, bar)), Some((x, y, w, h))) = (self.arranger.pick, self.picker_rect())
+        else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let rect = view.rect(x, y, w, h);
+        let close = self.picker_close_rect();
+        let pressed = ctx.input(|i| {
+            i.pointer
+                .primary_pressed()
+                .then(|| i.pointer.press_origin())
+                .flatten()
+        });
+        let hit = |p: Pos2, r: Option<(f32, f32, f32, f32)>| {
+            r.is_some_and(|(x, y, w, h)| view.rect(x, y, w, h).contains(p))
+        };
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.arranger.pick = None;
+            return;
+        }
+        let cell = self.cells(row).get(bar).copied().unwrap_or(EMPTY);
+        let filled = self.panel.filled[row];
+        let k = view.scale;
+        let round = |px: f32| CornerRadius::same((px * k).round() as u8);
+        let shown = egui::Area::new(egui::Id::unique("orb_arranger_picker"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(&ctx, |ui| {
+                let (_, r) = ui.allocate_exact_size(rect.size(), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(rect, round(5.0), Color32::BLACK);
+                p.rect_filled(
+                    view.rect(x + 6.0, y + 6.0, 4.0, 78.0),
+                    round(2.0),
+                    color(row),
+                );
+                for bank in 0..4u8 {
+                    let at = view.rect(x + 19.0, y + 13.5 + KEY_DY * bank as f32, 0.0, 0.0);
+                    let letter = char::from(b'A' + bank).to_string();
+                    let c = Align2::CENTER_CENTER;
+                    paint_word(ui, at.min, c, &letter, 8.0, INK_DIM, k);
+                }
+                for n in 0..32u8 {
+                    let state = if n == cell {
+                        "pick"
+                    } else if filled[n as usize] {
+                        "off"
+                    } else {
+                        "empty"
+                    };
+                    if let Some((x, y, w, h)) = self.picker_key_rect(n) {
+                        let part = format!("pat_btn_{}_{state}", n % 8 + 1);
+                        paint_part(ui, &part, view.rect(x, y, w, h));
+                    }
+                }
+                if let Some((x, y, w, h)) = close {
+                    let at = view.rect(x, y, w, h).center();
+                    paint_word(ui, at, Align2::CENTER_CENTER, "CLOSE", 7.0, INK, k);
+                }
+                r
+            });
+        // a press on the picker itself, not on a window over it
+        if let Some(p) = pressed.filter(|_| shown.inner.contains_pointer()) {
+            if hit(p, close) {
+                self.arranger.pick = None;
+            } else if let Some(k) = (0..32).find(|&k| hit(p, self.picker_key_rect(k))) {
+                self.arrange(row, bar, &[k]);
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+/// The curve sign on a row's header, the row at `y`.
+fn paint_icon(ui: &Ui, view: &View, y: f32) {
+    let p = ui.painter();
+    let at = |x: f32, dy: f32| view.rect(HEAD_X + x, y + dy, 0.0, 0.0).min;
+    let dots = [at(2.5, 5.5), at(3.5, 2.5), at(6.5, 5.5), at(7.5, 2.5)];
+    let dots = dots.map(|d| d + Vec2::new(1.0, 1.0) * view.scale);
+    p.line(dots.to_vec(), Stroke::new(0.6 * view.scale, ICON));
+    for d in dots {
+        p.circle_filled(d, view.scale, ICON);
+    }
+}
+
+/// A word in the panel's font, drawn twice a hair apart (bold as the drawing's).
+fn paint_word(ui: &Ui, at: Pos2, align: Align2, text: &str, size: f32, color: Color32, scale: f32) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.into(), FontId::proportional(size * scale), color);
+    let bold = 0.2 * scale;
+    let r = align.anchor_size(at, galley.size() + Vec2::new(bold, 0.0));
+    ui.painter().galley(r.min, galley.clone(), color);
+    ui.painter()
+        .galley(r.min + Vec2::new(bold, 0.0), galley, color);
+}

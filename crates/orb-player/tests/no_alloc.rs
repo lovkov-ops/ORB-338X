@@ -193,6 +193,25 @@ fn the_callback_does_not_allocate() {
             step: 3,
             bytes: [2; 12],
         },
+        // this fork's arranger: every bar of the track, as many events as it can need
+        Command::Arrange {
+            device: Device::Tr808,
+            bar: 0,
+            cells: (0..999).map(|b| (b % 32) as u8).collect(),
+        },
+        Command::Arrange {
+            device: Device::Tr808,
+            bar: 1,
+            cells: (0..998).map(|b| [0xFF, (b % 32) as u8][b % 2]).collect(),
+        },
+        Command::SongMode(true),
+        Command::Arrange {
+            device: Device::Tb303_1,
+            bar: 2,
+            cells: Box::new([0xFF, 3]),
+        },
+        Command::SongEnd(100 * 768),
+        Command::SongMode(false),
         Command::Locate(2 * 768),
     ];
     for c in cmds {

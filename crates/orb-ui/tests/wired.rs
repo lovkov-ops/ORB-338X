@@ -173,6 +173,14 @@ impl Harness {
         self.up();
     }
 
+    /// A click on the mode switch's place `pos` (0 pattern, 1 song, 2 the arranger).
+    fn click_mode(&mut self, pos: usize) {
+        let c = Self::center("transport.mode");
+        self.move_to(c + Vec2::new(23.0 * (pos as f32 - 1.0), 0.0));
+        self.down(Modifiers::NONE);
+        self.up();
+    }
+
     fn click(&mut self, id: &str) {
         self.click_at(Self::center(id));
     }
@@ -615,7 +623,7 @@ fn the_effect_arrows_send_steps_and_the_pcf_wave() {
 #[test]
 fn the_transport_sends_msg_35() {
     let mut h = Harness::new();
-    h.click("transport.mode");
+    h.click_mode(1);
     h.click("transport.loop");
     h.click("transport.tempo_up");
     h.drag("transport.shuffle", 10.0);
@@ -1056,7 +1064,7 @@ fn a_shipped_song_plays_in_song_mode_and_the_panel_follows() {
 fn a_shipped_song_plays_in_pattern_mode_and_the_switch_follows() {
     let mut h = Harness::with_song("tests/songs/shipped/Calm.rbs");
     // to pattern mode before playing: the selected patterns loop
-    h.click("transport.mode");
+    h.click_mode(0);
     assert!(!h.app.panel.transport.song_mode);
     h.click("transport.play");
     let out = h.calls(200);
@@ -1089,7 +1097,7 @@ fn msg_35_widths_and_record_off_messages() {
     assert_eq!(global(20, 84).encode(), [35, 20, 84]);
     // rewind, fast forward, bar down and Stop turn record off: `{2, 0}` before the move
     let mut h = Harness::new();
-    h.click("transport.mode");
+    h.click_mode(1);
     for (id, then) in [
         ("transport.rewind", global(8, 0)),
         ("transport.ff", global(8, 10 * BAR as u32)),
@@ -1159,14 +1167,14 @@ fn the_mode_switch_changes_mode_while_playing_and_space_plays_and_stops() {
     let a = h.calls(50);
     assert!(h.snap().playing && h.snap().song_mode);
     assert!(peak(&a) > 0);
-    h.click("transport.mode");
+    h.click_mode(0);
     h.calls(2);
     // pattern mode turns record off (`sub_42A058`, 0x42A4CC), whatever record was
     assert_eq!(h.take_log(), vec![global(0, 0), global(2, 0)]);
     let s = h.snap();
     assert!(s.playing && !s.song_mode && !h.app.panel.transport.song_mode);
     assert!(peak(&h.calls(50)) > 0, "the patterns play on");
-    h.click("transport.mode");
+    h.click_mode(1);
     h.calls(50);
     assert!(h.snap().song_mode && h.app.panel.transport.song_mode);
     assert_eq!(h.snap().faulted_calls, 0);
@@ -1241,7 +1249,7 @@ fn the_wind_bar_and_loop_arrows_send_nothing_in_pattern_mode() {
     h.click("transport.loop");
     assert_eq!(h.take_log(), vec![global(4, 141_000), global(3, 1)]);
     // song mode: they send their messages
-    h.click("transport.mode");
+    h.click_mode(1);
     h.click("transport.ff");
     h.click("transport.loop_length_up");
     assert_eq!(
@@ -1434,7 +1442,7 @@ fn a_double_click_sets_the_new_songs_value_with_another_song_open() {
 #[test]
 fn a_double_click_while_recording_is_recorded_as_a_drag_is() {
     let mut h = Harness::new();
-    h.click("transport.mode");
+    h.click_mode(1);
     h.click("transport.record");
     h.click("transport.play");
     h.calls(20);
@@ -2167,7 +2175,7 @@ fn a_shift_click_on_a_key_in_pitch_mode_is_heard() {
 #[test]
 fn undo_brings_back_the_tempo_and_the_loop() {
     let mut h = Harness::new();
-    h.click("transport.mode");
+    h.click_mode(1);
     h.calls(2);
     let first = h.snap();
     let steps = h.app.undo.len();
@@ -2197,4 +2205,605 @@ fn undo_brings_back_the_tempo_and_the_loop() {
     h.click("transport.stop");
     h.calls(2);
     assert_eq!(h.app.undo.len(), steps + 3, "play and stop are no steps");
+}
+
+// ---- this fork: the arranger ------------------------------------------------------------
+
+use orb_engine::seq::EMPTY;
+
+impl Harness {
+    fn new_song() -> Self {
+        let mut h = Self::new();
+        h.app.samples = Some(samples());
+        h.app.new_now();
+        h.calls(2);
+        h
+    }
+
+    fn cell(&self, row: usize, bar: usize) -> Pos2 {
+        let (x, y, w, hh) = self.app.cell_rect(row, bar).unwrap();
+        Pos2::new(x + w / 2.0, y + hh / 2.0)
+    }
+
+    fn press_cell(&mut self, row: usize, bar: usize, mods: Modifiers) {
+        let p = self.cell(row, bar);
+        self.move_to(p);
+        self.down(mods);
+        self.up();
+    }
+
+    /// Past a double click's time.
+    fn wait(&mut self) {
+        for _ in 0..30 {
+            self.frame(vec![]);
+        }
+    }
+
+    /// Row `row`'s cell `bar` set to `p` with the picker, which stays open.
+    fn put(&mut self, row: usize, bar: usize, p: u8) {
+        self.wait();
+        self.press_cell(row, bar, Modifiers::NONE);
+        self.frame(vec![]);
+        let (x, y, w, hh) = self.app.picker_key_rect(p).unwrap();
+        self.click_at(Pos2::new(x + w / 2.0, y + hh / 2.0));
+    }
+
+    fn cells(&self, row: usize, n: usize) -> Vec<u8> {
+        self.app.cells(row)[..n].to_vec()
+    }
+
+    fn engine_cells(&mut self, row: usize, n: usize) -> Vec<u8> {
+        let e = self.audio.current_mut().frame.seq.events(row + 1);
+        orb_engine::seq::cells(e)[..n].to_vec()
+    }
+}
+
+/// (this fork) The mode switch's three places; the first opening of the arranger empties a new
+/// song's bars, and pattern mode keeps its own on switches.
+#[test]
+fn the_arranger_opens_empty_on_a_new_song() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    assert_eq!(h.app.panel.mode_position(), 2);
+    assert!(h.snap().song_mode);
+    for r in 0..4 {
+        assert_eq!(h.cells(r, 999), [EMPTY; 999]);
+        assert_eq!(h.engine_cells(r, 999), [EMPTY; 999]);
+        assert!(!h.app.panel.toggle_on(&format!("pattern{}.on", r + 1)));
+    }
+    assert!(!h.app.undo.can_undo(), "opening is no step");
+    h.click_mode(1);
+    h.calls(2);
+    assert_eq!(h.app.panel.mode_position(), 1);
+    h.click_mode(0);
+    h.calls(2);
+    assert_eq!(h.app.panel.mode_position(), 0);
+    for r in 0..4 {
+        assert!(h.app.panel.toggle_on(&format!("pattern{}.on", r + 1)));
+    }
+    // a song with bars of its own keeps them
+    let mut h = Harness::with_song("tests/songs/shipped/Calm.rbs");
+    let was: Vec<_> = (0..4).map(|r| h.cells(r, 999)).collect();
+    h.click_mode(2);
+    h.calls(2);
+    for (r, was) in was.iter().enumerate() {
+        assert_eq!(&h.cells(r, 999), was);
+        assert_eq!(&h.engine_cells(r, 999), was);
+    }
+}
+
+/// (this fork) The picker sets a cell, a drag repeats it, a Shift click and a double click
+/// empty it; Undo and Redo take each back.
+#[test]
+fn the_arranger_sets_repeats_and_empties_cells() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(2, 1, 10);
+    h.calls(2);
+    assert_eq!(h.cells(2, 3), [EMPTY, 10, EMPTY]);
+    assert_eq!(h.engine_cells(2, 3), [EMPTY, 10, EMPTY]);
+    assert!(h.app.picker_rect().is_some(), "the picker stays open");
+    let (x, y, w, hh) = h.app.picker_rect().unwrap();
+    let on = egui::Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, hh));
+    assert!(!on.contains(h.cell(3, 1)));
+    // a drag repeats, one step
+    h.wait();
+    let (a, b) = (h.cell(2, 1), h.cell(2, 5));
+    h.move_to(a);
+    h.down(Modifiers::NONE);
+    h.move_to(h.cell(2, 3));
+    h.move_to(b);
+    h.up();
+    h.calls(2);
+    let full = [EMPTY, 10, 10, 10, 10, 10, EMPTY];
+    assert_eq!(h.cells(2, 7), full);
+    assert_eq!(h.app.undo.len(), 2);
+    assert!(h.app.picker_rect().is_some(), "open after a drag");
+    // Shift click
+    h.press_cell(2, 3, Modifiers::SHIFT);
+    h.calls(2);
+    assert_eq!(h.engine_cells(2, 5), [EMPTY, 10, 10, EMPTY, 10]);
+    // double click
+    h.wait();
+    h.press_cell(2, 4, Modifiers::NONE);
+    assert!(h.app.arranger_view().pick.is_some());
+    h.press_cell(2, 4, Modifiers::NONE);
+    h.calls(2);
+    h.wait();
+    assert_eq!(h.app.arranger_view().pick, Some((2, 4)));
+    assert_eq!(h.engine_cells(2, 6), [EMPTY, 10, 10, EMPTY, EMPTY, 10]);
+    // Undo and Redo
+    h.app.undo();
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(h.engine_cells(2, 7), full);
+    assert_eq!(h.cells(2, 7), full);
+    h.app.undo();
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(h.engine_cells(2, 7), [EMPTY; 7]);
+    h.app.redo();
+    h.app.redo();
+    h.calls(2);
+    assert_eq!(h.engine_cells(2, 7), full);
+    // Escape closes the picker
+    h.wait();
+    h.press_cell(0, 0, Modifiers::NONE);
+    assert!(h.app.picker_rect().is_some());
+    h.key(egui::Key::Escape);
+    assert!(h.app.picker_rect().is_none());
+    // the song kept in a file has the same bars
+    let bytes = h.app.song_bytes().unwrap();
+    let dir = std::env::temp_dir().join(format!("orb-arranger-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.rbs");
+    std::fs::write(&file, bytes).unwrap();
+    let song = orb_ui::session::load_song(&file).unwrap();
+    let mut h = Harness::new();
+    let link = h.app.link.as_mut().unwrap();
+    link.load(&song, Some(samples()), &mut h.app.panel).unwrap();
+    h.calls(2);
+    assert_eq!(h.cells(2, 7), full);
+    assert_eq!(h.cells(0, 999), [EMPTY; 999]);
+    // and ends where it did
+    let end = h.audio.current_mut().frame.seq.end;
+    assert!(end < orb_engine::seq::NO_END);
+    assert_eq!(end, orb_engine::seq::arrangement_end(&[h.cells(2, 999)]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// (this fork) The picker stays open until its CLOSE: after a drag (then it is the dragged
+/// cell's, which a key sets), a Shift drag, the wheel and a press elsewhere on the panel. A drag
+/// with no picker opens none, nor does a double click on a cell.
+#[test]
+fn the_picker_stays_open_until_close() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(1, 2, 5);
+    let drag = |h: &mut Harness, row: usize, from: usize, to: usize, mods: Modifiers| {
+        h.wait();
+        let (a, b) = (h.cell(row, from), h.cell(row, to));
+        h.move_to(a);
+        h.down(mods);
+        h.move_to(b);
+        h.up();
+        h.calls(2);
+        h.wait();
+    };
+    let pick = |h: &Harness| h.app.arranger_view().pick;
+    drag(&mut h, 1, 2, 6, Modifiers::NONE);
+    assert_eq!(h.cells(1, 8), [EMPTY, EMPTY, 5, 5, 5, 5, 5, EMPTY]);
+    assert_eq!(pick(&h), Some((1, 2)));
+    // a drag from another cell: the picker is that one's
+    drag(&mut h, 1, 5, 9, Modifiers::NONE);
+    assert_eq!(pick(&h), Some((1, 5)));
+    let (x, y, w, hh) = h.app.picker_key_rect(9).unwrap();
+    h.click_at(Pos2::new(x + w / 2.0, y + hh / 2.0));
+    assert_eq!(h.cells(1, 7), [EMPTY, EMPTY, 5, 5, 5, 9, 5]);
+    drag(&mut h, 1, 8, 9, Modifiers::SHIFT);
+    assert_eq!(h.cells(1, 10)[7..], [5, EMPTY, EMPTY]);
+    assert!(pick(&h).is_some());
+    // elsewhere on the panel, which takes the click
+    let was = h.app.panel.toggle_on("pattern4.shuffle");
+    h.click("pattern4.shuffle");
+    h.calls(2);
+    h.wait();
+    assert_ne!(h.app.panel.toggle_on("pattern4.shuffle"), was);
+    assert!(pick(&h).is_some());
+    let p = h.cell(1, 4);
+    h.move_to(p);
+    h.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    }]);
+    h.wait();
+    assert!(h.app.arranger_view().top > 0 && h.app.picker_rect().is_some());
+    let (x, y, w, hh) = h.app.picker_close_rect().unwrap();
+    h.click_at(Pos2::new(x + w / 2.0, y + hh / 2.0));
+    assert_eq!(pick(&h), None);
+    h.move_to(p);
+    h.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, 300.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    }]);
+    h.wait();
+    drag(&mut h, 1, 2, 11, Modifiers::NONE);
+    assert_eq!(h.cells(1, 12)[2..], [5; 10]);
+    assert_eq!(pick(&h), None);
+    h.press_cell(1, 3, Modifiers::NONE);
+    h.press_cell(1, 3, Modifiers::NONE);
+    assert_eq!((h.cells(1, 4)[3], pick(&h)), (EMPTY, None));
+}
+
+/// (this fork) A click on a machine's icon chooses it and opens its picker, as a click on one of
+/// its cells does; an open picker goes to the machine chosen next, at its icon, a cell of it or
+/// elsewhere on the panel, which alone opens none. An effect's icon chooses nothing.
+#[test]
+fn a_click_in_the_arranger_chooses_the_machine_and_its_picker() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    let icon = |h: &mut Harness, row: usize| {
+        h.wait();
+        let (x, y, w, hh) = h.app.head_rect(row).unwrap();
+        h.click_at(Pos2::new(x + w / 2.0, y + hh / 2.0));
+        h.frame(vec![]);
+    };
+    let at = |h: &Harness| (h.app.panel.focus, h.app.arranger_view().pick);
+    // the panel alone opens none
+    h.click("pattern4.shuffle");
+    h.frame(vec![]);
+    assert_eq!(at(&h), (3, None));
+    icon(&mut h, 2);
+    assert_eq!(at(&h), (2, Some((2, 0))));
+    icon(&mut h, 1);
+    assert_eq!(at(&h), (1, Some((1, 0))));
+    h.press_cell(3, 4, Modifiers::NONE);
+    h.frame(vec![]);
+    assert_eq!(at(&h), (3, Some((3, 4))));
+    // the same bar at another machine, whose cell a key sets
+    icon(&mut h, 0);
+    assert_eq!(at(&h), (0, Some((0, 4))));
+    let (x, y, w, hh) = h.app.picker_key_rect(7).unwrap();
+    h.click_at(Pos2::new(x + w / 2.0, y + hh / 2.0));
+    h.calls(2);
+    assert_eq!(h.engine_cells(0, 6)[3..], [EMPTY, 7, EMPTY]);
+    assert_eq!(h.cells(3, 6), [EMPTY; 6]);
+    // chosen on the panel
+    h.click("pattern3.shuffle");
+    h.frame(vec![]);
+    assert_eq!(at(&h), (2, Some((2, 4))));
+    h.wait();
+    let close = |h: &mut Harness| {
+        let (x, y, w, hh) = h.app.picker_close_rect().unwrap();
+        h.click_at(Pos2::new(x + w / 2.0, y + hh / 2.0));
+        h.frame(vec![]);
+    };
+    close(&mut h);
+    assert_eq!(at(&h), (2, None));
+    // opened at the position, if it shows
+    h.audio.current_mut().locate(9 * 768);
+    h.calls(4);
+    icon(&mut h, 2);
+    assert_eq!(at(&h), (2, Some((2, 9))));
+    // a double click empties the chosen row alone and leaves the picker
+    icon(&mut h, 0);
+    let (x, y, ..) = h.app.head_rect(0).unwrap();
+    h.click_at(Pos2::new(x + 3.0, y + 3.0));
+    h.calls(2);
+    assert_eq!(h.cells(0, 999), [EMPTY; 999]);
+    assert_eq!(at(&h), (0, Some((0, 9))));
+    // an effect's icon
+    let p = h.cell(1, 4);
+    h.move_to(p);
+    h.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    }]);
+    icon(&mut h, 6);
+    assert_eq!(at(&h), (0, Some((0, 9))));
+}
+
+/// (this fork) Undo of something else leaves the bars, also while the song plays through an
+/// empty bar, and the on switches follow the song.
+#[test]
+fn an_undo_in_the_arranger_leaves_the_songs_bars() {
+    let mut h = Harness::new_song();
+    h.drag("tb303_1.cutoff", -20.0);
+    h.calls(2);
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 1, 4);
+    h.calls(2);
+    h.drag("tb303_1.cutoff", -20.0);
+    h.calls(2);
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(h.engine_cells(0, 3), [EMPTY, 4, EMPTY]);
+    h.app.undo();
+    h.app.undo();
+    h.calls(2);
+    assert!(!h.app.undo.can_undo());
+    assert_eq!(h.engine_cells(0, 3), [EMPTY; 3]);
+    assert!(!h.app.panel.toggle_on("pattern1.on"));
+}
+
+/// (this fork) A double click on a machine's icon empties its row and no other, whatever is
+/// muted or soloed and when it all comes in one frame, as a trackpad's quick taps do; on an
+/// effect's it switches the effect. Undo has both. The pattern sections' on lights take no
+/// clicks in the arranger; in the song mode they switch.
+#[test]
+fn a_double_click_on_an_arranger_icon_empties_the_row() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    for (row, bar) in [(2, 0), (2, 5), (2, 17), (1, 3)] {
+        h.put(row, bar, 4);
+    }
+    h.calls(2);
+    for c in 1..=2 {
+        h.app.panel.press(&format!("mixer{c}.solo"), 0.0);
+    }
+    h.calls(2);
+    h.wait();
+    let (was, other) = (h.cells(2, 999), h.cells(1, 999));
+    let channels = (h.app.panel.mute, h.app.panel.solo);
+    let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let head = |h: &Harness, row: usize| {
+        let (x, y, w, hh) = h.app.head_rect(row).unwrap();
+        Pos2::new(x + w / 2.0, y + hh / 2.0)
+    };
+    let double = |h: &mut Harness, row: usize| {
+        let p = head(h, row);
+        h.move_to(p);
+        h.frame([true, false, true, false].map(|d| button(p, d)).to_vec());
+        h.calls(2);
+        h.wait();
+    };
+    // one click does nothing
+    let p = head(&h, 2);
+    h.click_at(p);
+    h.wait();
+    assert_eq!(h.cells(2, 999), was);
+    // in one frame, and slower
+    for quick in [true, false] {
+        if quick {
+            double(&mut h, 2);
+        } else {
+            h.click_at(p);
+            h.click_at(p);
+            h.calls(2);
+            h.wait();
+        }
+        assert_eq!(h.cells(2, 999), [EMPTY; 999]);
+        assert_eq!(h.engine_cells(2, 999), [EMPTY; 999]);
+        assert_eq!(h.cells(1, 999), other);
+        assert_eq!((h.app.panel.mute, h.app.panel.solo), channels);
+        assert!(h.app.arranger_view().pick.is_some());
+        h.app.undo();
+        h.calls(2);
+        assert_eq!(h.engine_cells(2, 999), was);
+    }
+    // a quick click on a cell opens its picker
+    let p = h.cell(0, 3);
+    h.move_to(p);
+    h.frame(vec![button(p, true), button(p, false)]);
+    assert_eq!(h.app.arranger_view().pick, Some((0, 3)));
+    h.click_mode(2);
+    h.wait();
+    // the effects
+    let p = h.cell(1, 4);
+    h.move_to(p);
+    h.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    }]);
+    h.wait();
+    for row in 5..8 {
+        let was = h.app.row_on(row);
+        double(&mut h, row);
+        assert_eq!(h.app.row_on(row), !was, "row {row}");
+        double(&mut h, row);
+        assert_eq!(h.app.row_on(row), was);
+    }
+    double(&mut h, 8);
+    assert!(h.app.row_on(8), "the master has no switch");
+    // the on lights
+    let c = (layout::controls().into_iter()).find(|c| c.id == "pattern3.on");
+    let part = |h: &Harness| h.app.panel.part_name(c.as_ref().unwrap(), false, 0.0);
+    assert!(h.app.panel.toggle_on("pattern3.on"));
+    assert!(part(&h).ends_with("on"));
+    h.click("pattern3.on");
+    h.calls(2);
+    assert!(h.app.panel.toggle_on("pattern3.on"));
+    h.click_mode(1);
+    h.calls(2);
+    assert!(part(&h).ends_with("on"));
+    h.click("pattern3.on");
+    h.calls(2);
+    assert!(part(&h).ends_with("off"));
+}
+
+/// (this fork) In the arranger a pattern section's on light is lit while its row's bar has a
+/// pattern: playing, stopped, and after the row is emptied by a double click on its icon.
+#[test]
+fn the_on_lights_follow_the_bars_in_the_arranger() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    let cells = [[1, 0, 1], [0, 1, 0], [1, 1, 0], [0, 0, 1]];
+    for (row, bars) in cells.iter().enumerate() {
+        for (bar, _) in bars.iter().enumerate().filter(|(_, b)| **b == 1) {
+            h.app.arrange(row, bar, &[row as u8]);
+        }
+    }
+    h.calls(2);
+    let lit = |h: &Harness| {
+        [0, 1, 2, 3].map(|r| {
+            let id = format!("pattern{}.on", r + 1);
+            let c = (layout::controls().into_iter()).find(|c| c.id == id);
+            let part = h.app.panel.part_name(c.as_ref().unwrap(), false, 0.0);
+            u8::from(part.ends_with("_on"))
+        })
+    };
+    let want = |bar: usize| [0, 1, 2, 3].map(|r: usize| cells[r][bar]);
+    for play in [false, true] {
+        for bar in 0..3 {
+            let e = h.audio.current_mut();
+            e.locate(bar as u32 * 768);
+            if play {
+                e.play();
+            }
+            h.calls(4);
+            assert_eq!(lit(&h), want(bar), "bar {bar}, playing {play}");
+            // over the bar's line into the next bar
+            if play && bar < 2 {
+                let e = h.audio.current_mut();
+                e.locate((bar as u32 + 1) * 768 - 48);
+                h.calls(1);
+                h.calls(40);
+                assert_eq!(h.app.panel.transport.position / 768, bar as i32 + 1);
+                assert_eq!(lit(&h), want(bar + 1), "into bar {}", bar + 1);
+            }
+            h.audio.current_mut().stop();
+        }
+    }
+    h.audio.current_mut().locate(0);
+    h.calls(2);
+    assert_eq!(lit(&h), [1, 0, 1, 0]);
+    let (x, y, w, hh) = h.app.head_rect(2).unwrap();
+    for _ in 0..2 {
+        h.click_at(Pos2::new(x + w / 2.0, y + hh / 2.0));
+    }
+    h.calls(2);
+    assert_eq!(lit(&h), [1, 0, 0, 0]);
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(lit(&h), [1, 0, 1, 0]);
+}
+
+/// (this fork) The song ends with the last pattern of any row: it stops and is at the start
+/// again, also after the end moved while it plays. A loop that is on and recording go on.
+#[test]
+fn the_song_ends_with_its_last_pattern() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 0, 0);
+    h.put(2, 1, 0);
+    h.calls(2);
+    let end = |h: &mut Harness| h.audio.current_mut().frame.seq.end;
+    assert_eq!(end(&mut h), 2 * 768);
+    // to the second bar's last beat, then on to the end
+    let play = |h: &mut Harness, from: u32, calls: usize| {
+        let e = h.audio.current_mut();
+        e.stop();
+        e.locate(from);
+        e.play();
+        h.calls(calls);
+        let seq = &h.audio.current_mut().frame.seq;
+        (seq.globals.play != 0, seq.tick_pos())
+    };
+    let (on, at) = play(&mut h, 2 * 768 - 192, 4);
+    assert!(on && at < 2 * 768, "{at}");
+    h.calls(60);
+    let seq = &h.audio.current_mut().frame.seq;
+    assert_eq!((seq.globals.play, seq.tick_pos()), (0, 0));
+    assert!(!h.app.panel.transport.playing);
+    // the 808's row emptied: it ends a bar sooner; undone, where it did
+    h.wait();
+    h.app.arrange(2, 0, &[EMPTY; 999]);
+    h.calls(2);
+    assert_eq!(end(&mut h), 768);
+    assert_eq!(play(&mut h, 768 + 10, 20), (false, 0));
+    h.app.undo();
+    h.calls(2);
+    // recording and a loop past the end go on
+    h.app.arrange(2, 0, &[EMPTY; 999]);
+    h.calls(2);
+    h.audio.current_mut().set_record(1);
+    assert!(play(&mut h, 768 - 96, 30).0);
+    h.audio.current_mut().set_record(0);
+    let e = h.audio.current_mut();
+    e.set_loop_start(0);
+    e.set_loop_end(4 * 768);
+    e.set_loop_on(1);
+    assert!(play(&mut h, 768 - 96, 30).0);
+    h.audio.current_mut().set_loop_on(0);
+    // no pattern at all: no end
+    h.app.arrange(0, 0, &[EMPTY; 999]);
+    h.calls(2);
+    assert_eq!(end(&mut h), orb_engine::seq::NO_END);
+    assert!(play(&mut h, 0, 20).0);
+}
+
+/// (this fork) The grid scrolls: the rows to the master, the bars with the position.
+#[test]
+fn the_arranger_scrolls() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    assert!(h.app.cell_rect(4, 0).is_none());
+    let p = h.cell(1, 4);
+    h.move_to(p);
+    h.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    }]);
+    h.wait();
+    assert_eq!(h.app.arranger_view().top, 5, "the master is the last row");
+    assert!(h.app.cell_rect(8, 0).is_some());
+    for _ in 0..3 {
+        h.click("transport.ff");
+        h.calls(2);
+    }
+    assert_eq!(h.app.arranger_view().left, 20);
+    h.click("transport.stop");
+    h.click("transport.stop");
+    h.calls(2);
+    assert!(h.app.arranger_view().left <= h.app.panel.transport.position as usize / 768);
+}
+
+/// (this fork) The keys of the patterns with something in them are white, the others gray.
+#[test]
+fn an_empty_patterns_key_is_gray() {
+    let mut h = Harness::new_song();
+    let ctl = |id: &str| layout::controls().into_iter().find(|c| c.id == id).unwrap();
+    let part = |h: &Harness, id: &str| h.app.panel.part_name(&ctl(id), false, 0.0);
+    assert_eq!(part(&h, "pattern3.pattern1"), "pat_btn_1_on");
+    assert_eq!(part(&h, "pattern3.pattern2"), "pat_btn_2_empty");
+    h.app.panel.set_step808(0, true);
+    h.calls(2);
+    h.click("pattern3.pattern2");
+    h.calls(2);
+    assert_eq!(part(&h, "pattern3.pattern1"), "pat_btn_1_off");
+    for r in 1..=4 {
+        for b in 3..=8 {
+            let id = format!("pattern{r}.pattern{b}");
+            assert_eq!(part(&h, &id), format!("pat_btn_{b}_empty"));
+        }
+    }
 }

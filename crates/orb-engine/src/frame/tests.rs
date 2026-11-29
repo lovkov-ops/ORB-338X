@@ -1838,6 +1838,70 @@ fn shared_modes_keep_the_settings_across_the_switch() {
     }
 }
 
+/// This fork's arranger: the modes' switch does not write the panel's pattern and on switch into
+/// an arranged song's first bar, nor the bar's into pattern mode.
+#[test]
+fn the_modes_leave_an_arranged_song_its_bars() {
+    use song::Device as D;
+    let mut e = Engine::new(tables(), Devices::implemented(None));
+    e.frame.shared_modes = true;
+    let empty = crate::seq::EMPTY;
+    e.arrange(D::Tb303_1, 0, &[empty, 5, empty]);
+    let bars = |e: &Engine| crate::seq::cells(e.frame.seq.events(1))[..4].to_vec();
+    let live = |e: &mut Engine| e.frame.devices.device_mut(D::Tb303_1).live()[..2].to_vec();
+    e.device_param(D::Tb303_1, 1, 9);
+    e.device_param(D::Tb303_1, 4, 99);
+    e.set_song_mode(1);
+    assert_eq!(bars(&e), [empty, 5, empty, 0]);
+    assert_eq!(live(&mut e)[0], 0);
+    e.locate(768);
+    assert_eq!(live(&mut e), [1, 5]);
+    e.locate(0);
+    e.set_song_mode(0);
+    assert_eq!(live(&mut e), [1, 9], "pattern mode's own");
+    assert_eq!(e.frame.devices.device_mut(D::Tb303_1).live()[4], 99);
+    e.set_song_mode(1);
+    assert_eq!(bars(&e), [empty, 5, empty, 0]);
+    // a song that was never arranged starts with the panel's, as before
+    let mut e = Engine::new(tables(), Devices::implemented(None));
+    e.frame.shared_modes = true;
+    e.device_param(D::Tb303_1, 1, 9);
+    e.set_song_mode(1);
+    assert_eq!(bars(&e), [9, 9, 9, 9]);
+}
+
+/// This fork's arranger, heard: an empty bar of the 303 is silent, the others are not, and the
+/// next bar is the pattern's again.
+#[test]
+fn an_empty_bar_is_silent() {
+    use song::Device as D;
+    let mut e = Engine::new(tables(), Devices::implemented(None));
+    for s in 0..16 {
+        e.step(D::Tb303_1, 0, s, &[0, 0, 0, 0, 0, 0]);
+    }
+    e.arrange(D::Tb303_2, 0, &[crate::seq::EMPTY; 999]);
+    e.arrange(D::Tb303_1, 0, &[0, crate::seq::EMPTY, 0]);
+    e.set_song_mode(1);
+    e.play();
+    // the second halves of three bars
+    let mut peak = [0i32; 3];
+    let mut buf = vec![0i16; 2 * 64];
+    loop {
+        e.render(&mut buf, 64);
+        let t = e.frame.seq.tick_pos();
+        let (bar, at) = ((t / 768) as usize, t % 768);
+        if bar > 2 {
+            break;
+        }
+        if at > 384 {
+            let p = buf.iter().map(|&x| (x as i32).abs()).max().unwrap();
+            peak[bar] = peak[bar].max(p);
+        }
+    }
+    assert!(peak[0] > 500 && peak[2] > 500, "{peak:?}");
+    assert!(peak[1] < 20, "{peak:?}");
+}
+
 /// (this fork) The chorus, the flanger and the phaser: not heard until a slot holds one and a
 /// channel sends into it; each its own sound, metered; a second one with its own controllers.
 #[test]

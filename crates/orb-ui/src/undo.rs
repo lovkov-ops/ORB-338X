@@ -1,7 +1,7 @@
 //! This fork: the Edit menu's Undo and Redo (Cmd+Z, Shift+Cmd+Z; Ctrl elsewhere) of every edit
 //! of the song: the controls, the patterns, the effects' slots, SOLO and MUTE, the tempo, the
 //! loop, the LFOs' buttons and the GENERATE menu's choices. Not play, stop, the position and
-//! record, the pattern selection, the views, the song mode's recorded
+//! record, the mode, the pattern selection, the views, the song mode's recorded
 //! changes, or opening a song, a mod or a kit (opening a song or a mod forgets the history).
 //!
 //! A frame with input keeps the state from before it ([`State`]); at the frame's end a state
@@ -28,6 +28,8 @@ pub struct State {
     panel: Edits,
     /// The link's pattern arrays (every pattern of the four rows); empty without a player.
     patterns: [Vec<u8>; 4],
+    /// The rows' bars (arranger.rs); empty without a player.
+    cells: [Vec<u8>; 4],
     menus: Menus,
 }
 
@@ -54,6 +56,9 @@ pub struct History {
     pub(crate) edited: bool,
     /// The knob or fader of the last step and when it last moved.
     group: Option<(String, f64)>,
+    /// The rows' bars as last seen: one that differs without an edit of the arranger is the
+    /// engine's (a recording's).
+    seen: [Vec<u8>; 4],
 }
 
 impl History {
@@ -77,6 +82,32 @@ impl History {
     /// Forgets every step (a song or a mod opened); the frame's state too.
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Row `row`'s bars after an edit of the arranger.
+    pub(crate) fn seen_cells(&mut self, row: usize, cells: &[u8]) {
+        self.seen[row] = cells.to_vec();
+    }
+
+    /// Bars the engine changed (a recording's pattern changes, a new song's bars emptied) are
+    /// no step, so every state has them: an undo of something else does not bring the old
+    /// ones back.
+    fn follow_cells(&mut self, row: usize, now: &[u8]) {
+        if self.seen[row] == now {
+            return;
+        }
+        let was = std::mem::replace(&mut self.seen[row], now.to_vec());
+        if was.len() != now.len() {
+            return;
+        }
+        let states = self.undo.iter_mut().chain(&mut self.redo);
+        for s in states.chain(&mut self.before) {
+            for (i, c) in s.cells[row].iter_mut().enumerate() {
+                if was[i] != now[i] {
+                    *c = now[i];
+                }
+            }
+        }
     }
 
     fn push(&mut self, s: State) {
@@ -119,6 +150,11 @@ impl App {
                 .as_ref()
                 .map(|l| l.patterns().clone())
                 .unwrap_or_default(),
+            cells: self
+                .link
+                .as_ref()
+                .map(|l| std::array::from_fn(|r| l.cells(r).to_vec()))
+                .unwrap_or_default(),
             menus: Menus {
                 lfo_mode: self.lfo_mode,
                 scale_keys: self.scale_keys,
@@ -129,10 +165,20 @@ impl App {
         }
     }
 
+    /// Takes the bars the engine changed ([`History::follow_cells`]).
+    pub(crate) fn undo_follow_cells(&mut self) {
+        if let Some(link) = &self.link {
+            for r in 0..4 {
+                self.undo.follow_cells(r, link.cells(r));
+            }
+        }
+    }
+
     /// The start of a frame: the state before its input, if it has any.
     pub(crate) fn undo_frame_start(&mut self, ui: &Ui) {
         self.undo.edited = false;
         self.undo.before = None;
+        self.undo_follow_cells();
         if ui.input(has_input) || self.any_key_held() {
             self.undo.before = Some(self.undo_state());
         }
@@ -152,7 +198,7 @@ impl App {
         let one = after
             .panel
             .one_control_from(&before.panel)
-            .filter(|_| after.patterns == before.patterns && !menus);
+            .filter(|_| after.patterns == before.patterns && after.cells == before.cells && !menus);
         let same = match (&one, &self.undo.group) {
             (Some(id), Some((g, t))) => {
                 id == g && (self.panel.held.as_deref() == Some(id) || now - t < SAME_STEP)
@@ -236,6 +282,22 @@ impl App {
             }
         }
         link.forward(&mut self.panel);
+        for (row, then) in s.cells.iter().enumerate() {
+            let now = link.cells(row);
+            let differs = |(a, b): (&u8, &u8)| a != b;
+            let lo = now.iter().zip(then).position(differs);
+            let hi = now.iter().zip(then).rposition(differs);
+            if let (Some(lo), Some(hi)) = (lo, hi) {
+                link.arrange(row, lo, &then[lo..=hi]);
+                self.undo.seen_cells(row, link.cells(row));
+            }
+        }
+        // the rows' on switches and patterns follow the song's bars, not the state's moment
+        if self.panel.transport.song_mode && link.arranged() {
+            for row in 0..4 {
+                link.arrange(row, 0, &[]);
+            }
+        }
         link.refresh_views(&mut self.panel);
     }
 }
