@@ -49,6 +49,7 @@ use crate::app::{App, FX_NAMES, View, paint_part};
 use crate::automation::{
     BEND, Key as LaneKey, Lane, Param, Point, STEP, Shape, curve, params, put, shift, take,
 };
+use crate::layout::Ctl;
 use crate::model::BAR;
 use crate::palette::{BG, INK, INK_DIM};
 
@@ -412,6 +413,36 @@ impl App {
         }
     }
 
+    /// Chooses the parameter control `c` of the panel moves, its row and its line of the list;
+    /// nothing when a song cannot move it.
+    pub(crate) fn choose_control(&mut self, c: &Ctl) {
+        // the 303's and the drums' flag buttons have their knobs' names
+        let kind = c.kind.as_str();
+        if !matches!(
+            kind,
+            "knob" | "fader" | "hswitch" | "vswitch" | "toggle" | "radio" | "repeat"
+        ) {
+            return;
+        }
+        let id = (c.id.strip_suffix("_up"))
+            .or(c.id.strip_suffix("_down"))
+            .filter(|_| kind == "repeat")
+            .unwrap_or(&c.id);
+        // an insert's knob is its amount
+        let is = |p: &Param| p.id == id || p.id.strip_suffix("_wet") == Some(id);
+        let found = (0..ROWS).find_map(|row| {
+            let i = params(row, &self.panel.slots).iter().position(is)?;
+            Some((row, i))
+        });
+        if let Some((row, i)) = found {
+            self.choose_lane(row);
+            self.choose_param(i);
+            let top = &mut self.arranger.list_top[row];
+            *top = (*top).clamp((i + 1).saturating_sub(LIST_ROWS), i);
+            self.arranger.clicked_param = None;
+        }
+    }
+
     /// A click on line `i` of the list chooses its parameter, a second one soon after takes away
     /// everything the song moves it to.
     fn click_param(&mut self, i: usize, now: f64) {
@@ -579,6 +610,11 @@ impl App {
     fn list_top(&self) -> (usize, usize) {
         let room = self.lane_params().len().saturating_sub(LIST_ROWS);
         (self.arranger.list_top[self.arranger.lane].min(room), room)
+    }
+
+    /// The first line the list shows.
+    pub fn list_first(&self) -> usize {
+        self.list_top().0
     }
 
     /// The list's scrollbar's thumb (top, height), if the list scrolls.

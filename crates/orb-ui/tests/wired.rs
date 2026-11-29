@@ -3600,3 +3600,87 @@ fn a_double_click_in_the_list_takes_the_automation_away() {
     h.app.undo();
     assert_eq!(same(&mut h), was);
 }
+
+/// (this fork) While the arranger is zoomed a press on a control chooses its parameter and its
+/// row, and the list shows it; not on a control a song cannot move, and not unzoomed.
+#[test]
+fn a_press_on_a_control_chooses_its_parameter() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.click("tb303_1.reso");
+    h.app.zoom(1, 0);
+    h.frame(vec![]);
+    assert_eq!(h.app.lane_param(), None, "not unzoomed");
+    let slots = h.app.panel.slots;
+    let mut n = 0;
+    for row in 0..9 {
+        for (i, p) in orb_ui::automation::params(row, &slots)
+            .into_iter()
+            .enumerate()
+        {
+            let id = p.id.strip_suffix("_wet").unwrap_or(&p.id).to_string();
+            let two = format!("{id}_up");
+            let id = if layout::controls().iter().any(|c| c.id == two) {
+                two
+            } else {
+                id
+            };
+            h.wait();
+            h.click(&id);
+            h.frame(vec![]);
+            assert_eq!(h.app.lane_param().map(|q| q.id), Some(p.id.clone()), "{id}");
+            assert_eq!(h.app.arranger_view().lane, row, "{id}");
+            // its line is one of those the list shows
+            let at = i - h.app.list_first();
+            assert!(at < 8, "{id}");
+            h.click_at({
+                let (x, y, w, hh) = h.app.param_rect(at);
+                Pos2::new(x + w / 2.0, y + hh / 2.0)
+            });
+            assert_eq!(h.app.lane_param().map(|q| q.id), Some(p.id), "{id}");
+            n += 1;
+        }
+    }
+    assert!(n > 80, "{n}");
+    // a song cannot move these
+    h.wait();
+    h.click("tb303_1.cutoff");
+    for id in [
+        "mixer1.eq_hi",
+        "master.level",
+        "tb303_1.key_1",
+        "transport.tempo_up",
+    ] {
+        if layout::controls().iter().any(|c| c.id == id) {
+            h.wait();
+            h.click(id);
+            h.frame(vec![]);
+            let now = h.app.lane_param().map(|q| q.id);
+            assert_eq!(now.as_deref(), Some("tb303_1.cutoff"), "{id}");
+        }
+    }
+    // the accent of a step is no knob; a tap over in one frame is a press
+    let c = layout::controls();
+    let flag = (c.iter()).find(|c| c.id == "tb303_1.accent" && c.kind == "trigger");
+    let f = flag.unwrap();
+    h.wait();
+    h.click_at(Pos2::new(f.x + f.w / 2.0, f.y + f.h / 2.0));
+    assert_eq!(h.app.lane_param().unwrap().id, "tb303_1.cutoff");
+    let p = Harness::center("tb303_1.decay");
+    h.move_to(p);
+    let button = |pressed| Event::PointerButton {
+        pos: p,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.frame(vec![button(true), button(false)]);
+    assert_eq!(h.app.lane_param().unwrap().id, "tb303_1.decay");
+    // nothing is erased: two controls, or one twice
+    h.wait();
+    for _ in 0..2 {
+        h.click("tb303_1.decay");
+    }
+    assert!(h.app.arranger_view().zoom.is_some());
+}

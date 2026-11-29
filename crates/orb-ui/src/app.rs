@@ -792,9 +792,11 @@ impl App {
                     let mut moved = c.clone();
                     moved.y += dy;
                     self.control(ui, &view, &moved, now);
+                    self.choose_pressed(ui, c);
                     continue;
                 }
                 self.control(ui, &view, c, now);
+                self.choose_pressed(ui, c);
             }
         }
         self.ctls = ctls;
@@ -1192,14 +1194,26 @@ impl App {
         self.splash.as_ref().and_then(|(_, t)| t.clone())
     }
 
+    /// The kind is part of the key: the 303's accent knob and accent flag button share the
+    /// layout id `tb303_N.accent`.
+    fn hit_id(c: &Ctl) -> egui::Id {
+        egui::Id::unique(("hit", &c.kind, &c.id))
+    }
+
     fn hit(&self, ui: &mut Ui, c: &Ctl, rect: Rect) -> Response {
-        // The kind is part of the key: the 303's accent knob and accent flag button share
-        // the layout id `tb303_N.accent`.
-        ui.interact(
-            rect,
-            egui::Id::unique(("hit", &c.kind, &c.id)),
-            Sense::click_and_drag(),
-        )
+        ui.interact(rect, Self::hit_id(c), Sense::click_and_drag())
+    }
+
+    /// A press on a control while the arranger is zoomed chooses its parameter (this fork).
+    fn choose_pressed(&mut self, ui: &Ui, c: &Ctl) {
+        if self.arranger_view().zoom.is_none() || !ui.input(|i| i.pointer.primary_pressed()) {
+            return;
+        }
+        let r = ui.ctx().read_response(Self::hit_id(c));
+        // a quick click (a trackpad's tap) is over in the press's frame
+        if r.is_some_and(|r| r.is_pointer_button_down_on() || r.clicked()) {
+            self.choose_control(c);
+        }
     }
 
     fn gesture(ui: &Ui, c: &Ctl) -> (egui::Id, Gesture) {
