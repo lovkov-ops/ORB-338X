@@ -3,7 +3,7 @@
 //! on the channel after its inserts, before its pan, fader and delay send.
 //!
 //! Three bands, each -12 .. +12 dB, 0 dB at [`NEUTRAL`] (the knob in the middle): LO a low
-//! shelf at 80 Hz, MID a peak at 2.5 kHz, HI a high shelf at 12 kHz (the biquads of R.
+//! shelf at 100 Hz, MID a peak at 2.5 kHz, HI a high shelf at 8 kHz (the biquads of R.
 //! Bristow-Johnson's "Audio EQ Cookbook", shelf slope 1). A band at [`NEUTRAL`] is not run, so
 //! with all three there the channel is the original's, bit for bit.
 
@@ -12,7 +12,7 @@ use crate::frame::Block;
 /// The value of a band's controller at 0 dB.
 pub const NEUTRAL: u8 = 64;
 /// The bands' frequencies: LO, MID, HI.
-pub const FREQS: [f64; 3] = [80.0, 2500.0, 12_000.0];
+pub const FREQS: [f64; 3] = [100.0, 2500.0, 8000.0];
 /// The gain at the knob's ends, in dB.
 pub const RANGE_DB: f64 = 12.0;
 /// The MID band's width (Q).
