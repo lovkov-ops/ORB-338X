@@ -4,11 +4,11 @@ transport.tempo	transport	display	segb_0..9,segb_blank	60	25	27	16
 transport.tempo_up	transport	repeat	arrow_inc_rest	89.5	25	10	8
 transport.tempo_down	transport	repeat	arrow_dec_rest	89.5	34	10	8
 transport.mode	transport	switch	switch_mode_1	157	4.5	70	14
-transport.play	transport	trigger	btn_play_lit	113	22	30	23
-transport.stop	transport	trigger	btn_stop_rest	145	22	30	23
-transport.rewind	transport	wind	btn_rewind_rest	177	22	30	23
-transport.ff	transport	wind	btn_ff_rest	209	22	30	23
-transport.record	transport	toggle	btn_record_rest	241	22	30	23
+transport.play	transport	trigger	btn_play_lit	118	22	23	23
+transport.stop	transport	trigger	btn_stop_rest	143	22	23	23
+transport.rewind	transport	wind	btn_rewind_rest	168	22	23	23
+transport.ff	transport	wind	btn_ff_rest	193	22	23	23
+transport.record	transport	toggle	btn_record_rest	218	22	23	23
 transport.bar	transport	display	segb_0..9,segb_blank	287	25	27	16
 transport.bar_up	transport	wind	arrow_inc_rest	316.5	25	10	8
 transport.bar_down	transport	wind	arrow_dec_rest	316.5	34	10	8
@@ -18,7 +18,7 @@ transport.loop_start_down	transport	repeat	arrow_dec_rest	374.5	34	10	8
 transport.loop_length	transport	display	segb_0..9,segb_blank	388	25	27	16
 transport.loop_length_up	transport	repeat	arrow_inc_rest	417.5	25	10	8
 transport.loop_length_down	transport	repeat	arrow_dec_rest	417.5	34	10	8
-transport.loop	transport	toggle	toggle_loop_on	436	24	19	19
+transport.loop	transport	toggle	toggle_loop_on	243	22	23	23
 pattern1.on	pattern1	toggle	power_13x13_on	20	54	13	13
 pattern1.pattern1	pattern1	grid	pat_btn_1_on	20	75	14	15
 pattern1.pattern2	pattern1	grid	pat_btn_2_off	36	75	14	15

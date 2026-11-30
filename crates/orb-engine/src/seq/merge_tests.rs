@@ -28,18 +28,18 @@ impl Rng {
 /// the one-pass [`Track::merge`] must match node for node.
 fn merge_reference(tr: &mut Track, pool: &mut Pool, t: i32) {
     let (ev, rec) = (tr.list, tr.rec());
-    let mut marked = [false; 128];
-    let mut value = [0xFFu8; 128];
+    let mut marked = [false; CTRLS];
+    let mut value = [0xFFu8; CTRLS];
     let mut r = 0;
     let mut i = 0;
     while i < pool.list(ev).len() && t >= pool.list(ev)[i].tick {
         let m = pool.list(ev)[i];
         let recorded = pool.list(rec);
         while r < recorded.len() && recorded[r].tick <= m.tick {
-            marked[recorded[r].ctrl as usize & 127] = true;
+            marked[recorded[r].ctrl as usize] = true;
             r += 1;
         }
-        let c = m.ctrl as usize & 127;
+        let c = m.ctrl as usize;
         value[c] = m.value;
         if marked[c] && m.tick != 0 {
             pool.remove(ev, i);
@@ -52,10 +52,10 @@ fn merge_reference(tr: &mut Track, pool: &mut Pool, t: i32) {
     }
     let recorded = pool.list(rec);
     while r < recorded.len() && t >= recorded[r].tick {
-        marked[recorded[r].ctrl as usize & 127] = true;
+        marked[recorded[r].ctrl as usize] = true;
         r += 1;
     }
-    for c in 0..128u8 {
+    for c in 0..=255u8 {
         if !marked[c as usize] {
             continue;
         }
@@ -69,7 +69,7 @@ fn merge_reference(tr: &mut Track, pool: &mut Pool, t: i32) {
         tr.insert_pooled(pool, e.tick, e.ctrl, e.value);
     }
     pool.clear(rec);
-    tr.hold = [false; 128];
+    tr.hold = [false; CTRLS];
 }
 
 /// [`Sequencer::merge_all`] with [`merge_reference`].

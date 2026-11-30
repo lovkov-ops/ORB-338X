@@ -1,43 +1,54 @@
 //! This fork's arranger: the mode switch's third place. It is the song mode's other view: the
-//! song's bars as a grid at the top bar's right, where the song mode has BAR, START, LENGTH,
-//! LOOP and the logo.
+//! song's bars as a grid at the top bar's right, where the song mode has BAR, START, LENGTH and
+//! the logo.
 //!
 //! A row per machine (the 303s, the 808, the 909), then the four effects slots and the master,
-//! four rows at a time; a column per bar, eighteen at a time. A machine's cell holds the pattern
-//! its bar plays; an empty one is silent: the machine is off there (its track's ENABLED is 0,
-//! the PATTERN sections' on lights follow the bars and take no clicks here). The effects' and the
-//! master's rows have no patterns; they are the automation's.
+//! four rows at a time, each with its icon and its name; a column per bar, sixteen at a time. A
+//! run of cells with the same pattern is joined, the first shown has the name. A machine's cell
+//! holds the pattern its bar plays; an empty one is silent: the machine is off there (its track's
+//! ENABLED is 0, the PATTERN sections' on lights follow the bars and take no clicks here). The
+//! effects' and the master's rows have no patterns; they are the automation's.
 //!
 //! - A click on a cell opens the picker under the grid: the 32 patterns, the ones with something in
 //!   them white, the others gray, the cell's green. A press on one puts it into the cell. It stays
 //!   open, whatever is done beside it, until its CLOSE (or Escape).
-//! - The machine with the focus is the chosen one: its icon is green. A click on a machine's icon
-//!   or on one of its cells chooses it and opens its picker; an open picker is always the chosen
-//!   machine's, also when it is chosen elsewhere on the panel.
+//! - The machine with the focus is the chosen one: its icon is green. A click on one of its cells
+//!   chooses it; an open picker is always the chosen machine's, also when it is chosen elsewhere on
+//!   the panel.
 //! - A click on a cell is also where the song starts to play ([`crate::model::Transport::start`]):
 //!   stopped, the position goes there; playing, it plays on, and Stop goes there. Stop again goes
 //!   to the song's start, as ever.
-//! - A drag from a cell with a pattern repeats it over the cells it crosses.
-//! - A double click empties the cell, a Shift drag all the cells it crosses.
-//! - A Shift click on a cell (or an effect's lane) zooms: three bars, that one in the middle (the
-//!   song's first bar at the left), their sixteen steps each, and the row's parameters a song can
-//!   move (`automation.rs`) in a list at the left. A click in the list chooses one (green), whose
-//!   changes the song has are the green line; the icons choose the row. A Shift click on the steps,
-//!   or Escape, goes back to the patterns. A double click in the list takes all the parameter's
+//! - More cells of a row: a Cmd click (Ctrl) chooses one more, or one less, a Shift click all from
+//!   the first chosen to it (the chosen ones are outlined in green). The picker's keys, and its key
+//!   with the square, which empties, are for all of them.
+//! - The brackets are the loop, amber while LOOP is on. A drag of one moves it to another bar's
+//!   edge, at least a bar from the other. The zoomed view only shows them.
+//! - A click on a machine's name chooses the machine.
+//! - A drag from a cell with a pattern repeats it over the cells it crosses, a Shift drag empties
+//!   them.
+//! - A click on a row's icon, or a double click on one of its cells (on an effect's lane), zooms:
+//!   three bars, that one in the middle (the song's first bar at the left), their sixteen steps
+//!   each, and the row's parameters a song can move (`automation.rs`) in a list at the left. A
+//!   click in the list chooses one (green), whose changes the song has are the green line; a click
+//!   on another row's icon shows that row. A click on the zoomed row's icon (a Shift click on the
+//!   steps, Escape) goes back to the patterns. A double click in the list takes all the parameter's
 //!   automation away, the points and what was recorded: it stays at its value at the start.
 //! - On the zoomed steps a press puts a point of the chosen parameter at the step, a drag moves it
 //!   (its value shows), a double click on it takes it away. The values go from point to point in a
-//!   line, to the first one from the song's start; after the last one they stay. An Option drag up
-//!   or down bends the line it starts in, an Option double click straightens it. A switch's values
-//!   do not move in between.
-//! - A double click on a machine's icon empties its whole row; on an effect's it switches the
-//!   effect. A row that is off (its channel muted, its effect off) is dim.
+//!   line, to the first one from the song's start; after the last one they stay. Near the middle of
+//!   the line between two points (of what shows of it) a square appears: a drag of it bends the
+//!   line through the pointer's height, a double click on it straightens it. So does an Option drag
+//!   up or down, and an Option double click, anywhere on the line. A switch's values do not move in
+//!   between.
+//! - A row that is off (its channel muted, its effect off) is dim.
 //! - The wheel moves the rows up and down, and the bars with Shift or sideways; the bar under the
-//!   grid is dragged, as is the one at its left for the rows.
+//!   grid is dragged, as is the one at its right for the rows.
 //!
 //! The cells are the machines' track events (`orb_engine::seq::cells`), so a song arranged here
 //! is the song the SONG mode plays, records into and saves. It ends with the last bar that has a
 //! pattern in any row (`orb_engine::seq::Sequencer::end`).
+
+use std::collections::BTreeSet;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui,
@@ -45,9 +56,10 @@ use eframe::egui::{
 };
 use orb_engine::seq::{ARRANGE_BARS, EMPTY};
 
-use crate::app::{App, FX_NAMES, View, paint_part};
+use crate::app::{App, View, paint_part};
 use crate::automation::{
     BEND, Key as LaneKey, Lane, Param, Point, STEP, Shape, curve, params, put, shift, take,
+    value_at,
 };
 use crate::layout::Ctl;
 use crate::model::BAR;
@@ -58,31 +70,33 @@ pub const ROWS: usize = 9;
 /// The rows shown at once.
 pub const SHOWN_ROWS: usize = 4;
 /// The bars shown at once.
-pub const SHOWN_BARS: usize = 18;
+pub const SHOWN_BARS: usize = 16;
 
 /// The grid's place in the panel: its background, a row's and a bar's places.
-const AREA: (f32, f32, f32, f32) = (286.0, 1.0, 321.0, 48.0);
+const AREA: (f32, f32, f32, f32) = (282.0, 1.0, 326.0, 48.0);
 const ROW_Y: f32 = 2.0;
 const ROW_DY: f32 = 11.0;
 const CELL_H: f32 = 10.0;
-const HEAD_X: f32 = 288.0;
+const HEAD_X: f32 = 284.0;
 const HEAD_W: f32 = 12.0;
-const CELL_X: f32 = 301.0;
+/// The names' middle.
+const NAME_X: f32 = 312.5;
+const CELL_X: f32 = 330.0;
 const CELL_DX: f32 = 17.0;
 const CELL_W: f32 = 16.0;
 /// The bars' scrollbar (its thumb's smallest width) and the rows'.
-const HBAR: (f32, f32, f32, f32) = (288.0, 47.0, 318.0, 2.0);
+const HBAR: (f32, f32, f32, f32) = (330.0, 47.0, 271.0, 2.0);
 const HTHUMB: f32 = 24.0;
-const VBAR: (f32, f32, f32, f32) = (286.5, 2.0, 1.0, 43.0);
+const VBAR: (f32, f32, f32, f32) = (603.0, 2.0, 2.0, 43.0);
 /// The zoomed view: the bars it shows, the list's box, its first line, its lines, its scrollbar;
 /// the steps' place, a step's, a beat's and a bar's width.
 pub const ZOOM_BARS: usize = 3;
-const LIST: (f32, f32, f32, f32) = (302.0, 2.0, 32.0, 43.0);
+const LIST: (f32, f32, f32, f32) = (298.0, 2.0, 32.0, 43.0);
 const LIST_Y: f32 = 3.0;
 const LIST_DY: f32 = 5.0;
 pub const LIST_ROWS: usize = 8;
-const LIST_BAR_X: f32 = 331.0;
-const STEP_X: f32 = 336.1;
+const LIST_BAR_X: f32 = 327.0;
+const STEP_X: f32 = 332.1;
 const STEP_W: f32 = 4.4;
 const STEP_DX: f32 = 5.4;
 const BEAT_DX: f32 = 22.5;
@@ -93,6 +107,14 @@ const LINE_Y: (f32, f32) = (4.0, 43.0);
 const POINT_HIT: f32 = 3.0;
 const POINT_R: f32 = 1.55;
 const BEND_DRAG: f32 = 4.0;
+/// A line's square: its side, how near the pointer it shows and how near a press takes hold of it.
+const SQUARE: f32 = 2.6;
+const SQUARE_SHOWS: f32 = 10.0;
+const SQUARE_HIT: f32 = 3.4;
+/// The loop's brackets: their top and bottom, the arms there, how near a press takes hold of one.
+const LOOP_Y: (f32, f32) = (1.0, 46.0);
+const LOOP_ARMS: (f32, f32) = (4.0, 3.0);
+const LOOP_HIT: f32 = 2.0;
 /// The picker: its size, where its left is from its cell's, its top, its keys.
 const PICK_W: f32 = 160.0;
 const PICK_H: f32 = 112.0;
@@ -104,7 +126,7 @@ const KEY_Y: f32 = 6.0;
 const KEY_DY: f32 = 21.0;
 const KEY_W: f32 = 14.0;
 const KEY_H: f32 = 15.0;
-/// A second click on a cell this soon (seconds) empties it.
+/// A second click on a cell, a point or a line of the list this soon (seconds) is a double one.
 const DOUBLE: f64 = 0.45;
 /// The wheel's points for a row.
 const WHEEL_ROW: f32 = 24.0;
@@ -116,6 +138,17 @@ const LABEL: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x1e);
 const ICON: Color32 = Color32::from_rgb(0x2d, 0x35, 0x41);
 const CHOSEN: Color32 = Color32::from_rgb(0x53, 0xd8, 0x6a);
 const WHITE: Color32 = Color32::from_rgb(0xfb, 0xfb, 0xf8);
+/// The picker's delete key: its edge, its face, its square.
+const DELETE: [Color32; 3] = [
+    Color32::from_rgb(0x25, 0x2c, 0x36),
+    Color32::from_rgb(0x3b, 0x46, 0x56),
+    Color32::from_rgb(0x9a, 0xa7, 0xb8),
+];
+/// The loop's brackets with LOOP on and off.
+const LOOP: [Color32; 2] = [
+    Color32::from_rgb(0xff, 0xb0, 0x00),
+    Color32::from_rgb(0x9a, 0xa7, 0xb8),
+];
 const THUMB: Color32 = Color32::from_rgb(0x5f, 0x68, 0x76);
 
 /// A row's color: its header, and a machine's cells.
@@ -145,10 +178,11 @@ enum Grab {
         value: u8,
         /// A press without Shift on an empty cell: its drag does nothing.
         click: bool,
-        /// With Shift: without a drag it zooms.
+        /// With Shift, with Cmd (Ctrl): without a drag it chooses more cells.
         shift: bool,
+        command: bool,
     },
-    /// A Shift press on the lane of a row without patterns, at a bar.
+    /// A press on the lane of a row without patterns, at a bar.
     Lane(usize, usize),
     /// The zoomed view: a Shift press on its steps, a press in its list (a line of it), on the
     /// list's scrollbar (where on the thumb).
@@ -157,10 +191,21 @@ enum Grab {
     Point(usize, Vec2),
     /// The line to a point, bent by the pointer: the place it started at and its bend there.
     Bend(usize, f32, i8),
+    /// A line's square: the line to which point, the tick it is at, where on it, and the place
+    /// pressed.
+    Square(usize, i32, Vec2, Pos2),
     List(usize),
     ListBar(f32),
-    /// A row's icon.
+    /// A row's icon, its name.
     Head(usize),
+    Name(usize),
+    /// A bracket of the loop (its end's), where on it and where pressed, and whether it moved.
+    Loop {
+        end: bool,
+        on: f32,
+        at: Pos2,
+        moved: bool,
+    },
     /// The bars' scrollbar, where on the thumb (panel pixels), and the rows'.
     Bars(f32),
     Rows(f32),
@@ -172,14 +217,12 @@ pub struct Arranger {
     /// The first row and bar shown.
     pub top: usize,
     pub left: usize,
-    /// The cell whose picker is open.
+    /// The cell whose picker is open, the first chosen one of its row, and the others' bars.
     pub pick: Option<(usize, usize)>,
+    more: BTreeSet<usize>,
     grab: Option<Grab>,
-    /// The cell clicked last and when, for a double click, and whether its click opened the
-    /// picker.
-    clicked: Option<(usize, usize, f64, bool)>,
-    /// The row's icon clicked last and when.
-    clicked_head: Option<(usize, f64)>,
+    /// The cell (or a lane's bar) clicked last and when, for a double click.
+    clicked: Option<(usize, usize, f64)>,
     /// The wheel's movement not shown yet: bars, rows.
     wheel: Vec2,
     /// The position the view followed last.
@@ -245,7 +288,7 @@ impl App {
     /// the engine's): the song's become the panel's (`to_song`), or the panel's the song's.
     fn start_values(&mut self, to_song: bool) {
         let all: Vec<Param> = (0..ROWS)
-            .flat_map(|r| params(r, &self.panel.slots))
+            .flat_map(|r| params(r, &self.panel.slots, self.panel.comp_id))
             .collect();
         for par in all {
             let key = (par.device.id(), par.ctrl);
@@ -256,7 +299,7 @@ impl App {
             let Some(lane) = link.lanes().get(&key) else {
                 continue;
             };
-            let start = crate::automation::value_at(&lane.under, 0);
+            let start = value_at(&lane.under, 0);
             link.forward(&mut self.panel);
             if !to_song {
                 link.send_value(&par.id, start);
@@ -330,6 +373,68 @@ impl App {
         Some((kx, ky, KEY_W, KEY_H))
     }
 
+    /// The picker's key that empties the chosen cells.
+    pub fn picker_delete_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let (x, y, ..) = self.picker_rect()?;
+        Some((x + KEY_X, y + 92.88, KEY_W, KEY_H))
+    }
+
+    /// The chosen cells, one row's, while its picker is open: the row and the bars, in order.
+    pub fn chosen_cells(&self) -> Option<(usize, Vec<usize>)> {
+        let (row, bar) = self.arranger.pick?;
+        let mut bars = self.arranger.more.clone();
+        bars.insert(bar);
+        Some((row, bars.into_iter().collect()))
+    }
+
+    /// Cell (`row`, `bar`) alone is the chosen one.
+    fn choose_cell(&mut self, row: usize, bar: usize) {
+        self.panel.focus = row;
+        self.arranger.pick = Some((row, bar));
+        self.arranger.more.clear();
+    }
+
+    /// A Cmd click: the cell is one more of the chosen ones, or no more one of them (the last
+    /// one's picker closes).
+    fn choose_one_more(&mut self, row: usize, bar: usize) {
+        match self.arranger.pick {
+            Some((r, first)) if r == row => {
+                let more = &mut self.arranger.more;
+                if bar == first {
+                    let next = more.first().copied();
+                    self.arranger.pick = next.map(|b| (row, b));
+                    if let Some(b) = next {
+                        more.remove(&b);
+                    }
+                } else if !more.remove(&bar) {
+                    more.insert(bar);
+                }
+            }
+            _ => self.choose_cell(row, bar),
+        }
+    }
+
+    /// A Shift click: the cells from the first chosen one to this one are the chosen ones.
+    fn choose_to(&mut self, row: usize, bar: usize) {
+        match self.arranger.pick {
+            Some((r, first)) if r == row => {
+                let more = first.min(bar)..=first.max(bar);
+                self.arranger.more = more.filter(|&b| b != first).collect();
+            }
+            _ => self.choose_cell(row, bar),
+        }
+    }
+
+    /// The chosen cells become `value`.
+    fn put_chosen(&mut self, value: u8) {
+        let Some((row, bars)) = self.chosen_cells() else {
+            return;
+        };
+        for run in bars.chunk_by(|a, b| a + 1 == *b) {
+            self.arrange(row, run[0], &vec![value; run.len()]);
+        }
+    }
+
     pub fn picker_close_rect(&self) -> Option<(f32, f32, f32, f32)> {
         let (x, y, ..) = self.picker_rect()?;
         Some((x + 122.0, y + 93.0, 34.0, 15.0))
@@ -368,7 +473,6 @@ impl App {
     pub fn zoom(&mut self, row: usize, bar: usize) {
         self.arranger.pick = None;
         self.arranger.clicked = None;
-        self.arranger.clicked_head = None;
         self.arranger.zoom = Some(
             bar.saturating_sub(ZOOM_BARS / 2)
                 .min(ARRANGE_BARS - ZOOM_BARS),
@@ -397,7 +501,8 @@ impl App {
 
     /// The zoomed row's parameters.
     pub fn lane_params(&self) -> Vec<Param> {
-        params(self.arranger.lane, &self.panel.slots)
+        let p = &self.panel;
+        params(self.arranger.lane, &p.slots, p.comp_id)
     }
 
     /// The zoomed row's chosen parameter.
@@ -418,20 +523,26 @@ impl App {
     pub(crate) fn choose_control(&mut self, c: &Ctl) {
         // the 303's and the drums' flag buttons have their knobs' names
         let kind = c.kind.as_str();
-        if !matches!(
-            kind,
-            "knob" | "fader" | "hswitch" | "vswitch" | "toggle" | "radio" | "repeat"
-        ) {
+        let kinds = [
+            "knob", "lfoknob", "fader", "hswitch", "vswitch", "toggle", "chanled", "radio",
+            "repeat", "display",
+        ];
+        if !kinds.contains(&kind) {
             return;
         }
-        let id = (c.id.strip_suffix("_up"))
-            .or(c.id.strip_suffix("_down"))
-            .filter(|_| kind == "repeat")
-            .unwrap_or(&c.id);
+        let id = match kind {
+            "repeat" => (c.id.strip_suffix("_up")).or(c.id.strip_suffix("_down")),
+            // a DIST's kind's lamps
+            "radio" => c.id.strip_suffix(|n: char| n.is_ascii_digit()),
+            _ => None,
+        };
+        let id = id.unwrap_or(&c.id);
         // an insert's knob is its amount
         let is = |p: &Param| p.id == id || p.id.strip_suffix("_wet") == Some(id);
         let found = (0..ROWS).find_map(|row| {
-            let i = params(row, &self.panel.slots).iter().position(is)?;
+            let i = params(row, &self.panel.slots, self.panel.comp_id)
+                .iter()
+                .position(is)?;
             Some((row, i))
         });
         if let Some((row, i)) = found {
@@ -545,6 +656,58 @@ impl App {
         (from(q) <= POINT_HIT).then_some(i)
     }
 
+    /// The squares of the lines that show: the point a line goes to, the square's tick (the
+    /// middle of what shows of the line) and its place.
+    pub fn squares(&self) -> Vec<(usize, i32, Pos2)> {
+        let (Some(first), Some(lane), Some(par)) =
+            (self.arranger.zoom, self.lane(), self.lane_param())
+        else {
+            return Vec::new();
+        };
+        if par.max - par.min == 1 {
+            return Vec::new();
+        }
+        let view = (first as i32 * BAR, (first + ZOOM_BARS) as i32 * BAR);
+        let mut out = Vec::new();
+        let mut from = (0, value_at(&lane.under, 0));
+        for (i, q) in lane.points.iter().enumerate() {
+            let (t0, a) = std::mem::replace(&mut from, (q.tick, q.value));
+            let (lo, hi) = (t0.max(view.0), q.tick.min(view.1));
+            // a level line has nothing to bend
+            if !matches!(q.shape, Shape::Line(_)) || a == q.value || hi - lo < 2 * STEP {
+                continue;
+            }
+            let t = (lo + hi) / 2;
+            out.push((i, t, self.point_at(t, lane.at(f64::from(t)) as f32)));
+        }
+        out
+    }
+
+    /// The square within `reach` of a place of the zoomed view.
+    fn square_near(&self, p: Pos2, reach: f32) -> Option<(usize, i32, Pos2)> {
+        let from = |q: &(usize, i32, Pos2)| q.2.distance(p);
+        let near = self
+            .squares()
+            .into_iter()
+            .min_by(|a, b| from(a).total_cmp(&from(b)))?;
+        (from(&near) <= reach).then_some(near)
+    }
+
+    /// The bend of the line to point `i` that has it nearest to the height `y` at `tick`.
+    fn bend_to(&self, i: usize, tick: i32, y: f32) -> Option<i8> {
+        let mut lane = self.lane()?.clone();
+        lane.points.get(i)?;
+        let mut best = (f32::MAX, 0);
+        for bend in -BEND..=BEND {
+            lane.points[i].shape = Shape::Line(bend);
+            let at = self.point_at(tick, lane.at(f64::from(tick)) as f32).y;
+            if (at - y).abs() < best.0 {
+                best = ((at - y).abs(), bend);
+            }
+        }
+        Some(best.1)
+    }
+
     /// A press on the zoomed view's steps.
     fn press_steps(&mut self, p: Pos2, shift: bool, alt: bool, now: f64) -> Option<Grab> {
         if shift {
@@ -585,6 +748,15 @@ impl App {
             self.arranger.clicked_point = Some((i, now));
             let at = self.point_at(points[i].tick, f32::from(points[i].value));
             return Some(Grab::Point(i, at - p));
+        }
+        if let Some((i, tick, at)) = self.square_near(p, SQUARE_HIT) {
+            if again(line, i) {
+                points[i].shape = Shape::Line(0);
+                self.set_points(&points);
+                return None;
+            }
+            self.arranger.clicked_line = Some((i, now));
+            return Some(Grab::Square(i, tick, at - p, p));
         }
         let (tick, value) = self.place_at(p);
         let i = put(&mut points, tick, value, par.max - par.min == 1);
@@ -717,8 +889,13 @@ impl App {
             }
         }
         // an open picker is the chosen machine's, at the same bar
-        if let Some((row, _)) = &mut self.arranger.pick {
-            *row = self.panel.focus;
+        if let Some((row, bar)) = self.arranger.pick
+            && row != self.panel.focus
+        {
+            self.choose_cell(self.panel.focus, bar);
+        }
+        if self.arranger.pick.is_none() {
+            self.arranger.more.clear();
         }
         let area = view.rect(AREA.0, AREA.1, AREA.2, AREA.3);
         let r = ui.interact(
@@ -728,6 +905,12 @@ impl App {
         );
         self.arranger_input(ui, view, &r, now);
         self.arranger_wheel(ui, view, &r);
+        let grid = self.arranger.zoom.is_none() && r.hovered();
+        let over = r.hover_pos().map(|p| view.to_panel(p));
+        let over = over.filter(|p| grid && p.y < HBAR.1 - 1.5 && self.bracket_near(*p).is_some());
+        if over.is_some() || matches!(self.arranger.grab, Some(Grab::Loop { .. })) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
         self.paint_arranger(ui, view);
         self.picker(ui, view);
     }
@@ -746,6 +929,19 @@ impl App {
         let over = r.contains_pointer() || r.is_pointer_button_down_on();
         for e in events {
             match e {
+                // a Ctrl click of a Mac's mouse is its second button's
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers,
+                } if modifiers.ctrl && over && r.rect.contains(pos) => {
+                    if let Some(Grab::Cells { row, from, .. }) =
+                        self.grab_at(view.to_panel(pos), false, true)
+                    {
+                        self.choose_one_more(row, from);
+                    }
+                }
                 egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
@@ -759,11 +955,12 @@ impl App {
                     } else if over && r.rect.contains(pos) {
                         let steps = self.arranger.zoom.is_some()
                             && p.x >= LIST.0 + LIST.2
+                            && p.x < VBAR.0 - 0.5
                             && p.y < HBAR.1 - 1.5;
                         self.arranger.grab = if steps {
                             self.press_steps(p, modifiers.shift, modifiers.alt, now)
                         } else {
-                            self.grab_at(p, modifiers.shift)
+                            self.grab_at(p, modifiers.shift, modifiers.command || modifiers.ctrl)
                         };
                     }
                 }
@@ -790,6 +987,7 @@ impl App {
                 value,
                 click,
                 shift,
+                command,
                 ..
             }) => {
                 let to = if click { from } else { self.cell_at(p).1 };
@@ -800,6 +998,7 @@ impl App {
                     value,
                     click,
                     shift,
+                    command,
                 });
             }
             Some(Grab::Point(i, on)) => {
@@ -823,6 +1022,26 @@ impl App {
                     self.arranger.clicked_line = None;
                     self.set_points(&points);
                 }
+            }
+            Some(Grab::Square(i, tick, on, from)) => {
+                let mut points = self.points().to_vec();
+                if (p.y - from.y).abs() >= 0.5
+                    && let Some(bend) = self.bend_to(i, tick, p.y + on.y)
+                    && points[i].shape != Shape::Line(bend)
+                {
+                    points[i].shape = Shape::Line(bend);
+                    self.arranger.clicked_line = None;
+                    self.set_points(&points);
+                }
+            }
+            Some(Grab::Loop { end, on, at, moved }) if moved || (p.x - at.x).abs() >= 1.5 => {
+                let moved = true;
+                self.arranger.grab = Some(Grab::Loop { end, on, at, moved });
+                // one step of Undo, however long it takes
+                self.panel.held = Some("transport.loop_at".into());
+                let bar = ((p.x + on - CELL_X + 0.5) / CELL_DX).round();
+                let bar = bar.clamp(0.0, SHOWN_BARS as f32) as i32;
+                self.panel.move_loop(end, self.arranger.left as i32 + bar);
             }
             Some(Grab::ListBar(on)) => {
                 let (_, room) = self.list_top();
@@ -857,48 +1076,54 @@ impl App {
                 value,
                 click,
                 shift,
+                command,
             }) => {
-                if shift && from == to {
-                    self.zoom(row, from);
-                    return;
-                }
-                let cleared = value == EMPTY && !click;
-                if from != to || cleared {
+                if command {
+                    self.arranger.clicked = None;
+                    self.choose_one_more(row, from);
+                } else if shift && from == to {
+                    self.arranger.clicked = None;
+                    self.choose_to(row, from);
+                } else if from != to {
                     let (lo, hi) = (from.min(to), from.max(to));
                     self.arrange(row, lo, &vec![value; hi - lo + 1]);
                     // an open picker is then the cell's the drag repeated
                     self.panel.focus = row;
-                    if !cleared && self.arranger.pick.is_some() {
-                        self.arranger.pick = Some((row, from));
+                    if !(value == EMPTY && !click) && self.arranger.pick.is_some() {
+                        self.choose_cell(row, from);
                     }
                     self.arranger.clicked = None;
                 } else {
                     self.click_cell(row, from, now);
                 }
             }
-            Some(Grab::Lane(row, bar)) => self.zoom(row, bar),
+            Some(Grab::Lane(row, bar)) if self.clicked_again(row, bar, now) => self.zoom(row, bar),
+            Some(Grab::Lane(row, bar)) => self.arranger.clicked = Some((row, bar, now)),
             Some(Grab::Steps) => self.unzoom(),
             Some(Grab::List(n)) => self.click_param(n, now),
-            // zoomed, an icon only chooses its row
-            Some(Grab::Head(row)) if self.arranger.zoom.is_some() => self.choose_lane(row),
-            Some(Grab::Head(row)) => {
-                let last = self.arranger.clicked_head;
-                let again = last.is_some_and(|(r, t)| r == row && now - t < DOUBLE);
-                self.arranger.clicked_head = (!again).then_some((row, now));
-                if again {
-                    self.head_action(row, now);
-                } else if row < 4 {
-                    self.choose(row);
-                }
+            Some(Grab::Head(row)) => self.click_head(row),
+            Some(Grab::Name(row)) if row < 4 => self.panel.focus = row,
+            // a click on a bracket is one on the cell under it
+            Some(Grab::Loop { at, moved, .. }) if !moved && at.x >= CELL_X - 0.5 => {
+                self.arranger.grab = self.grab_cell(at, false, false);
+                self.release(now);
             }
             _ => {}
         }
     }
 
-    /// A click on machine `row`'s icon: it is chosen and its picker opens, at the bar an open
-    /// one had, else at the position's bar (the first one shown when that is out of view).
-    fn choose(&mut self, row: usize) {
-        self.panel.focus = row;
+    /// A click on a row's icon zooms it: at the open picker's bar, else the position's (the first
+    /// one shown when that is out of view). Zoomed, it shows that row, or the patterns again when
+    /// it is the zoomed one.
+    fn click_head(&mut self, row: usize) {
+        if self.arranger.zoom.is_some() {
+            if row == self.arranger.lane {
+                self.unzoom();
+            } else {
+                self.choose_lane(row);
+            }
+            return;
+        }
         let left = self.arranger.left;
         let now = (self.panel.transport.position / BAR).max(0) as usize;
         let bar = match self.arranger.pick {
@@ -906,11 +1131,11 @@ impl App {
             None if (left..left + SHOWN_BARS).contains(&now) => now.min(ARRANGE_BARS - 1),
             None => left,
         };
-        self.arranger.pick = Some((row, bar));
+        self.zoom(row, bar);
     }
 
     /// What a press at `p` takes hold of.
-    fn grab_at(&self, p: Pos2, shift: bool) -> Option<Grab> {
+    fn grab_at(&self, p: Pos2, shift: bool, command: bool) -> Option<Grab> {
         if p.y >= HBAR.1 - 1.5 {
             let (x, w, _) = self.bars_thumb();
             let on = if (x..x + w).contains(&p.x) {
@@ -920,7 +1145,7 @@ impl App {
             };
             return Some(Grab::Bars(on));
         }
-        if p.x < HEAD_X {
+        if p.x >= VBAR.0 - 0.5 {
             let (y, h) = self.rows_thumb();
             let on = if (y..y + h).contains(&p.y) {
                 p.y - y
@@ -929,7 +1154,7 @@ impl App {
             };
             return Some(Grab::Rows(on));
         }
-        if p.x < CELL_X - 0.5 {
+        if p.x < HEAD_X + HEAD_W + 0.5 {
             return Some(Grab::Head(self.cell_at(p).0));
         }
         if self.arranger.zoom.is_some() {
@@ -947,9 +1172,25 @@ impl App {
                 .contains(&n)
                 .then(|| Grab::List(self.list_top().0 + n as usize));
         }
+        if !shift
+            && !command
+            && let Some(end) = self.bracket_near(p)
+        {
+            let on = self.bracket_x(end)? - p.x;
+            let (at, moved) = (p, false);
+            return Some(Grab::Loop { end, on, at, moved });
+        }
+        if p.x < CELL_X - 0.5 {
+            return Some(Grab::Name(self.cell_at(p).0));
+        }
+        self.grab_cell(p, shift, command)
+    }
+
+    /// What a press at `p` on the grid's cells takes hold of.
+    fn grab_cell(&self, p: Pos2, shift: bool, command: bool) -> Option<Grab> {
         let (row, bar) = self.cell_at(p);
         if row >= 4 {
-            return shift.then_some(Grab::Lane(row, bar));
+            return (!shift && !command).then_some(Grab::Lane(row, bar));
         }
         let held = *self.cells(row).get(bar)?;
         let value = if shift { EMPTY } else { held };
@@ -958,19 +1199,38 @@ impl App {
             from: bar,
             to: bar,
             value,
-            click: !shift && held == EMPTY,
+            click: command || (!shift && held == EMPTY),
             shift,
+            command,
         })
     }
 
-    /// A double click on a row's icon: a machine's bars are emptied, an effect is switched.
-    fn head_action(&mut self, row: usize, now: f64) {
-        if row < 4 {
-            self.arrange(row, 0, &[EMPTY; ARRANGE_BARS]);
-            self.arranger.clicked = None;
-        } else if let Some(id) = self.lane_switch(row) {
-            self.panel.press(&id, now);
-        }
+    /// The bar the loop starts at or (`end`) ends before.
+    fn loop_bar(&self, end: bool) -> i32 {
+        let t = &self.panel.transport;
+        (if end { t.loop_end } else { t.loop_start }) / BAR
+    }
+
+    /// Where a bracket of the loop is in the grid or the zoomed view, while it shows.
+    pub fn bracket_x(&self, end: bool) -> Option<f32> {
+        let (first, n) = self.shown();
+        let bar = self.loop_bar(end) - first as i32;
+        let (lo, hi) = (i32::from(end), n as i32 - i32::from(!end));
+        (lo..=hi)
+            .contains(&bar)
+            .then_some(match self.arranger.zoom {
+                Some(_) => STEP_X - 0.5 + BAR_DX * bar as f32,
+                None => CELL_X - 0.5 + CELL_DX * bar as f32,
+            })
+    }
+
+    /// The bracket (is it the end's?) a press at `p` of the grid takes hold of.
+    fn bracket_near(&self, p: Pos2) -> Option<bool> {
+        let near = |end: &bool| {
+            self.bracket_x(*end)
+                .is_some_and(|x| (p.x - x).abs() <= LOOP_HIT)
+        };
+        [true, false].into_iter().find(near)
     }
 
     /// The on switch of an effects slot's effect; none for the master.
@@ -997,23 +1257,20 @@ impl App {
         (r < SHOWN_ROWS).then_some((HEAD_X, ROW_Y + ROW_DY * r as f32, HEAD_W, CELL_H))
     }
 
-    /// A click on a cell opens its picker, a second one soon after empties it (the picker is
-    /// then open only if it was before both). The song plays from the cell's bar.
+    /// Whether the cell (or the lane's bar) was clicked just before: a double click.
+    fn clicked_again(&self, row: usize, bar: usize, now: f64) -> bool {
+        (self.arranger.clicked).is_some_and(|(r, b, t)| (r, b) == (row, bar) && now - t < DOUBLE)
+    }
+
+    /// A click on a cell opens its picker, a second one soon after zooms it. The song plays from
+    /// the cell's bar.
     fn click_cell(&mut self, row: usize, bar: usize, now: f64) {
-        let first = (self.arranger.clicked)
-            .filter(|&(r, b, t, _)| (r, b) == (row, bar) && now - t < DOUBLE);
-        if let Some((.., opened)) = first {
-            self.arrange(row, bar, &[EMPTY]);
-            if opened {
-                self.arranger.pick = None;
-            }
-            self.arranger.clicked = None;
+        if self.clicked_again(row, bar, now) {
+            self.zoom(row, bar);
         } else {
-            let opens = self.arranger.pick.is_none();
             self.panel.start_at(bar);
-            self.panel.focus = row;
-            self.arranger.pick = Some((row, bar));
-            self.arranger.clicked = Some((row, bar, now, opens));
+            self.choose_cell(row, bar);
+            self.arranger.clicked = Some((row, bar, now));
         }
     }
 
@@ -1058,6 +1315,14 @@ impl App {
         let k = view.scale;
         p.rect_filled(view.rect(AREA.0, AREA.1, AREA.2, AREA.3), 0.0, BG);
         let round = |px: f32| CornerRadius::same((px * k).round() as u8);
+        // the top bar ends at the arranger, its corners round
+        p.rect_filled(view.rect(AREA.0 - 4.0, AREA.1, 5.0, AREA.3), 0.0, BG);
+        let edge = CornerRadius {
+            nw: 0,
+            sw: 0,
+            ..round(3.0)
+        };
+        p.rect_filled(view.rect(AREA.0 - 8.0, AREA.1, 8.0, AREA.3), edge, LIGHT);
         for row in self.arranger.top..self.arranger.top + SHOWN_ROWS {
             let y = ROW_Y + ROW_DY * (row - self.arranger.top) as f32;
             let on = self.row_on(row);
@@ -1076,31 +1341,36 @@ impl App {
             if zoomed {
                 continue;
             }
+            let at = view.rect(NAME_X, y, 0.0, CELL_H).center();
+            let name_of = match row {
+                0 | 1 => format!("303 {}", row + 1),
+                2 => "808".into(),
+                3 => "909".into(),
+                _ => self.lane_name(row),
+            };
+            let ink = fade(color(row));
+            paint_word(ui, at, Align2::CENTER_CENTER, &name_of, 5.0, ink, k);
             if row >= 4 {
                 let w = CELL_DX * SHOWN_BARS as f32 - 1.0;
                 p.rect_filled(view.rect(CELL_X, y, w, CELL_H), round(2.0), LANE);
-                let at = view.rect(CELL_X + 4.0, y, 0.0, CELL_H).left_center();
-                let name = self.lane_name(row);
-                paint_word(ui, at, Align2::LEFT_CENTER, &name, 5.4, fade(INK_DIM), k);
                 continue;
             }
             let cells = self.cells(row);
-            for bar in self.arranger.left..(self.arranger.left + SHOWN_BARS).min(ARRANGE_BARS) {
-                let x = CELL_X + CELL_DX * (bar - self.arranger.left) as f32;
-                let rect = view.rect(x, y, CELL_W, CELL_H);
-                let mut cell = cells.get(bar).copied().unwrap_or(EMPTY);
-                if let Some(Grab::Cells {
+            // a bar's pattern, as a drag would leave it
+            let cell_of = |bar: usize| match self.arranger.grab {
+                Some(Grab::Cells {
                     row: r,
                     from,
                     to,
                     value,
                     ..
-                }) = self.arranger.grab
-                    && r == row
-                    && (from.min(to)..=from.max(to)).contains(&bar)
-                {
-                    cell = value;
-                }
+                }) if r == row && (from.min(to)..=from.max(to)).contains(&bar) => value,
+                _ => cells.get(bar).copied().unwrap_or(EMPTY),
+            };
+            for bar in self.arranger.left..(self.arranger.left + SHOWN_BARS).min(ARRANGE_BARS) {
+                let x = CELL_X + CELL_DX * (bar - self.arranger.left) as f32;
+                let rect = view.rect(x, y, CELL_W, CELL_H);
+                let cell = cell_of(bar);
                 if cell == EMPTY {
                     let fill = if bar / 4 % 2 == 0 { DARK } else { LIGHT };
                     p.rect_filled(rect, round(2.0), fill);
@@ -1116,10 +1386,19 @@ impl App {
                     );
                 } else {
                     p.rect_filled(rect, round(2.0), fade(color(row)));
-                    let n = name(cell);
-                    paint_word(ui, rect.center(), Align2::CENTER_CENTER, &n, 5.4, LABEL, k);
+                    // joined to the one before it when that is the same one
+                    if bar > self.arranger.left && cell_of(bar - 1) == cell {
+                        let link = view.rect(x - 1.1, y + 2.0, 1.2, 6.0);
+                        p.rect_filled(link, 0.0, fade(color(row)));
+                    } else {
+                        let n = name(cell);
+                        paint_word(ui, rect.center(), Align2::CENTER_CENTER, &n, 5.4, LABEL, k);
+                    }
                 }
-                if self.arranger.pick == Some((row, bar)) {
+                let pick = self.arranger.pick;
+                if pick == Some((row, bar))
+                    || (pick.is_some_and(|p| p.0 == row) && self.arranger.more.contains(&bar))
+                {
                     let stroke = Stroke::new((0.8 * k).max(1.0), CHOSEN);
                     p.rect_stroke(rect, round(2.0), stroke, egui::StrokeKind::Inside);
                 }
@@ -1127,6 +1406,21 @@ impl App {
         }
         if let Some(first) = self.arranger.zoom {
             self.paint_zoom(ui, view, first);
+        }
+        let color = LOOP[usize::from(!self.panel.transport.looping)];
+        for end in [false, true] {
+            let Some(x) = self.bracket_x(end) else {
+                continue;
+            };
+            let arm = |len: f32| x + if end { -len } else { len };
+            let line = [
+                (arm(LOOP_ARMS.0), LOOP_Y.0),
+                (x, LOOP_Y.0),
+                (x, LOOP_Y.1),
+                (arm(LOOP_ARMS.1), LOOP_Y.1),
+            ];
+            let line = line.map(|(x, y)| view.rect(x, y, 0.0, 0.0).min);
+            p.line(line.to_vec(), Stroke::new(0.6 * k, color));
         }
         let (x, w, _) = self.bars_thumb();
         p.rect_filled(view.rect(x, HBAR.1, w, HBAR.3), round(1.0), THUMB);
@@ -1250,6 +1544,21 @@ impl App {
                     paint_word(ui, place, align, &text, 4.6, WHITE, k);
                 }
             }
+            let square = match self.arranger.grab {
+                Some(Grab::Square(i, ..)) => self.squares().into_iter().find(|q| q.0 == i),
+                None => ui
+                    .input(|i| i.pointer.hover_pos())
+                    .map(|q| view.to_panel(q))
+                    .filter(|&q| self.point_under(q).is_none())
+                    .and_then(|q| self.square_near(q, SQUARE_SHOWS)),
+                _ => None,
+            };
+            if let Some((.., c)) = square {
+                let half = SQUARE / 2.0;
+                let rect = view.rect(c.x - half, c.y - half, SQUARE, SQUARE);
+                let stroke = Stroke::new((0.6 * k).max(1.0), CHOSEN);
+                p.rect(rect, 0.0, LABEL, stroke, egui::StrokeKind::Middle);
+            }
             return;
         }
         let events = self.lane_curve();
@@ -1269,15 +1578,13 @@ impl App {
         p.line(line.collect(), stroke);
     }
 
-    /// The name of an effects slot's lane or the master's.
+    /// The name of an effects slot's row, as the panel's knobs have it, or the master's.
     fn lane_name(&self, row: usize) -> String {
         let Some(&fx) = self.panel.slots.get(row - 4) else {
             return "MASTER".into();
         };
-        let kind = crate::model::FX_KINDS.get(fx as usize).copied();
-        let name = kind
-            .and_then(|k| FX_NAMES.iter().find(|f| f.0 == k))
-            .map_or(String::new(), |f| f.1.to_uppercase());
+        let kind = crate::model::FX_KINDS.get(fx as usize);
+        let name = kind.map_or(String::new(), |k| k.to_uppercase());
         // of two of one effect, the lower slot's is the second
         let second = self.panel.slots[..row - 4].contains(&fx);
         if second { format!("{name} 2") } else { name }
@@ -1292,11 +1599,17 @@ impl App {
         let ctx = ui.ctx().clone();
         let rect = view.rect(x, y, w, h);
         let close = self.picker_close_rect();
+        // the event's own point: a button that is up again in the same frame has no press origin
         let pressed = ctx.input(|i| {
-            i.pointer
-                .primary_pressed()
-                .then(|| i.pointer.press_origin())
-                .flatten()
+            i.events.iter().find_map(|e| match *e {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => Some(pos),
+                _ => None,
+            })
         });
         let hit = |p: Pos2, r: Option<(f32, f32, f32, f32)>| {
             r.is_some_and(|(x, y, w, h)| view.rect(x, y, w, h).contains(p))
@@ -1305,7 +1618,12 @@ impl App {
             self.arranger.pick = None;
             return;
         }
-        let cell = self.cells(row).get(bar).copied().unwrap_or(EMPTY);
+        let of = |bar: usize| self.cells(row).get(bar).copied().unwrap_or(EMPTY);
+        // the chosen cells' pattern, if they have one and the same
+        let cell = of(bar);
+        let same = self.arranger.more.iter().all(|&b| of(b) == cell);
+        let cell = if same { cell } else { EMPTY };
+        let delete = self.picker_delete_rect();
         let filled = self.panel.filled[row];
         let k = view.scale;
         let round = |px: f32| CornerRadius::same((px * k).round() as u8);
@@ -1342,6 +1660,13 @@ impl App {
                         paint_part(ui, &part, view.rect(x, y, w, h));
                     }
                 }
+                if let Some((x, y, w, h)) = delete {
+                    let [edge, face, square] = DELETE;
+                    p.rect_filled(view.rect(x, y, w, h), round(2.2), edge);
+                    let face_at = view.rect(x + 0.5, y + 0.5, w - 1.0, h - 2.5);
+                    p.rect_filled(face_at, round(1.7), face);
+                    p.rect_filled(view.rect(x + 4.5, y + 4.25, 5.0, 5.0), round(1.2), square);
+                }
                 if let Some((x, y, w, h)) = close {
                     let at = view.rect(x, y, w, h).center();
                     paint_word(ui, at, Align2::CENTER_CENTER, "CLOSE", 7.0, INK, k);
@@ -1352,8 +1677,11 @@ impl App {
         if let Some(p) = pressed.filter(|_| shown.inner.contains_pointer()) {
             if hit(p, close) {
                 self.arranger.pick = None;
+            } else if hit(p, delete) {
+                self.put_chosen(EMPTY);
+                ctx.request_repaint();
             } else if let Some(k) = (0..32).find(|&k| hit(p, self.picker_key_rect(k))) {
-                self.arrange(row, bar, &[k]);
+                self.put_chosen(k);
                 ctx.request_repaint();
             }
         }

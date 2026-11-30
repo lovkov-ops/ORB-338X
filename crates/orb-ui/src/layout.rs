@@ -157,7 +157,7 @@ mod tests {
         assert!(c.iter().all(|c| c.w > 0.0 && c.h > 0.0));
         let play = c.iter().find(|c| c.id == "transport.play").unwrap();
         // the mockup's play key (this fork, orb-ui-art's cuts.rs)
-        assert_eq!((play.x, play.y, play.w, play.h), (113.0, 22.0, 30.0, 23.0));
+        assert_eq!((play.x, play.y, play.w, play.h), (118.0, 22.0, 23.0, 23.0));
         assert_eq!(play.family(), "btn_play_");
         assert_eq!(play.name(), "play");
     }

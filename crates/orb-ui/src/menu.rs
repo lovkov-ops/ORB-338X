@@ -814,6 +814,24 @@ impl App {
                         }
                     }))
                     .collect();
+            // SOLO and MUTE, which a song may move, as they are (the .rbs has the enables)
+            let lamps = [
+                (orb_engine::frame::MUTE, g.mix_mute),
+                (orb_engine::frame::SOLO, g.mix_solo),
+            ];
+            for (first, on) in lamps {
+                for (c, on) in on.into_iter().enumerate() {
+                    let ctrl = first + c as u8;
+                    if !song.fork_tracks.iter().any(|t| t.ctrl == ctrl) {
+                        song.fork_tracks.push(orb_engine::song::ForkTrack {
+                            device: orb_engine::song::Device::Mixer,
+                            ctrl,
+                            value: u8::from(on),
+                            events: Vec::new(),
+                        });
+                    }
+                }
+            }
             // and the drum machines' FLIP faces
             song.voice_mix = g.voice_mix;
             song

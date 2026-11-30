@@ -704,7 +704,7 @@ fn merge_replaces_the_recorded_span() {
         ]
     );
     assert!(t.recorded().is_empty());
-    assert_eq!(t.hold, [false; 128]);
+    assert_eq!(t.hold, [false; CTRLS]);
     // 4 recorded, 1 removed, 2 returns, 3 copies, 4 freed
     assert_eq!(t.free(), free - 4 + 1 - 2 - 3 + 4);
     // the applied node (192, 2) was removed: orb moves to the one before it (OB-19)
@@ -797,7 +797,7 @@ fn the_loop_wrap_merges() {
         triples(r.seq.events(1)),
         [(0, 2, 1), (144, 2, 50), (768, 2, 2)]
     );
-    assert_eq!(r.seq.tracks[1].hold, [false; 128]);
+    assert_eq!(r.seq.tracks[1].hold, [false; CTRLS]);
     assert_eq!(r.seq.globals.byte2, 1);
 }
 

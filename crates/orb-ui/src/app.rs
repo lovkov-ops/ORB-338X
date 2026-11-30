@@ -1052,6 +1052,9 @@ impl App {
             }
             "fader" => self.fader(ui, view, c, rect),
             "display" => {
+                if c.id == "transport.tempo" {
+                    self.tempo_drag(ui, view, c, rect);
+                }
                 let n = (c.w / 9.0) as usize;
                 let frames = behavior::display_frames(&c.id, self.panel.display(&c.id), n);
                 // the display's digit parts: `seg_*`, or the fork's lighter `segb_*`
@@ -1328,6 +1331,33 @@ impl App {
             rect,
             Some((angle, pivot)),
         );
+    }
+
+    /// This fork: a drag up or down on the tempo's display moves it.
+    fn tempo_drag(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
+        let r = self.hit(ui, c, rect);
+        let (id, mut g) = Self::gesture(ui, c);
+        let down = r.is_pointer_button_down_on();
+        if r.hovered() || down {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        if down {
+            self.panel.held = Some(c.id.clone());
+            if !g.down {
+                g.p0 = self.panel.transport.tempo;
+                g.y0 = Self::press_origin(ui, view).map_or(0.0, |p| p.y);
+                g.last_step = 0;
+            }
+            if let Some(p) = Self::pointer(ui, view) {
+                let steps = ((g.y0 - p.y) / behavior::TEMPO_DRAG).round() as i32;
+                if steps != g.last_step {
+                    g.last_step = steps;
+                    self.panel.set_tempo(g.p0 + steps * 1000);
+                }
+            }
+        }
+        g.down = down;
+        ui.data_mut(|d| d.insert_temp(id, g));
     }
 
     fn fader(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
@@ -1660,7 +1690,7 @@ fn save_png(path: &PathBuf, image: &egui::ColorImage) -> Result<(), image::Image
 }
 
 /// The effects a slot can hold (this fork), as an effects slot's title menu lists them.
-pub(crate) const FX_NAMES: [(&str, &str); 7] = [
+const FX_NAMES: [(&str, &str); 7] = [
     ("rvrb", "Reverb"),
     ("delay", "Delay"),
     ("dist", "Distortion"),

@@ -367,6 +367,37 @@ pub fn fork_mixer_ids() -> Vec<(String, u8)> {
     v
 }
 
+/// This fork: the mixer controllers between the original's and this fork's effects
+/// ([`orb_engine::frame::LFO`]..): what a song's automation moves that a song keeps elsewhere
+/// (the LFOs' knobs, SOLO and MUTE, the master's fader, the tempo, the shuffle), so an `.rbsx` has
+/// their song-mode tracks only, under these names.
+pub fn song_mixer_ids() -> Vec<(String, u8)> {
+    use orb_engine::frame::{LFO, MASTER, MUTE, SHUFFLE, SOLO, TEMPO};
+    let mut v = Vec::new();
+    for k in 0..2usize {
+        for (p, name) in crate::lfo::PARAMS.into_iter().enumerate() {
+            for (w, which) in ["rate", "amount"].into_iter().enumerate() {
+                let g = LFO + (10 * k + 2 * p + w) as u8;
+                v.push((format!("song.lfo{}.{name}.{which}", k + 1), g));
+            }
+        }
+    }
+    v.extend((0..4).map(|c| (format!("song.mute{}", c + 1), MUTE + c)));
+    v.extend((0..4).map(|c| (format!("song.solo{}", c + 1), SOLO + c)));
+    v.push(("song.master".into(), MASTER));
+    v.push(("song.tempo".into(), TEMPO));
+    v.push(("song.shuffle".into(), SHUFFLE));
+    v
+}
+
+/// This fork: the mixer controller of an LFO's RATE or AMOUNT knob (`tb303_1.cutoff_lfo`).
+pub fn lfo_ctrl(id: &str) -> Option<u8> {
+    let (knob, which) = id.rsplit_once('_')?;
+    let w = ["lfo", "amt"].iter().position(|&n| n == which)?;
+    let (k, p) = crate::lfo::target_of(knob)?;
+    Some(orb_engine::frame::LFO + (10 * k + 2 * p + w) as u8)
+}
+
 /// This fork: the mixer controller of a second effect's control (`dist_b.amount`), or of a
 /// channel's knob of one (`mixer2.delay_b`: the send into the second delay; `mixer2.pcf_b`:
 /// how much of the second PCF the channel hears).
@@ -519,12 +550,24 @@ pub fn mixer_target(id: &str) -> Option<MixerTarget> {
             orb_engine::frame::MORE + 2 * c as u8 + k as u8,
         ));
     }
+    if let Some(g) = lfo_ctrl(id) {
+        return Some(MixerTarget::Global(g));
+    }
     let (sec, name) = id.split_once('.')?;
     let c = sec
         .strip_prefix("mixer")?
         .parse::<u8>()
         .ok()?
         .checked_sub(1)?;
+    // this fork: the channel's SOLO and MUTE lamps
+    let lamp = match name {
+        "solo" => Some(orb_engine::frame::SOLO),
+        "activity" => Some(orb_engine::frame::MUTE),
+        _ => None,
+    };
+    if let Some(g) = lamp.filter(|_| c < 4) {
+        return Some(MixerTarget::Global(g + c));
+    }
     let k = match name {
         "mute" => 0,
         "level" => 1,
@@ -1396,7 +1439,12 @@ impl Link {
     /// would, but without the panel: the fork's LFO moves a knob's value in the engine while
     /// the panel keeps the user's (lfo.rs). With record on the engine records it as any change.
     pub fn send_value(&mut self, id: &str, value: u8) {
-        for m in self.set_messages(id, value as i32) {
+        // the tempo is a song's in BPM * 1000
+        let v = match id {
+            "transport.tempo" => orb_engine::frame::tempo_of(value) as i32,
+            _ => i32::from(value),
+        };
+        for m in self.set_messages(id, v) {
             if let Some(c) = Self::command(&m) {
                 self.backlog.push_back(c);
             }
@@ -1450,7 +1498,7 @@ impl Link {
             value,
             events: Command::sub_events(events),
         });
-        self.flush();
+        self.flush_marked();
     }
 
     /// This fork's pans and effects switches of the 808's or the 909's sounds (the FLIP face),
@@ -1838,7 +1886,9 @@ impl Link {
         t.looping = s.loop_on;
         t.loop_start = s.loop_start as i32;
         t.loop_end = s.loop_end as i32;
-        t.tempo = s.tempo as i32;
+        if panel.held.as_deref() != Some("transport.tempo") {
+            t.tempo = s.tempo as i32;
+        }
         // record: the engine's byte (the song end turns it off, 0x1001F48C)
         t.recording = s.recording && t.song_mode;
         panel.adopt("transport.shuffle", s.shuffle as i32);
@@ -1871,6 +1921,18 @@ impl Link {
             }
         }
         let m = &s.mixer;
+        // this fork: the LFOs' knobs, the channels' SOLOs and MUTEs
+        for (k, knobs) in m.lfo.iter().enumerate() {
+            for (p, v) in knobs.iter().enumerate() {
+                let [_, rate, amount, _] = crate::lfo::ids(k, p);
+                panel.adopt(&rate, v[0] as i32);
+                panel.adopt(&amount, v[1] as i32);
+            }
+        }
+        for c in 0..4 {
+            panel.adopt(&format!("mixer{}.solo", c + 1), m.solo[c] as i32);
+            panel.adopt(&format!("mixer{}.activity", c + 1), m.mute[c] as i32);
+        }
         panel.adopt("master.fader", m.master as i32);
         panel.adopt("mixer.comp_id", m.comp_id as i32);
         // this fork: the master's limiter

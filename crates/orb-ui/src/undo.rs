@@ -214,6 +214,11 @@ impl App {
     pub(crate) fn undo_frame_start(&mut self, ui: &Ui) {
         self.undo.edited = false;
         self.undo.before = None;
+        // a press some time after the last change is a new step, also on the same control
+        let (pressed, now) = ui.input(|i| (i.pointer.any_pressed(), i.time));
+        if pressed && (self.undo.group.as_ref()).is_some_and(|(_, t)| now - t >= SAME_STEP) {
+            self.undo.group = None;
+        }
         self.undo_follow_cells();
         if ui.input(has_input) || self.any_key_held() {
             self.undo.before = Some(self.undo_state());

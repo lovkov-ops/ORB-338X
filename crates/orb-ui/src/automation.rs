@@ -8,22 +8,21 @@
 //! place: the values jump there from the first one to the second. The link sends a lane as the
 //! events it makes ([`Lane::render`]), so a song plays and saves it as any other.
 //!
-//! A track has the controllers 0..=127 (`orb_engine::seq`, as the original's). A control of the
-//! panel whose controller is past them (the EQ, the chorus, the flanger, the phaser, the reverb,
-//! their sends, the DISTs' kinds, TAPE, the channels' compressors) or that has none (the
-//! master's fader, SOLO and MUTE, the tempo, the LFOs, the FLIP faces) is not in a list.
+//! A song moves every knob, fader, switch and lamp of the panel but the arrangement's (the rows'
+//! patterns and on/off), the effects' choice of slots and the drum machines' FLIP faces, and the
+//! LFOs' buttons. What the original has no controller for is the mixer's track's here
+//! (`orb_engine::frame::LFO`.., `LIMIT`..), only an `.rbsx` keeps it. The tempo's values are BPM,
+//! [`TEMPO_MIN`]..=[`TEMPO_MAX`].
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use orb_engine::frame::{MASTER, SHUFFLE, TEMPO, TEMPO_MAX, TEMPO_MIN};
 use orb_engine::seq::{LAST_EVENT_TICK, automates};
 use orb_engine::song::Device;
 
-use crate::link::{MixerTarget, controls, mixer_target};
+use crate::link::{MixerTarget, ccomp_of, controls, mixer_target, song_comp_id};
 use crate::model::FX_KINDS;
-
-/// The last controller a track can have.
-const LAST_CTRL: u8 = 127;
 
 /// A parameter in a row's list.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,9 +61,15 @@ const DELAY: &[(&str, &str)] = &[
     ("pan", "PAN"),
     ("steps", "STEPS"),
     ("triplet", "MODE"),
+    ("tape", "TAPE"),
     ("on", "ON"),
 ];
-const DIST: &[(&str, &str)] = &[("amount", "AMOUNT"), ("shape", "SHAPE"), ("on", "ON")];
+const DIST: &[(&str, &str)] = &[
+    ("amount", "AMOUNT"),
+    ("shape", "SHAPE"),
+    ("kind", "KIND"),
+    ("on", "ON"),
+];
 const PCF: &[(&str, &str)] = &[
     ("freq", "FREQ"),
     ("q", "Q"),
@@ -74,6 +79,50 @@ const PCF: &[(&str, &str)] = &[
     ("mode", "MODE"),
     ("on", "ON"),
 ];
+const CHO: &[(&str, &str)] = &[
+    ("type", "TYPE"),
+    ("delay", "DELAY"),
+    ("rate", "RATE"),
+    ("depth", "DEPTH"),
+    ("voices", "VOICES"),
+    ("mode", "MODE"),
+    ("on", "ON"),
+];
+const FLA: &[(&str, &str)] = &[
+    ("type", "TYPE"),
+    ("delay", "DELAY"),
+    ("rate", "RATE"),
+    ("depth", "DEPTH"),
+    ("fdbk", "FDBK"),
+    ("mode", "MODE"),
+    ("on", "ON"),
+];
+const PHA: &[(&str, &str)] = &[
+    ("stages", "STAGES"),
+    ("tone", "TONE"),
+    ("rate", "RATE"),
+    ("depth", "DEPTH"),
+    ("fdbk", "FDBK"),
+    ("mode", "MODE"),
+    ("on", "ON"),
+];
+const RVRB: &[(&str, &str)] = &[
+    ("type", "TYPE"),
+    ("size", "SIZE"),
+    ("decay", "DECAY"),
+    ("mode", "MODE"),
+    ("on", "ON"),
+];
+/// A channel's EQ and COMP face, after its sends.
+const CHANNEL: [(&str, &str); 3] = [("eq_lo", "EQ LO"), ("eq_mid", "EQ MID"), ("eq_hi", "EQ HI")];
+const COMP: [(&str, &str); 4] = [
+    ("on", "COMP"),
+    ("ratio", "RATIO"),
+    ("thres", "THRES"),
+    ("ott", "OTT"),
+];
+/// The LFOs' knobs' names, as their targets'.
+const LFOS: [&str; 5] = ["CUT", "RES", "ENV", "DEC", "ACC"];
 
 /// The devices' controls by id.
 fn map() -> &'static HashMap<String, (Device, u8)> {
@@ -81,31 +130,47 @@ fn map() -> &'static HashMap<String, (Device, u8)> {
     MAP.get_or_init(controls)
 }
 
-fn control(id: &str) -> Option<(Device, u8)> {
+fn control(id: &str, comp_id: u8) -> Option<(Device, u8)> {
     if let Some(&c) = map().get(id) {
         return Some(c);
     }
-    let ctrl = match mixer_target(id)? {
-        // the master's fader has no controller
-        MixerTarget::Global(0) => return None,
-        MixerTarget::Global(g) => g,
-        MixerTarget::Channel(_, 0) => return None,
-        MixerTarget::Channel(c, k) => 5 + 6 * c + k,
+    let ctrl = match id {
+        "master.fader" => MASTER,
+        "transport.tempo" => TEMPO,
+        "transport.shuffle" => SHUFFLE,
+        _ => {
+            // the COMP face of the channel the song's compressor is on is that one's
+            if let Some((c, i)) = ccomp_of(id)
+                && comp_id as usize == c + 2
+            {
+                return control(song_comp_id(i), 0);
+            }
+            match mixer_target(id)? {
+                MixerTarget::Global(g) => g,
+                MixerTarget::Channel(_, 0) => return None,
+                MixerTarget::Channel(c, k) => 5 + 6 * c + k,
+            }
+        }
     };
     Some((Device::Mixer, ctrl))
 }
 
-fn param(id: String, label: &str) -> Option<Param> {
-    let (device, ctrl) = control(&id).filter(|c| c.1 <= LAST_CTRL)?;
-    let name = id.rsplit('.').next().unwrap_or_default();
-    let max = match name {
-        "on" | "wave" | "triplet" | "limit" | "mode" => 1,
-        "steps" => 32,
-        "pattern" => 54,
-        _ if name.ends_with("_switch") => 1,
-        _ => 127,
+fn param(id: String, label: &str, comp_id: u8) -> Option<Param> {
+    let (device, ctrl) = control(&id, comp_id)?;
+    let (sec, name) = id.split_once('.').unwrap_or_default();
+    let (min, max) = match name {
+        "on" | "wave" | "triplet" | "limit" | "mode" | "tape" | "ott" | "sc_src" | "solo"
+        | "activity" => (0, 1),
+        "steps" => (1, 32),
+        "pattern" => (0, 54),
+        "kind" => (0, 7),
+        "type" if sec.starts_with("rvrb") => (0, 3),
+        "type" => (1, 4),
+        "stages" => (2, 12),
+        "tempo" => (TEMPO_MIN, TEMPO_MAX),
+        _ if name.ends_with("_switch") => (0, 1),
+        _ => (0, 127),
     };
-    let min = u8::from(name == "steps");
     Some(Param {
         label: label.to_string(),
         id,
@@ -125,8 +190,10 @@ pub fn slot_effect(slots: &[u8; 4], s: usize) -> Option<(&'static str, bool)> {
 }
 
 /// The parameters of the arranger's row `row`: a machine's (0..=3), an effects slot's (4..=7)
-/// or the master's, with the effects that are in `slots`.
-pub fn params(row: usize, slots: &[u8; 4]) -> Vec<Param> {
+/// or the master's, with the effects that are in `slots` and the song's compressor on `comp_id`'s
+/// channel (2..=5: 1..=4).
+pub fn params(row: usize, slots: &[u8; 4], comp_id: u8) -> Vec<Param> {
+    let param = |id: String, label: &str| param(id, label, comp_id);
     let mut l: Vec<Option<Param>> = Vec::new();
     match row {
         0..=3 => {
@@ -155,6 +222,22 @@ pub fn params(row: usize, slots: &[u8; 4]) -> Vec<Param> {
                 let n = if second { " 2" } else { "" };
                 l.push(param(id, &format!("{}{n}", kind.to_uppercase())));
             }
+            l.extend(CHANNEL.map(|(n, label)| param(format!("{channel}.{n}"), label)));
+            let comp = format!("ccomp{}", row + 1);
+            l.extend(COMP.map(|(n, label)| param(format!("{comp}.{n}"), label)));
+            if row < 2 {
+                l.push(param(format!("{comp}.sc"), "SC"));
+                l.push(param(format!("{comp}.sc_src"), "SC SRC"));
+            }
+            l.push(param(format!("{channel}.activity"), "MUTE"));
+            l.push(param(format!("{channel}.solo"), "SOLO"));
+            if row < 2 {
+                for (p, name) in LFOS.into_iter().enumerate() {
+                    let [_, rate, amount, _] = crate::lfo::ids(row, p);
+                    l.push(param(rate, &format!("{name} RATE")));
+                    l.push(param(amount, &format!("{name} AMT")));
+                }
+            }
         }
         4..=7 => {
             let Some((kind, second)) = slot_effect(slots, row - 4) else {
@@ -165,11 +248,18 @@ pub fn params(row: usize, slots: &[u8; 4]) -> Vec<Param> {
                 "delay" => DELAY,
                 "dist" => DIST,
                 "pcf" => PCF,
+                "cho" => CHO,
+                "fla" => FLA,
+                "pha" => PHA,
+                "rvrb" => RVRB,
                 _ => &[],
             };
             l.extend(names.iter().map(|(n, d)| param(format!("{sec}.{n}"), d)));
         }
         _ => {
+            l.push(param("master.fader".into(), "LEVEL"));
+            l.push(param("transport.tempo".into(), "TEMPO"));
+            l.push(param("transport.shuffle".into(), "SHUFFLE"));
             l.push(param("master.limit_amt".into(), "LIMIT AMT"));
             l.push(param("master.limit".into(), "LIMIT"));
         }
@@ -193,7 +283,7 @@ fn drums(row: usize) -> Vec<Option<Param>> {
                 Some(s) => s.1.to_string(),
                 None => name.replace('_', " ").to_uppercase(),
             };
-            param(id, &label)
+            param(id, &label, 0)
         })
         .collect()
 }
@@ -462,7 +552,10 @@ mod tests {
     use orb_engine::seq::Event;
 
     fn labels(row: usize, slots: [u8; 4]) -> Vec<String> {
-        params(row, &slots).into_iter().map(|p| p.label).collect()
+        params(row, &slots, 0)
+            .into_iter()
+            .map(|p| p.label)
+            .collect()
     }
 
     #[test]
@@ -472,27 +565,44 @@ mod tests {
             "TUNE", "CUTOFF", "RESO", "ENV MOD", "DECAY", "ACCENT", "PAN", "LEVEL",
         ];
         assert_eq!(l[..8], drawing);
-        assert_eq!(l[8..], ["SUB", "WAVE", "DELAY", "DIST", "PCF"]);
+        assert_eq!(l[8..14], ["SUB", "WAVE", "DELAY", "DIST", "PCF", "RVRB"]);
+        let rest = [
+            "EQ LO", "EQ MID", "EQ HI", "COMP", "RATIO", "THRES", "OTT", "SC", "SC SRC", "MUTE",
+            "SOLO", "CUT RATE", "CUT AMT", "RES RATE", "RES AMT",
+        ];
+        assert_eq!(l[14..29], rest);
+        assert_eq!(l.len(), 35);
         let two = [FX_DIST, FX_FLA, FX_DIST, FX_DELAY];
-        assert_eq!(labels(1, two)[10..], ["DIST", "DIST 2", "DELAY"]);
+        assert_eq!(labels(1, two)[10..14], ["DIST", "FLA", "DIST 2", "DELAY"]);
         assert_eq!(labels(2, two)[..3], ["AC LEVEL", "BD LEVEL", "BD TONE"]);
         assert!(labels(2, two).contains(&"LT/LC".to_string()));
+        assert_eq!(labels(2, two).last().map(String::as_str), Some("SOLO"));
         assert_eq!(labels(3, two)[2], "BD TUNE");
-        assert_eq!(labels(4, two), ["AMOUNT", "SHAPE", "ON"]);
-        assert!(labels(5, two).is_empty());
-        assert_eq!(params(6, &two)[0].id, "dist_b.amount");
-        assert_eq!(labels(7, two)[0], "FEEDBACK");
-        assert_eq!(labels(8, two), ["LIMIT AMT", "LIMIT"]);
-        assert!(labels(4, [FX_RVRB, FX_PCF, FX_PCF, FX_DELAY]).is_empty());
-        // no two parameters of one row are one controller, none past a track's
+        assert_eq!(labels(4, two), ["AMOUNT", "SHAPE", "KIND", "ON"]);
+        assert_eq!(labels(5, two)[..3], ["TYPE", "DELAY", "RATE"]);
+        assert_eq!(params(6, &two, 0)[0].id, "dist_b.amount");
+        assert_eq!(labels(7, two)[..2], ["FEEDBACK", "PAN"]);
+        let master = ["LEVEL", "TEMPO", "SHUFFLE", "LIMIT AMT", "LIMIT"];
+        assert_eq!(labels(8, two), master);
+        let rvrb = ["TYPE", "SIZE", "DECAY", "MODE", "ON"];
+        assert_eq!(labels(4, [FX_RVRB, FX_PCF, FX_PCF, FX_DELAY]), rvrb);
+        // no two parameters of one row are one controller, and a song can move each one
         for row in 0..9 {
-            let l = params(row, &two);
+            let l = params(row, &two, 0);
             for (i, p) in l.iter().enumerate() {
-                assert!(p.ctrl <= LAST_CTRL, "{}", p.id);
+                assert!(can_have((p.device.id(), p.ctrl)), "{}", p.id);
                 let same = |q: &Param| (q.device, q.ctrl) == (p.device, p.ctrl);
                 assert!(!l[..i].iter().any(same), "{}", p.id);
             }
         }
+        // the song's compressor on the 808's channel is its COMP face's
+        let comp = |id| {
+            let l = params(2, &two, id);
+            let p = l.iter().find(|p| p.label == "RATIO").unwrap();
+            (p.device, p.ctrl)
+        };
+        assert_eq!(comp(4), (Device::Compressor, 1));
+        assert_eq!(comp(3), (Device::Mixer, orb_engine::frame::CCOMP + 9));
     }
 
     fn point(tick: i32, value: u8, shape: Shape) -> Point {

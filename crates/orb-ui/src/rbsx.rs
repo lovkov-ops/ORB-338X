@@ -27,6 +27,8 @@ use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
 use crate::random::{MOVES, PARAMS};
 use crate::scale::{KEYS, SCALES, ScaleKeys};
 use orb_engine::frame::voices::{self, VoiceMix};
+use orb_engine::seq::top_value;
+use orb_engine::song::Device;
 
 /// The drum machines' names in the chunk (this fork's FLIP faces).
 const DRUMS: [&str; 2] = ["tr808", "tr909"];
@@ -78,7 +80,8 @@ pub struct GenState {
     pub limit_track: [Vec<(i32, u8)>; 2],
     /// The effects slots (this fork): each mixer controller of theirs that is not at a new
     /// song's value or has song-mode events (`crate::link::fork_mixer_ids`): the controller,
-    /// its pattern-mode value and its track's events, in controller order.
+    /// its pattern-mode value and its track's events, in controller order. And the other
+    /// controllers of this fork's that have events (`crate::link::song_mixer_ids`).
     pub mixer_fx: Vec<FxSetting>,
     /// The arranger's automation (this fork, automation.rs): the parameters' points and the
     /// events under them (the song's tracks have what these make).
@@ -102,8 +105,8 @@ fn track_text(track: &[(i32, u8)]) -> String {
 }
 
 /// A track's events from their text, leniently: an event that does not parse, or a tick below
-/// 0 or between positions (24 ticks), is left out; values above 127 are 127; tick order.
-fn track_of(text: &str) -> Vec<(i32, u8)> {
+/// 0 or between positions (24 ticks), is left out; values above `top` are `top`; tick order.
+fn track_of(text: &str, top: u8) -> Vec<(i32, u8)> {
     let mut track: Vec<(i32, u8)> = text
         .split(',')
         .filter_map(|e| {
@@ -111,7 +114,7 @@ fn track_of(text: &str) -> Vec<(i32, u8)> {
             let t: i32 = t.trim().parse().ok()?;
             let l: u32 = l.trim().parse().ok()?;
             // the engine's ticks: positions of 24 ticks, not below 0
-            (t >= 0 && t % 24 == 0).then_some((t, l.min(127) as u8))
+            (t >= 0 && t % 24 == 0).then_some((t, l.min(top.into()) as u8))
         })
         .collect();
     track.sort_by_key(|&(t, _)| t);
@@ -136,7 +139,7 @@ fn points_text(points: &[Point]) -> String {
 }
 
 /// A lane's points from their text, leniently, as [`track_of`].
-fn points_of(text: &str) -> Vec<Point> {
+fn points_of(text: &str, top: u8) -> Vec<Point> {
     let one = |e: &str| {
         let mut f = e.trim().split(':');
         let tick: i32 = f.next()?.trim().parse().ok()?;
@@ -149,7 +152,7 @@ fn points_of(text: &str) -> Vec<Point> {
         let fits = (0..=LAST_POINT).contains(&tick) && tick % 24 == 0;
         fits.then_some(Point {
             tick,
-            value: value.min(127) as u8,
+            value: value.min(top.into()) as u8,
             shape,
         })
     };
@@ -255,7 +258,8 @@ pub fn encode(state: &GenState) -> Vec<u8> {
         lines.push(format!("{key}.track={}", track_text(&state.limit_track[i])));
     }
     // the effects slots, by their panel ids
-    let names = crate::link::fork_mixer_ids();
+    let mut names = crate::link::fork_mixer_ids();
+    names.extend(crate::link::song_mixer_ids());
     for (g, v, track) in &state.mixer_fx {
         if let Some((id, _)) = names.iter().find(|x| x.1 == *g) {
             lines.push(format!("{id}={v}"));
@@ -374,7 +378,7 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
             .and_then(|v| v.parse::<u32>().ok())
             .map_or(0, |v| v.min(127) as u8);
         if let Some(v) = get(&format!("baze{n}.sub.track")) {
-            state.sub_track[synth] = track_of(v);
+            state.sub_track[synth] = track_of(v, 127);
         }
     }
     // the master's limiter (an older file without it: off)
@@ -384,7 +388,7 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
             .and_then(|v| v.parse::<u32>().ok())
             .map_or(0, |v| v.min(max) as u8);
         if let Some(v) = get(&format!("{key}.track")) {
-            state.limit_track[i] = track_of(v)
+            state.limit_track[i] = track_of(v, 127)
                 .into_iter()
                 .map(|(t, v)| (t, v.min(max as u8)))
                 .collect();
@@ -396,10 +400,25 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
             continue;
         };
         let track = get(&format!("{id}.track"))
-            .map(track_of)
+            .map(|t| track_of(t, 127))
             .unwrap_or_default();
         state.mixer_fx.push((g, v.min(127) as u8, track));
     }
+    // and what else the song moves
+    for (id, g) in crate::link::song_mixer_ids() {
+        let Some(v) = get(&id).and_then(|v| v.parse::<u32>().ok()) else {
+            continue;
+        };
+        let top = top_value(Device::Mixer, g);
+        let track = get(&format!("{id}.track"))
+            .map(|t| track_of(t, top))
+            .unwrap_or_default();
+        if !track.is_empty() {
+            let v = v.min(top.into()) as u8;
+            state.mixer_fx.push((g, v, track));
+        }
+    }
+    state.mixer_fx.sort_by_key(|x| x.0);
     for c in 0..4 {
         let n = c + 1;
         state.mix_solo[c] = get(&format!("mixer{n}.solo")) == Some("1");
@@ -449,9 +468,13 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
         else {
             continue;
         };
-        let points = points_of(text);
+        let Some(dev) = crate::automation::device(d) else {
+            continue;
+        };
+        let top = top_value(dev, ctrl);
+        let points = points_of(text, top);
         let mut under = get(&format!("{name}.under"))
-            .map(track_of)
+            .map(|t| track_of(t, top))
             .unwrap_or_default();
         // every lane has its value at the song's start
         if under.first().is_none_or(|e| e.0 > 0) {
@@ -666,12 +689,20 @@ impl App {
 
     /// The GENERATE menu's settings of both synths, as an `.rbsx` keeps them.
     pub fn gen_state(&self) -> GenState {
+        // a knob the song moves: in song mode its value at the song's start
+        let song = (self.link.as_ref()).filter(|l| l.song_mode_blocks().is_some());
         let lfo = std::array::from_fn(|k| {
             std::array::from_fn(|p| {
                 let [_, rate, amount, _] = lfo::ids(k, p);
+                let of = |w: usize, id: &str, new: u8| {
+                    let g = orb_engine::frame::LFO + (10 * k + 2 * p + w) as u8;
+                    let track = song.map(|l| crate::document::fork_events(l.loaded_tracks(), g));
+                    let start = track.and_then(|t| t.first().copied()).filter(|e| e.0 <= 0);
+                    start.map_or_else(|| self.panel.value(id).unwrap_or(new), |e| e.1)
+                };
                 LfoState {
-                    rate: self.panel.value(&rate).unwrap_or(lfo::RATE_DEFAULT),
-                    amount: self.panel.value(&amount).unwrap_or(lfo::AMOUNT_DEFAULT),
+                    rate: of(0, &rate, lfo::RATE_DEFAULT),
+                    amount: of(1, &amount, lfo::AMOUNT_DEFAULT),
                     mode: self.lfo_mode[k][p],
                 }
             })
@@ -748,14 +779,22 @@ impl App {
         };
         let m = link.song_mode_blocks().map_or(*link.mixer(), |b| b.mixer);
         let new_song = orb_engine::frame::MixerParams::default();
-        crate::link::fork_mixer_ids()
+        let fx = crate::link::fork_mixer_ids()
             .into_iter()
             .filter_map(|(_, g)| {
                 let v = m.fork(g)?;
                 let track = crate::document::fork_events(link.loaded_tracks(), g);
                 (Some(v) != new_song.fork(g) || !track.is_empty()).then_some((g, v, track))
-            })
-            .collect()
+            });
+        let song = crate::link::song_mixer_ids()
+            .into_iter()
+            .filter_map(|(_, g)| {
+                let track = crate::document::fork_events(link.loaded_tracks(), g);
+                (!track.is_empty()).then_some((g, m.fork(g).unwrap_or(0), track))
+            });
+        let mut all: Vec<FxSetting> = song.chain(fx).collect();
+        all.sort_by_key(|x| x.0);
+        all
     }
 
     /// Sets the GENERATE menu as a song kept it (an empty state for a song without one); the
@@ -780,6 +819,7 @@ impl App {
             self.panel.mute =
                 std::array::from_fn(|c| !self.panel.toggle_on(&format!("mixer{}.mute", c + 1)));
         }
+        self.panel.lamps_loaded();
         self.panel.apply_channels();
         self.generate_list = None;
         // another song: the UNDO steps were the other song's
@@ -812,11 +852,41 @@ impl App {
         if let Some(link) = &mut self.link {
             for (i, ctrl) in crate::document::LIMIT_CTRLS.into_iter().enumerate() {
                 let (v, track) = (state.limit[i], &state.limit_track[i]);
-                link.send_fork_track(orb_engine::song::Device::Mixer, ctrl, v, track);
+                link.send_fork_track(Device::Mixer, ctrl, v, track);
+            }
+            // the LFOs' knobs (this fork)
+            let new_song = orb_engine::frame::MixerParams::default();
+            for (k, knobs) in state.lfo.iter().enumerate() {
+                for (p, l) in knobs.iter().enumerate() {
+                    for (w, v) in [l.rate, l.amount].into_iter().enumerate() {
+                        let g = orb_engine::frame::LFO + (10 * k + 2 * p + w) as u8;
+                        if new_song.fork(g) != Some(v) {
+                            link.send_fork_track(Device::Mixer, g, v, &[]);
+                        }
+                    }
+                }
             }
             // the effects slots (this fork): the panel follows the engine
             for (ctrl, v, track) in &state.mixer_fx {
-                link.send_fork_track(orb_engine::song::Device::Mixer, *ctrl, *v, track);
+                use orb_engine::frame::{LFO, MASTER, MUTE, SOLO};
+                let g = *ctrl;
+                // what a song keeps elsewhere has its value from there
+                let v = match g {
+                    _ if (LFO..MUTE).contains(&g) => {
+                        let x = (g - LFO) as usize;
+                        let l = &state.lfo[x / 10][x % 10 / 2];
+                        [l.rate, l.amount][x % 2]
+                    }
+                    _ if (MUTE..SOLO).contains(&g) => {
+                        u8::from(self.panel.mute[(g - MUTE) as usize])
+                    }
+                    _ if (SOLO..MASTER).contains(&g) => {
+                        u8::from(self.panel.solo[(g - SOLO) as usize])
+                    }
+                    MASTER => self.panel.value("master.fader").unwrap_or(*v),
+                    _ => *v,
+                };
+                link.send_fork_track(Device::Mixer, g, v, track);
             }
             // the automation, over these tracks
             link.load_lanes(&state.lanes);
@@ -858,11 +928,14 @@ mod tests {
     #[test]
     fn two_points_at_a_place_are_kept_in_order() {
         let text = "48:90:0,48:10:-5,96:1:h";
-        let l = points_of(text);
+        let l = points_of(text, 127);
         assert_eq!(points_text(&l), text);
         assert_eq!((l[0].value, l[1].value), (90, 10));
         // a third one is left out
-        assert_eq!(points_text(&points_of(&format!("{text},48:5:0"))), text);
+        assert_eq!(
+            points_text(&points_of(&format!("{text},48:5:0"), 127)),
+            text
+        );
     }
 
     fn s(name: &str) -> usize {

@@ -65,6 +65,31 @@ pub fn chunk_sizes(r: ExportRange) -> Vec<i32> {
     }
 }
 
+/// This fork: the calls' frames of a song whose tempo its automation moves
+/// ([`super::TEMPO`]'s `events`, `(tick, value)` in tick order): as long as the range lasts
+/// with the tempos it has on the way.
+pub fn tempo_chunks(r: ExportRange, events: &[(i32, u8)]) -> Vec<i32> {
+    let (mut tempo, mut at) = (r.tempo, r.loop_start as i32);
+    let end = r.loop_end as i32;
+    let mut frames = 0.0;
+    let ends = events.iter().map(|&(t, v)| (t, super::tempo_of(v)));
+    for (tick, next) in ends.chain([(end, 0)]) {
+        let to = tick.min(end);
+        if to > at {
+            frames += (to - at) as f64 / (tempo as f64 * (PPQ / FRAMES_MILLI_MINUTE));
+            at = to;
+        }
+        tempo = next;
+        if tick >= end {
+            break;
+        }
+    }
+    let (n, chunk) = (frames as i64, CHUNK_FRAMES as i64);
+    let mut out = vec![CHUNK_FRAMES; (n / chunk) as usize];
+    out.push((n % chunk) as i32);
+    out
+}
+
 /// The exported frame count: the sum of the chunks (the file gets `4*n` bytes per chunk).
 pub fn frame_count(r: ExportRange) -> usize {
     chunk_sizes(r).iter().map(|&n| n.max(0) as usize).sum()
@@ -101,6 +126,16 @@ fn render_idle_into(engine: &mut Engine, idle_blocks: u32, buf: &mut [i16]) {
 /// [`super::Fault`] writes nothing ([`Engine::fault`]), so its chunk repeats what the buffer
 /// held: the previous chunk's samples, or the idle calls', or zeros.
 pub fn export(engine: &mut Engine, range: ExportRange, idle_blocks: u32) -> Vec<i16> {
+    export_chunks(engine, range, idle_blocks, chunk_sizes(range))
+}
+
+/// [`export`] with the calls' frames given.
+fn export_chunks(
+    engine: &mut Engine,
+    range: ExportRange,
+    idle_blocks: u32,
+    chunks: Vec<i32>,
+) -> Vec<i16> {
     let mut buf = vec![0i16; 2 * CHUNK_FRAMES as usize];
     render_idle_into(engine, idle_blocks, &mut buf);
     engine.stop();
@@ -108,8 +143,8 @@ pub fn export(engine: &mut Engine, range: ExportRange, idle_blocks: u32) -> Vec<
     engine.locate(range.loop_start);
     engine.play();
     engine.render(&mut [], 0);
-    let mut out = Vec::with_capacity(2 * frame_count(range));
-    for n in chunk_sizes(range) {
+    let mut out = Vec::new();
+    for n in chunks {
         // rbhost writes only positive counts; the app would pass a negative byte count to its
         // writer, which never happens for a loop of positive length
         let n = n.max(0) as usize;
@@ -149,11 +184,13 @@ pub fn export_song(
     for (k, d) in [Device::Tr808, Device::Tr909].into_iter().enumerate() {
         engine.voice_mix(d, song.voice_mix[k]);
     }
-    Ok(export(
-        engine,
-        ExportRange::from(&song.globals),
-        idle_blocks,
-    ))
+    let range = ExportRange::from(&song.globals);
+    // this fork: a tempo the song moves
+    let tempo = (song.fork_tracks.iter())
+        .find(|t| (t.device, t.ctrl) == (Device::Mixer, super::TEMPO) && !t.events.is_empty())
+        .filter(|_| song.globals.song_mode != 0);
+    let chunks = tempo.map_or_else(|| chunk_sizes(range), |t| tempo_chunks(range, &t.events));
+    Ok(export_chunks(engine, range, idle_blocks, chunks))
 }
 
 /// The 44-byte header rbhost and the app write before the samples (16-bit stereo 44100 Hz PCM).

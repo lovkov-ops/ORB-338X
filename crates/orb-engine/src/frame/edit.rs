@@ -105,7 +105,7 @@ impl Engine {
         if f.seq.events(i).iter().any(|e| e.ctrl == ctrl) {
             return;
         }
-        let Some(v) = super::live_value(&mut f.devices, d, ctrl) else {
+        let Some(v) = super::live_value(&mut f.devices, &f.seq.globals, d, ctrl) else {
             return;
         };
         if f.seq.track_mut(i).insert(0, ctrl, v) {
@@ -116,6 +116,13 @@ impl Engine {
     /// The record hook for device `d` ([`crate::seq::Sequencer::record_hook`]).
     fn record_hook(&mut self, d: Device, ctrl: u8, value: u8) {
         self.frame.seq.record_hook(d, ctrl, value);
+    }
+
+    /// This fork: song mode records `value` of the mixer's controller `ctrl`, which is about to
+    /// be set ([`super::MASTER`], [`super::TEMPO`], [`super::SHUFFLE`]).
+    pub(super) fn record_fork(&mut self, ctrl: u8, value: u8) {
+        self.fork_start(Device::Mixer, ctrl);
+        self.record_hook(Device::Mixer, ctrl, value);
     }
 
     /// The pattern array of device `d` and its shape, if `d` is an implemented pattern device.
@@ -172,13 +179,18 @@ impl Engine {
     pub fn fork_track(&mut self, d: Device, ctrl: u8, value: u8, events: &[(i32, u8)]) {
         let f = &mut self.frame;
         let dev = f.devices.device_mut(d);
-        if dev.fork_param(ctrl).is_none() {
-            return;
+        let of_song = d == Device::Mixer && matches!(ctrl, super::TEMPO | super::SHUFFLE);
+        // the tempo and the shuffle are the song's, it has only their events here
+        if !of_song {
+            if dev.fork_param(ctrl).is_none() {
+                return;
+            }
+            dev.fork_set(ctrl, value);
         }
-        dev.fork_set(ctrl, value);
         let i = d.id() as usize;
+        let top = crate::seq::top_value(d, ctrl);
         for &(tick, v) in events {
-            f.seq.track_mut(i).insert(tick.max(0), ctrl, v.min(127));
+            f.seq.track_mut(i).insert(tick.max(0), ctrl, v.min(top));
         }
         if !events.is_empty() {
             f.seq.revision += 1;
@@ -226,11 +238,14 @@ impl Engine {
     /// 0x10015989: slot 11's controllers 1 and 2, then the record hook with that controller,
     /// 0x1001596C, 0x100159AE), 3 and 4 nothing. This fork: [`super::LIMIT`] and
     /// [`super::LIMIT_AMT`], the master's limiter, and [`super::WET`].., the inserts' wet
-    /// amounts, as 1 and 2 (song mode records them).
+    /// amounts, as 1 and 2 (song mode records them, and the master, as [`super::MASTER`]).
     pub fn mixer_global(&mut self, id: u8, value: u8) {
         let fork = super::is_fork_mixer(id);
         if fork {
             self.fork_start(Device::Mixer, id);
+        }
+        if id == 0 {
+            self.record_fork(super::MASTER, value.min(127));
         }
         let m = &mut self.frame.devices.mixer;
         match id {

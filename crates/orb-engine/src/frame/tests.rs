@@ -1247,7 +1247,9 @@ fn panel_messages_record() {
     assert_eq!(recorded(&e, D::Tr909), [(984, 29, 2), (984, 28, 2)]);
     assert_eq!(recorded(&e, D::Delay), [(984, 5, 9)]);
     assert_eq!(recorded(&e, D::Distortion), [(984, 3, 9)]);
-    assert_eq!(recorded(&e, D::Mixer), [(984, 13, 60), (984, 1, 1)]);
+    // (this fork: the master's fader too)
+    let want = [(984, 13, 60), (984, 1, 1), (984, MASTER, 50)];
+    assert_eq!(recorded(&e, D::Mixer), want);
     // record off: merged into the tracks, and chased (the 303's controller 3 is 73 live)
     e.set_record(0);
     assert!(D::ALL.iter().all(|&d| recorded(&e, d).is_empty()));
@@ -1930,7 +1932,9 @@ fn an_automation_replaces_a_controllers_events() {
     e.set_song_mode(1);
     assert_eq!(live(&mut e), 42);
     // not the arrangement's, and only what fits
-    assert!(!automates(D::Tr909, 1) && automates(D::Delay, 1) && !automates(D::Mixer, 128));
+    assert!(!automates(D::Tr909, 1) && automates(D::Delay, 1));
+    assert!(automates(D::Mixer, EQ) && !automates(D::Mixer, FORK_END));
+    assert!(!automates(D::Tr808, 128));
     let before = track(&e);
     e.automate(D::Tb303_1, 1, true, &event_bytes(&[(0, 5)]));
     assert_eq!(track(&e), before);
@@ -1940,6 +1944,105 @@ fn an_automation_replaces_a_controllers_events() {
     }
     assert!(e.frame.seq.pool.free() >= 1);
     assert_eq!(track(&e), before);
+}
+
+/// This fork: a song moves what the original has no controller for: the EQ (past the original's
+/// 127), the master's fader, SOLO and MUTE, the tempo and the shuffle; song mode records it.
+#[test]
+fn a_song_moves_what_the_original_cannot() {
+    use crate::seq::event_bytes;
+    use song::Device as D;
+    let mut e = Engine::new(tables(), Devices::implemented(None));
+    e.frame.shared_modes = true;
+    let put = |e: &mut Engine, ctrl: u8, at: &[(i32, u8)]| {
+        e.automate(D::Mixer, ctrl, true, &event_bytes(at));
+    };
+    put(&mut e, EQ + 1, &[(0, 64), (768, 100)]);
+    put(&mut e, MASTER, &[(0, 100), (768, 20)]);
+    put(&mut e, SOLO + 1, &[(0, 0), (768, 1), (1536, 0)]);
+    put(&mut e, MUTE, &[(0, 1), (1536, 0)]);
+    put(&mut e, LFO + 13, &[(0, 0), (768, 33)]);
+    put(&mut e, TEMPO, &[(0, 100), (768, 240)]);
+    put(&mut e, SHUFFLE, &[(0, 0), (768, 90)]);
+    e.set_song_mode(1);
+    let state = |e: &Engine| {
+        let m = &e.frame.devices.mixer.live;
+        let on = m.channels.map(|c| c.enabled);
+        let g = &e.frame.seq.globals;
+        (m.eq[0][1], m.master, on, m.lfo[1][1][1], g.tempo, g.shuffle)
+    };
+    let start = (64, 100, [0, 1, 1, 1], 0, 100_000, 0);
+    let then = (100, 20, [0, 1, 0, 0], 33, 240_000, 90);
+    assert_eq!(state(&e), start);
+    e.locate(800);
+    assert_eq!(state(&e), then);
+    e.locate(1600);
+    assert_eq!(state(&e).2, [1; 4]);
+    e.locate(0);
+    assert_eq!(state(&e), start);
+    // played
+    e.play();
+    let mut buf = vec![0i16; 2 * 64];
+    while e.frame.seq.tick_pos() < 792 {
+        e.render(&mut buf, 64);
+    }
+    assert_eq!(state(&e), then);
+    e.stop();
+    // recorded: the panel's changes
+    e.locate(768);
+    e.set_record(1);
+    e.set_tempo(180_000);
+    e.mixer_global(SOLO + 1, 0);
+    e.mixer_global(EQ + 1, 9);
+    e.mixer_global(0, 77);
+    e.set_record(0);
+    let has = |e: &Engine, c: u8| -> Vec<(i32, u8)> {
+        let l = e.frame.seq.events(0);
+        let of = l.iter().filter(|x| x.ctrl == c && x.tick > 0);
+        of.map(|x| (x.tick, x.value)).collect()
+    };
+    assert_eq!(has(&e, TEMPO)[0], (768, 180));
+    assert_eq!(has(&e, SOLO + 1)[0], (768, 0));
+    assert_eq!(has(&e, EQ + 1)[0], (768, 9));
+    assert_eq!(has(&e, MASTER)[0], (768, 77));
+}
+
+/// This fork: an export of a song whose tempo moves is as long as it plays.
+#[test]
+fn an_export_lasts_as_the_tempo_has_it() {
+    use super::export::{ExportRange, frame_count, tempo_chunks};
+    let r = |from: u32, to: u32| ExportRange {
+        tempo: 120_000,
+        loop_start: 768 * from,
+        loop_end: 768 * to,
+    };
+    let n = |r, e: &[(i32, u8)]| -> i32 { tempo_chunks(r, e).iter().sum() };
+    let bar = 2 * 44100;
+    assert_eq!(n(r(0, 4), &[(0, 120)]), 4 * bar);
+    assert_eq!(n(r(0, 4), &[(0, 120)]) as usize, frame_count(r(0, 4)));
+    // twice as fast from bar 2 on
+    let e = [(0, 120), (1536, 240)];
+    assert_eq!(n(r(0, 4), &e), 3 * bar);
+    assert_eq!(n(r(1, 3), &e), bar + bar / 2);
+    assert_eq!(n(r(2, 4), &e), bar);
+    assert_eq!(n(r(0, 2), &e), 2 * bar);
+    // and so it plays
+    let mut engine = Engine::new(tables(), Devices::implemented(None));
+    let at = [(0, 120), (1536, 240)];
+    engine.automate(
+        song::Device::Mixer,
+        TEMPO,
+        true,
+        &crate::seq::event_bytes(&at),
+    );
+    engine.set_song_mode(1);
+    engine.play();
+    let mut buf = vec![0i16; 2 * 64];
+    for _ in 0..3 * bar / 64 {
+        engine.render(&mut buf, 64);
+    }
+    let end = engine.frame.seq.tick_pos();
+    assert!((end - 4 * 768).abs() < 24, "{end}");
 }
 
 /// This fork's arranger, heard: an empty bar of the 303 is silent, the others are not, and the

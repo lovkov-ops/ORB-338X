@@ -98,7 +98,12 @@ impl Default for Transport {
 
 impl Transport {
     pub fn tempo_step(&mut self, d: i32) {
-        self.tempo = (self.tempo + d * 1000).clamp(20_000, 500_000);
+        self.set_tempo(self.tempo + d * 1000);
+    }
+
+    /// The tempo becomes `tempo` (BPM * 1000), as far as it goes.
+    pub fn set_tempo(&mut self, tempo: i32) {
+        self.tempo = tempo.clamp(20_000, 500_000);
     }
 
     /// Moves the position by `d` ticks from the start of the current bar (`sub_429DF2`).
@@ -343,6 +348,8 @@ pub struct Panel {
     /// enable, `mixerN.mute` (1: plays), which the panel sends ([`Panel::apply_channels`]).
     pub solo: [bool; 4],
     pub mute: [bool; 4],
+    /// The SOLOs and the MUTEs the engine has ([`Panel::apply_channels`]).
+    lamps_sent: [[bool; 4]; 2],
     /// The 808's (0) and the 909's (1) sounds' SOLO and MUTE lamps (this fork), by the panel's
     /// instrument index (1 BD .. 11), as the mixer channels': a sound is heard unless muted and,
     /// while any sound of its drum machine is soloed, only if soloed itself
@@ -432,6 +439,17 @@ impl Edits {
             _ => None,
         }
     }
+}
+
+/// This fork: the channel (0..4) of a mixer channel's SOLO or MUTE (true) lamp.
+fn channel_lamp(id: &str) -> Option<(usize, bool)> {
+    let (sec, name) = id.split_once('.')?;
+    let mute = match name {
+        "solo" => false,
+        "activity" => true,
+        _ => return None,
+    };
+    Some((index_of(sec, "mixer").filter(|&c| c < 4)?, mute))
 }
 
 /// `c` for a section name like `mixer3` -> 2.
@@ -562,6 +580,7 @@ impl Panel {
             events: Vec::new(),
             solo: [false; 4],
             mute: [false; 4],
+            lamps_sent: [[false; 4]; 2],
             drum_solo: [[false; 12]; 2],
             drum_mute: [[false; 12]; 2],
             tune_raw: HashMap::new(),
@@ -640,8 +659,17 @@ impl Panel {
 
     /// Sends each mixer channel's enable as SOLO and MUTE make it (this fork): a soloed channel
     /// plays, muted or not; while any channel is soloed the others are off; else a channel
-    /// plays unless muted. The mute is kept, so a channel's SOLO going off gives it back.
+    /// plays unless muted. The mute is kept, so a channel's SOLO going off gives it back. The
+    /// lamps that changed go first (a song records and moves these).
     pub fn apply_channels(&mut self) {
+        for c in 0..4 {
+            let lamps = [(self.solo[c], "solo"), (self.mute[c], "activity")];
+            for (k, (on, name)) in lamps.into_iter().enumerate() {
+                if std::mem::replace(&mut self.lamps_sent[k][c], on) != on {
+                    self.set_event(&format!("mixer{}.{name}", c + 1), i32::from(on));
+                }
+            }
+        }
         let any_solo = self.solo.iter().any(|&s| s);
         for c in 0..4 {
             let on = self.solo[c] || (!any_solo && !self.mute[c]);
@@ -651,6 +679,13 @@ impl Panel {
                 self.set_event(&id, on as i32);
             }
         }
+    }
+
+    /// The engine's song was loaded: its SOLOs are off, its MUTEs on where a channel does not
+    /// play.
+    pub fn lamps_loaded(&mut self) {
+        let off = |c| !self.toggle_on(&format!("mixer{}.mute", c + 1));
+        self.lamps_sent = [[false; 4], std::array::from_fn(off)];
     }
 
     /// A Shift click on control `id` (this fork): on a mixer channel's SOLO or MUTE every
@@ -896,6 +931,15 @@ impl Panel {
         });
     }
 
+    /// The tempo (BPM * 1000) as a drag on its display sets it (this fork).
+    pub fn set_tempo(&mut self, tempo: i32) {
+        let was = self.transport.tempo;
+        self.transport.set_tempo(tempo);
+        if self.transport.tempo != was {
+            self.set_event("transport.tempo", self.transport.tempo);
+        }
+    }
+
     /// Turns the Vintage sound on or off and sends it (song msg 35 `{21, v}`).
     pub fn set_vintage(&mut self, on: bool) {
         if self.vintage != on {
@@ -907,6 +951,13 @@ impl Panel {
     /// The value the engine holds for the control `id` (the one the panel would send, 0..=127;
     /// a toggle 0 or 1): what a saved song stores. `None` for an id that is not a controller.
     pub fn value(&self, id: &str) -> Option<u8> {
+        // SOLO and MUTE (this fork), and the tempo as a song's automation has it
+        if let Some((c, mute)) = channel_lamp(id) {
+            return Some(u8::from(if mute { self.mute[c] } else { self.solo[c] }));
+        }
+        if id == "transport.tempo" {
+            return Some(orb_engine::frame::tempo_value(self.transport.tempo as u32));
+        }
         // the mixer's DIST knob holds the original's key, 0 or 1; PCF's and COMP's are the
         // mixer's choice of channel (pcf_id, comp_id), no controller of their own
         match mixer_insert(id) {
@@ -1207,8 +1258,18 @@ impl Panel {
         if self.held.as_deref() == Some(id) {
             return;
         }
+        if let Some((c, mute)) = channel_lamp(id) {
+            let lamps = if mute { &mut self.mute } else { &mut self.solo };
+            lamps[c] = v != 0;
+            self.lamps_sent[usize::from(mute)][c] = v != 0;
+        } else if id == "transport.tempo" {
+            // in BPM, as a song's automation has it
+            if self.transport.tempo / 1000 != v {
+                self.transport.tempo = v * 1000;
+            }
+        }
         // a pattern section's on/off switch is the row's state (the toggle map is not read)
-        if let Some(r) = id
+        else if let Some(r) = id
             .strip_suffix(".on")
             .and_then(|s| index_of(s, "pattern"))
             .filter(|&r| r < 4)
@@ -1296,8 +1357,7 @@ impl Panel {
             // the arranger (this fork) is where these are
             "transport" => {
                 let name = c.name();
-                self.transport.arranger
-                    && (name == "loop" || name.starts_with("bar") || name.starts_with("loop_"))
+                self.transport.arranger && (name.starts_with("bar") || name.starts_with("loop_"))
             }
             "tr808f" => !self.flipped(0),
             "tr909f" => !self.flipped(1),
@@ -1855,6 +1915,23 @@ impl Panel {
         t.position = (if end { t.loop_end } else { t.loop_start }).clamp(0, MAX_POS);
         let position = t.position;
         self.set_event("transport.position", position);
+    }
+
+    /// The arranger's loop starts at bar `bar` or (`end`) ends before it, the other side stays
+    /// (this fork); at least a bar is left.
+    pub fn move_loop(&mut self, end: bool, bar: i32) {
+        let t = &mut self.transport;
+        let was = (t.loop_start, t.loop_end);
+        if end {
+            t.loop_end = (bar * BAR).clamp(t.loop_start + BAR, MAX_END);
+        } else {
+            t.loop_start = (bar * BAR).clamp(0, (t.loop_end - BAR).max(0));
+        }
+        if (t.loop_start, t.loop_end) != was {
+            let (start, end) = (t.loop_start, t.loop_end);
+            self.set_event("transport.loop_start", start);
+            self.set_event("transport.loop_end", end);
+        }
     }
 
     /// The arranger's song starts to play at bar `bar` (this fork, a click on a cell): when

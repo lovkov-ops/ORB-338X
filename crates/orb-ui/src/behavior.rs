@@ -1,6 +1,9 @@
 //! The interaction math of the original's widgets (docs/ui_spec.md section 2), as pure
 //! functions on panel pixels so that it is unit-tested without a window.
 
+/// This fork: a drag on the tempo's display moves it 1 BPM for so many panel pixels.
+pub const TEMPO_DRAG: f32 = 2.0;
+
 /// Highest knob position (the knob keeps p in 0..=1000).
 pub const KNOB_MAX: i32 = 1000;
 /// Highest fader position (0..=999).

@@ -572,6 +572,13 @@ pub struct MixerParams {
     /// This fork: the 303s' channels' sidechain (`sc[c][p]`, c 0 the first 303, 1 the second,
     /// p [`SC_AMOUNT`], [`SC_SOURCE`]; [`SC`], [`crate::sidechain`]).
     pub sc: [[u8; 2]; 2],
+    /// This fork: the channels' MUTE and SOLO lamps, non-zero lit ([`MUTE`], [`SOLO`]): setting
+    /// one sets the channels' enables ([`ChannelParams::enabled`]).
+    pub mute: [u8; 4],
+    pub solo: [u8; 4],
+    /// This fork: the panel's LFOs' knobs (`lfo[k][p]`: synth k's knob p's RATE and AMOUNT;
+    /// [`LFO`]). The panel reads them; nothing is heard of them here.
+    pub lfo: [[[u8; 2]; 5]; 2],
 }
 
 /// This fork: the mixer's controller of channel c's insert k wet amount (0..=127, see
@@ -659,10 +666,41 @@ pub const FORK_END: u8 = SC + 4;
 /// fourth, the compressor, is each channel's own now, [`CCOMP`]).
 pub const DEFAULT_SLOTS: [u8; 4] = [FX_DELAY, FX_DIST, FX_PCF, FX_RVRB];
 
-/// This fork: whether `ctrl` is one of this fork's mixer controllers ([`LIMIT`],
+/// This fork: the mixer's controllers of what else a song's automation moves, between the
+/// original's and [`LIMIT`]: the panel's LFOs' knobs, `LFO + 10k + 2p + w` (synth k's knob p's
+/// RATE, w 0, or AMOUNT, 1), channel c's MUTE and SOLO lamp (`MUTE + c`, `SOLO + c`), the
+/// master's fader (the original has no controller for it), the tempo ([`tempo_of`]) and the
+/// shuffle (both the transport's, [`crate::seq::Sequencer::set`]).
+pub const LFO: u8 = 29;
+pub const MUTE: u8 = LFO + 20;
+pub const SOLO: u8 = MUTE + 4;
+pub const MASTER: u8 = SOLO + 4;
+pub const TEMPO: u8 = MASTER + 1;
+pub const SHUFFLE: u8 = TEMPO + 1;
+/// One past the last of these.
+pub const LFO_END: u8 = SHUFFLE + 1;
+/// The LFOs' knobs at first: RATE and AMOUNT.
+pub const LFO_DEFAULTS: [u8; 2] = [64, 0];
+
+/// This fork: the tempos (in BPM) a song's automation has.
+pub const TEMPO_MIN: u8 = 20;
+pub const TEMPO_MAX: u8 = 254;
+
+/// The tempo (BPM * 1000) of [`TEMPO`]'s value, and the value of a tempo.
+pub fn tempo_of(value: u8) -> u32 {
+    value.clamp(TEMPO_MIN, TEMPO_MAX) as u32 * 1000
+}
+
+pub fn tempo_value(tempo: u32) -> u8 {
+    (tempo / 1000).clamp(TEMPO_MIN as u32, TEMPO_MAX as u32) as u8
+}
+
+/// This fork: whether `ctrl` is one of this fork's mixer controllers ([`LFO`].., [`LIMIT`],
 /// [`LIMIT_AMT`], [`WET`].., [`MORE`]..).
 pub fn is_fork_mixer(ctrl: u8) -> bool {
-    matches!(ctrl, LIMIT | LIMIT_AMT) || (WET..FORK_END).contains(&ctrl)
+    matches!(ctrl, LIMIT | LIMIT_AMT)
+        || (LFO..LFO_END).contains(&ctrl)
+        || (WET..FORK_END).contains(&ctrl)
 }
 
 impl MixerParams {
@@ -671,6 +709,14 @@ impl MixerParams {
         match ctrl {
             LIMIT => Some(self.limit),
             LIMIT_AMT => Some(self.limit_amt),
+            MASTER => Some(self.master),
+            TEMPO | SHUFFLE => None,
+            _ if (SOLO..MASTER).contains(&ctrl) => Some(self.solo[(ctrl - SOLO) as usize]),
+            _ if (MUTE..SOLO).contains(&ctrl) => Some(self.mute[(ctrl - MUTE) as usize]),
+            _ if (LFO..MUTE).contains(&ctrl) => {
+                let x = (ctrl - LFO) as usize;
+                Some(self.lfo[x / 10][x % 10 / 2][x % 2])
+            }
             _ if ctrl >= SC && is_fork_mixer(ctrl) => {
                 let x = (ctrl - SC) as usize;
                 Some(self.sc[x / 2][x % 2])
@@ -729,6 +775,20 @@ impl MixerParams {
         match ctrl {
             LIMIT => self.limit = value,
             LIMIT_AMT => self.limit_amt = value.min(127),
+            MASTER => self.master = value.min(127),
+            TEMPO | SHUFFLE => {}
+            _ if (SOLO..MASTER).contains(&ctrl) => {
+                self.solo[(ctrl - SOLO) as usize] = value;
+                self.enable_channels();
+            }
+            _ if (MUTE..SOLO).contains(&ctrl) => {
+                self.mute[(ctrl - MUTE) as usize] = value;
+                self.enable_channels();
+            }
+            _ if (LFO..MUTE).contains(&ctrl) => {
+                let x = (ctrl - LFO) as usize;
+                self.lfo[x / 10][x % 10 / 2][x % 2] = value.min(127);
+            }
             _ if ctrl >= SC && is_fork_mixer(ctrl) => {
                 let x = (ctrl - SC) as usize;
                 let max = if x % 2 == SC_AMOUNT { 127 } else { 1 };
@@ -796,7 +856,36 @@ impl MixerParams {
         }
     }
 
-    /// This fork's controllers taken from `from` (a block of the original does not carry them).
+    /// This fork: the channels' enables as SOLO and MUTE make them (the panel's
+    /// `apply_channels`): a soloed channel plays, muted or not; while any channel is soloed the
+    /// others are off; else a channel plays unless muted.
+    fn enable_channels(&mut self) {
+        let any = self.solo.iter().any(|&s| s != 0);
+        for (c, ch) in self.channels.iter_mut().enumerate() {
+            let on = self.solo[c] != 0 || (!any && self.mute[c] == 0);
+            ch.enabled = u8::from(on);
+        }
+    }
+
+    /// This fork: the MUTE lamps of a song of the original, which has only the enables: lit
+    /// where a channel does not play.
+    fn mutes_of(channels: &[ChannelParams; 4]) -> [u8; 4] {
+        channels.map(|c| u8::from(c.enabled == 0))
+    }
+
+    /// What the mixer has no controller for in the original, live in both modes: the master,
+    /// the channels' enables, and (this fork) the SOLO and MUTE lamps that make these.
+    fn take_live(&mut self, from: &MixerParams) {
+        self.master = from.master;
+        for c in 0..4 {
+            self.channels[c].enabled = from.channels[c].enabled;
+        }
+        self.mute = from.mute;
+        self.solo = from.solo;
+    }
+
+    /// This fork's controllers taken from `from` (a block of the original does not carry them;
+    /// SOLO and MUTE are the enables').
     fn keep_fork(&mut self, from: &MixerParams) {
         self.limit = from.limit;
         self.limit_amt = from.limit_amt;
@@ -819,6 +908,7 @@ impl MixerParams {
         self.ott = from.ott;
         self.ccomp = from.ccomp;
         self.sc = from.sc;
+        self.lfo = from.lfo;
     }
 
     /// This fork: the byte of a second insert's controller `ctrl` ([`WET_B`]..[`FORK_END`]).
@@ -903,23 +993,27 @@ impl Default for MixerParams {
             ott: [0; 2],
             ccomp: [CCOMP_DEFAULTS; 4],
             sc: [[0; 2]; 2],
+            mute: [0; 4],
+            solo: [0; 4],
+            lfo: [[LFO_DEFAULTS; 5]; 2],
         }
     }
 }
 
 impl From<&song::Mixer> for MixerParams {
     fn from(m: &song::Mixer) -> Self {
+        let channels = m.channels.map(|c| ChannelParams {
+            enabled: c.enabled,
+            level: c.level,
+            pan: c.pan,
+            send: c.delay_send,
+            dist: c.dist,
+        });
         MixerParams {
             master: m.master,
             comp_id: m.comp_id,
             pcf_id: m.pcf_id,
-            channels: m.channels.map(|c| ChannelParams {
-                enabled: c.enabled,
-                level: c.level,
-                pan: c.pan,
-                send: c.delay_send,
-                dist: c.dist,
-            }),
+            channels,
             limit: 0,
             limit_amt: 0,
             wet: [[WET_FULL; 3]; 4],
@@ -941,6 +1035,9 @@ impl From<&song::Mixer> for MixerParams {
             ott: [0; 2],
             ccomp: [CCOMP_DEFAULTS; 4],
             sc: [[0; 2]; 2],
+            mute: Self::mutes_of(&channels),
+            solo: [0; 4],
+            lfo: [[LFO_DEFAULTS; 5]; 2],
         }
     }
 }
@@ -975,6 +1072,9 @@ impl MixerParams {
             ott: [0; 2],
             ccomp: [CCOMP_DEFAULTS; 4],
             sc: [[0; 2]; 2],
+            mute: [0; 4],
+            solo: [0; 4],
+            lfo: [[LFO_DEFAULTS; 5]; 2],
         };
         for (c, ch) in p.channels.iter_mut().enumerate() {
             let o = 5 + 6 * c;
@@ -986,6 +1086,7 @@ impl MixerParams {
                 dist: b[o + 4],
             };
         }
+        p.mute = Self::mutes_of(&p.channels);
         p
     }
 }
@@ -1009,10 +1110,7 @@ impl MixerDevice {
             return self.live;
         }
         let mut p = self.pattern;
-        p.master = self.live.master;
-        for c in 0..4 {
-            p.channels[c].enabled = self.live.channels[c].enabled;
-        }
+        p.take_live(&self.live);
         p
     }
 }
@@ -1025,10 +1123,7 @@ impl SongDevice for MixerDevice {
         if on {
             self.pattern = self.live;
         } else {
-            self.pattern.master = self.live.master;
-            for c in 0..4 {
-                self.pattern.channels[c].enabled = self.live.channels[c].enabled;
-            }
+            self.pattern.take_live(&self.live);
             self.live = self.pattern;
         }
     }
@@ -1041,10 +1136,7 @@ impl SongDevice for MixerDevice {
         pattern.keep_fork(&self.pattern);
         self.pattern = pattern;
         if song_mode {
-            self.live.master = self.pattern.master;
-            for c in 0..4 {
-                self.live.channels[c].enabled = self.pattern.channels[c].enabled;
-            }
+            self.live.take_live(&self.pattern);
         } else {
             let live = self.live;
             self.live = self.pattern;
@@ -2393,13 +2485,20 @@ fn mix_wet(wet: &mut Block, dry: &Block, amount: u8) {
     }
 }
 
-fn live_value(devices: &mut Devices, d: song::Device, ctrl: u8) -> Option<u8> {
+fn live_value(
+    devices: &mut Devices,
+    globals: &song::Globals,
+    d: song::Device,
+    ctrl: u8,
+) -> Option<u8> {
     match d {
         song::Device::Mixer => {
             let m = &devices.mixer.live;
             match ctrl {
                 1 => Some(m.comp_id),
                 2 => Some(m.pcf_id),
+                TEMPO => Some(tempo_value(globals.tempo)),
+                SHUFFLE => Some(globals.shuffle),
                 _ if is_fork_mixer(ctrl) => m.fork(ctrl),
                 5..=28 => {
                     let p = &m.channels[((ctrl - 5) / 6) as usize];
@@ -2820,7 +2919,7 @@ impl Engine {
                         if (arranged && ctrl < 2) || f.seq.automated(i, ctrl) {
                             continue;
                         }
-                        if let Some(v) = live_value(&mut f.devices, d, ctrl) {
+                        if let Some(v) = live_value(&mut f.devices, &f.seq.globals, d, ctrl) {
                             f.seq.track_mut(i).insert(0, ctrl, v);
                         }
                     }
@@ -2843,18 +2942,18 @@ impl Engine {
                     }
                     // what the song moves goes back to its start, not to where the song is
                     let i = d.id() as usize;
-                    let (mut start, mut moved) = ([0xFF; 128], 0u128);
-                    for e in f.seq.events(i).iter().filter(|e| e.ctrl <= 127) {
+                    let mut start = [0xFF; crate::seq::CTRLS];
+                    let mut moved = [false; crate::seq::CTRLS];
+                    for e in f.seq.events(i) {
                         if e.tick <= 0 {
                             start[e.ctrl as usize] = e.value;
                         } else if crate::seq::automates(d, e.ctrl) {
-                            moved |= 1 << e.ctrl;
+                            moved[e.ctrl as usize] = true;
                         }
                     }
-                    let dev = f.devices.device_mut(d);
                     for (c, &v) in start.iter().enumerate() {
-                        if moved >> c & 1 != 0 && v != 0xFF {
-                            dev.set_param(c as u8, v);
+                        if moved[c] && v != 0xFF {
+                            f.seq.set(d, c as u8, v, &mut f.devices);
                         }
                     }
                 }
@@ -2881,8 +2980,9 @@ impl Engine {
         self.frame.seq.set_loop_on(v);
     }
 
-    /// Song msg 35 `{4,v}`: the tempo, BPM*1000.
+    /// Song msg 35 `{4,v}`: the tempo, BPM*1000. This fork: song mode records it.
     pub fn set_tempo(&mut self, v: u32) {
+        self.record_fork(TEMPO, tempo_value(v));
         self.frame.seq.set_tempo(v);
     }
 
@@ -2896,8 +2996,9 @@ impl Engine {
         self.frame.seq.set_loop_end(v);
     }
 
-    /// Song msg 35 `{20,v}`: the shuffle amount.
+    /// Song msg 35 `{20,v}`: the shuffle amount. This fork: song mode records it.
     pub fn set_shuffle(&mut self, v: u8) {
+        self.record_fork(SHUFFLE, v.min(127));
         self.frame.seq.set_shuffle(v);
     }
 

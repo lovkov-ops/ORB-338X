@@ -40,13 +40,16 @@ mod merge_tests;
 #[cfg(test)]
 mod tests;
 
-use crate::frame::Devices;
+use crate::frame::{self, Devices, SongDevice};
 use crate::song::{self, Device, Globals};
 
 /// `0x186A0` at 0x1001431B: the nodes of the DLL's event pool.
 pub const POOL_NODES: usize = 100_000;
 /// The tracks of a song, one per device.
 pub const TRACKS: usize = 9;
+/// The controllers of a track: the original's 0..=127, and this fork's mixer's above them
+/// ([`crate::frame::is_fork_mixer`]), which no track of the original has.
+pub const CTRLS: usize = 256;
 /// The lists of a song's [`Pool`]: list `k < 9` is track k's (`+0x108`), list `9 + k` its
 /// recording (`+0x198`).
 pub const LISTS: usize = 2 * TRACKS;
@@ -250,11 +253,11 @@ pub struct Track {
     /// chase). Zero from the ctor; set by the record hook (0x10021402) for the controller it
     /// records and cleared for all by the merge (`sub_1001F520`, 0x1001F767), so a controller
     /// moved by hand while recording keeps its value against the track until the next merge.
-    pub hold: [bool; 128],
+    pub hold: [bool; CTRLS],
     /// List `+0xD`: each controller's quantisation in 24-tick units, 1 from the list ctor. The
     /// recording list's (`+0x198`) stays 1 (the 303's slot 7, `sub_10021560`, sets only the
     /// first list's).
-    quant: [u8; 128],
+    quant: [u8; CTRLS],
 }
 
 /// A track with the song's pool: what a device's slots 7 and 8 get from the song ctor
@@ -299,7 +302,7 @@ enum Inserted {
 fn insert_into(
     pool: &mut Pool,
     k: usize,
-    quant: &[u8; 128],
+    quant: &[u8; CTRLS],
     tick: i32,
     ctrl: u8,
     value: u8,
@@ -335,11 +338,10 @@ fn insert_into(
     Inserted::At(at)
 }
 
-/// The quantisation unit of `ctrl`: `24*q` ticks. A controller above 127 reads past the
-/// 128-byte array in the DLL; no message the panel sends records one (orb records none,
-/// [`Sequencer::record_hook`]), and 1 stands in.
-fn quant_of(quant: &[u8; 128], ctrl: u8) -> i32 {
-    24 * quant.get(ctrl as usize).copied().unwrap_or(1) as i32
+/// The quantisation unit of `ctrl`: `24*q` ticks. (A controller above 127 reads past the
+/// 128-byte array in the DLL; only this fork's mixer has some, [`CTRLS`].)
+fn quant_of(quant: &[u8; CTRLS], ctrl: u8) -> i32 {
+    24 * quant[ctrl as usize] as i32
 }
 
 /// `sub_100146E4`: up to a multiple of `unit` (`lea ebx, [edx+eax*8-1]; cdq; idiv; imul`).
@@ -360,8 +362,8 @@ impl Track {
             device,
             list: device.id() as usize,
             next: 0,
-            hold: [false; 128],
-            quant: [1; 128],
+            hold: [false; CTRLS],
+            quant: [1; CTRLS],
         }
     }
 
@@ -395,7 +397,7 @@ impl Track {
     /// `sub_10014600(list, ctrl, q)`: controller `ctrl`'s quantisation becomes `q` 24-tick units
     /// (the 303's slot 7 sets 32 for controllers 0 and 1).
     pub fn set_quant(&mut self, ctrl: u8, q: u8) {
-        self.quant[ctrl as usize & 127] = q;
+        self.quant[ctrl as usize] = q;
     }
 
     /// `sub_10014750`, the insert of song msg 37 (`sub_10021010`): the tick is quantised and an
@@ -446,7 +448,7 @@ impl Track {
         ctrl: u8,
         value: u8,
     ) {
-        self.hold[ctrl as usize & 127] = true;
+        self.hold[ctrl as usize] = true;
         let unit = quant_of(&self.quant, ctrl);
         let mut t = if playing {
             round_up(now, unit)
@@ -459,7 +461,7 @@ impl Track {
         {
             t = start;
         }
-        insert_into(pool, self.rec(), &[1; 128], t, ctrl, value, true);
+        insert_into(pool, self.rec(), &[1; CTRLS], t, ctrl, value, true);
     }
 
     /// `sub_1001F520(track, t)`, the merge of the recording into the track:
@@ -493,11 +495,11 @@ impl Track {
         let (ev, rec) = (self.list, self.rec());
         if pool.list(rec).is_empty() {
             // nothing marked, removed or inserted
-            self.hold = [false; 128];
+            self.hold = [false; CTRLS];
             return;
         }
-        let mut marked = [false; 128];
-        let mut value = [0xFFu8; 128];
+        let mut marked = [false; CTRLS];
+        let mut value = [0xFFu8; CTRLS];
         let (s, end) = (pool.start(ev), pool.ends[ev]);
         let (rs, rn) = (pool.start(rec), pool.list(rec).len());
         // the applied node's index before the walk: a removed node before it moves it back
@@ -507,10 +509,10 @@ impl Track {
         while i < end && t >= pool.nodes[i].tick {
             let m = pool.nodes[i];
             while r < rn && pool.nodes[rs + r].tick <= m.tick {
-                marked[pool.nodes[rs + r].ctrl as usize & 127] = true;
+                marked[pool.nodes[rs + r].ctrl as usize] = true;
                 r += 1;
             }
-            let c = m.ctrl as usize & 127;
+            let c = m.ctrl as usize;
             value[c] = m.value;
             if marked[c] && m.tick != 0 {
                 // the node goes back to the pool
@@ -531,12 +533,12 @@ impl Track {
         }
         let recorded = pool.list(rec);
         while r < recorded.len() && t >= recorded[r].tick {
-            marked[recorded[r].ctrl as usize & 127] = true;
+            marked[recorded[r].ctrl as usize] = true;
             r += 1;
         }
         buf.0.clear();
         // 0x1001F675: the return to the automation, controllers ascending
-        for c in 0..128u8 {
+        for c in 0..=255u8 {
             if !marked[c as usize] {
                 continue;
             }
@@ -553,7 +555,7 @@ impl Track {
         }
         self.flush(pool, buf);
         pool.clear(rec);
-        self.hold = [false; 128];
+        self.hold = [false; CTRLS];
     }
 
     /// The node of tick `t` and controller `ctrl` in the list as the merge has it so far: the
@@ -652,13 +654,13 @@ impl Track {
 
     /// The chase `sub_100151F0(list, state, p)`: the value of the last event at or before `p` for
     /// each controller (0xFF for none), and the applied pointer moved to that event.
-    pub fn chase(&mut self, pool: &Pool, p: i32) -> [u8; 128] {
+    pub fn chase(&mut self, pool: &Pool, p: i32) -> [u8; CTRLS] {
         let events = self.events(pool);
-        let mut state = [0xFF; 128];
+        let mut state = [0xFF; CTRLS];
         let mut i = 0;
         while i < events.len() && p >= events[i].tick {
             let e = events[i];
-            state[e.ctrl as usize & 127] = e.value;
+            state[e.ctrl as usize] = e.value;
             i += 1;
         }
         self.next = i;
@@ -766,7 +768,7 @@ impl Track {
         let (mut i, mut j, mut at) = (w, n, w + n);
         while j > 0 {
             at -= 1;
-            let (tick, value) = event_of(&new[j - 1]);
+            let (tick, value) = event_of(&new[j - 1], top_value(self.device, ctrl));
             if i > s && pool.nodes[i - 1].tick >= tick {
                 i -= 1;
                 pool.nodes[at] = pool.nodes[i];
@@ -786,7 +788,7 @@ impl Track {
         let events = pool.list(self.list);
         while self.next < events.len() && t >= events[self.next].tick {
             let e = events[self.next];
-            if !self.hold[e.ctrl as usize & 127] {
+            if !self.hold[e.ctrl as usize] {
                 apply(e);
             }
             self.next += 1;
@@ -796,11 +798,11 @@ impl Track {
     /// `sub_100149F0`, run on every track by stop: an event whose value equals the previous
     /// value of its controller (0xFF before the first) is removed, unless it is at tick 0.
     pub fn prune(&mut self, pool: &mut Pool) {
-        let mut last = [0xFFu8; 128];
+        let mut last = [0xFFu8; CTRLS];
         let mut i = 0;
         while i < pool.list(self.list).len() {
             let e = pool.list(self.list)[i];
-            let c = e.ctrl as usize & 127;
+            let c = e.ctrl as usize;
             if e.value != last[c] {
                 last[c] = e.value;
                 i += 1;
@@ -875,10 +877,51 @@ pub fn arrange_events(d: Device, events: &[Event], bar: usize, cells: &[u8]) -> 
 }
 
 /// This fork's automation: whether a song's automation can have controller `ctrl` of device
-/// `d`: a track's (0..=127), not a machine's ENABLED or PATTERN, which the arrangement has.
+/// `d`: a track's (0..=127, or one of this fork's mixer's), not a machine's ENABLED or
+/// PATTERN, which the arrangement has.
 pub fn automates(d: Device, ctrl: u8) -> bool {
     let machine = (Device::Tb303_1.id()..=Device::Tr909.id()).contains(&d.id());
-    ctrl <= 127 && !(machine && arranges(ctrl))
+    has_track(d, ctrl) && !(machine && arranges(ctrl))
+}
+
+/// Whether device `d`'s track can have events of controller `ctrl` that the panel makes.
+fn has_track(d: Device, ctrl: u8) -> bool {
+    ctrl <= 127 || (d == Device::Mixer && frame::is_fork_mixer(ctrl))
+}
+
+/// This fork: the highest value an event of device `d`'s controller `ctrl` has.
+pub fn top_value(d: Device, ctrl: u8) -> u8 {
+    if d == Device::Mixer && ctrl == frame::TEMPO {
+        frame::TEMPO_MAX
+    } else {
+        127
+    }
+}
+
+/// Some controllers of a track, a bit each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Ctrls([u128; 2]);
+
+impl Ctrls {
+    fn has(&self, ctrl: u8) -> bool {
+        self.0[ctrl as usize >> 7] >> (ctrl & 127) & 1 != 0
+    }
+
+    fn set(&mut self, ctrl: u8, on: bool) {
+        let bit = 1u128 << (ctrl & 127);
+        let w = &mut self.0[ctrl as usize >> 7];
+        *w = if on { *w | bit } else { *w & !bit };
+    }
+}
+
+/// Slot 11 of device `dev` (`d`) with controller `ctrl`, as a track's event sets it. This fork:
+/// the tempo and the shuffle are the transport's, not the mixer's.
+fn set_of(globals: &mut Globals, d: Device, dev: &mut dyn SongDevice, ctrl: u8, value: u8) {
+    match (d, ctrl) {
+        (Device::Mixer, frame::TEMPO) => globals.tempo = frame::tempo_of(value),
+        (Device::Mixer, frame::SHUFFLE) => globals.shuffle = value,
+        _ => dev.set_param(ctrl, value),
+    }
 }
 
 /// This fork's automation: `(tick, value)` events as [`Sequencer::automate`] takes them, five
@@ -891,9 +934,9 @@ pub fn event_bytes(events: &[(i32, u8)]) -> Vec<u8> {
     events.iter().flat_map(bytes).collect()
 }
 
-fn event_of(b: &[u8; 5]) -> (i32, u8) {
+fn event_of(b: &[u8; 5], top: u8) -> (i32, u8) {
     let tick = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    (tick.clamp(0, LAST_EVENT_TICK), b[4].min(127))
+    (tick.clamp(0, LAST_EVENT_TICK), b[4].min(top))
 }
 
 /// This fork's automation: `list`, a track's events, after [`Sequencer::automate`] of the same
@@ -939,10 +982,10 @@ pub struct Sequencer {
     /// the controllers that have an automation, a bit each: their start values stay the song's
     /// when the mode changes.
     pub automations: u64,
-    automated: [u128; TRACKS],
+    automated: [Ctrls; TRACKS],
     /// This fork: the controllers the panel's LFOs move around an automation, a bit each: the
     /// song does not set these ([`Sequencer::modulate`]).
-    modulated: [u128; TRACKS],
+    modulated: [Ctrls; TRACKS],
     /// This fork: the tick the arrangement ends at, as the song end does ([`SONG_END`]);
     /// [`NO_END`] (the original's) for none.
     pub end: i32,
@@ -977,8 +1020,8 @@ impl Default for Sequencer {
             merges: 0,
             arranges: 0,
             automations: 0,
-            automated: [0; TRACKS],
-            modulated: [0; TRACKS],
+            automated: [Ctrls::default(); TRACKS],
+            modulated: [Ctrls::default(); TRACKS],
             end: NO_END,
             buf: MergeBuf::default(),
         }
@@ -1024,8 +1067,8 @@ impl Sequencer {
             let state = tr.chase(&self.pool, p);
             let d = devices.device_mut(tr.device);
             for (c, &v) in state.iter().enumerate() {
-                if v != 0xFF && self.modulated[tr.list] >> c & 1 == 0 {
-                    d.set_param(c as u8, v);
+                if v != 0xFF && !self.modulated[tr.list].has(c as u8) {
+                    set_of(&mut self.globals, tr.device, d, c as u8, v);
                 }
             }
         }
@@ -1036,9 +1079,10 @@ impl Sequencer {
         for tr in &mut self.tracks {
             let d = devices.device_mut(tr.device);
             let own = self.modulated[tr.list];
+            let (globals, device) = (&mut self.globals, tr.device);
             tr.advance(&self.pool, t, |e| {
-                if own >> (e.ctrl & 127) & 1 == 0 {
-                    d.set_param(e.ctrl, e.value);
+                if !own.has(e.ctrl) {
+                    set_of(globals, device, d, e.ctrl, e.value);
                 }
             });
         }
@@ -1149,16 +1193,18 @@ impl Sequencer {
         let p = p.max(0);
         if self.song_mode() {
             for tr in &mut self.tracks {
-                let mut moved: u128 = 3 | self.automated[tr.list];
+                let mut moved = self.automated[tr.list];
+                moved.set(0, true);
+                moved.set(1, true);
                 for e in tr.events(&self.pool).iter().filter(|e| e.tick > 0) {
-                    moved |= 1 << (e.ctrl & 127);
+                    moved.set(e.ctrl, true);
                 }
-                moved &= !self.modulated[tr.list];
                 let state = tr.chase(&self.pool, p);
                 let d = devices.device_mut(tr.device);
                 for (c, &v) in state.iter().enumerate() {
-                    if v != 0xFF && moved >> c & 1 != 0 {
-                        d.set_param(c as u8, v);
+                    let c = c as u8;
+                    if v != 0xFF && moved.has(c) && !self.modulated[tr.list].has(c) {
+                        set_of(&mut self.globals, tr.device, d, c, v);
                     }
                 }
             }
@@ -1299,15 +1345,14 @@ impl Sequencer {
             return;
         }
         let i = d.id() as usize;
-        let bit = 1u128 << ctrl;
-        self.automated[i] = (self.automated[i] & !bit) | if kept { bit } else { 0 };
+        self.automated[i].set(ctrl, kept);
         let (now, song_mode) = (self.tick_pos(), self.song_mode());
         let tr = &mut self.tracks[i];
         tr.replace(&mut self.pool, ctrl, events);
         let v = tr.chase(&self.pool, now)[ctrl as usize];
-        let own = self.modulated[i] & bit != 0;
+        let own = self.modulated[i].has(ctrl);
         if song_mode && v != 0xFF && !tr.hold[ctrl as usize] && !own {
-            devices.device_mut(d).set_param(ctrl, v);
+            self.set(d, ctrl, v, devices);
         }
     }
 
@@ -1319,27 +1364,31 @@ impl Sequencer {
             return;
         }
         let i = d.id() as usize;
-        let bit = 1u128 << ctrl;
         if let Some(v) = value {
-            self.modulated[i] |= bit;
-            devices.device_mut(d).set_param(ctrl, v);
+            self.modulated[i].set(ctrl, true);
+            self.set(d, ctrl, v, devices);
             return;
         }
-        if self.modulated[i] & bit == 0 {
+        if !self.modulated[i].has(ctrl) {
             return;
         }
-        self.modulated[i] &= !bit;
+        self.modulated[i].set(ctrl, false);
         let (now, song_mode) = (self.tick_pos(), self.song_mode());
         let tr = &mut self.tracks[i];
         let v = tr.chase(&self.pool, now)[ctrl as usize];
         if song_mode && v != 0xFF && !tr.hold[ctrl as usize] {
-            devices.device_mut(d).set_param(ctrl, v);
+            self.set(d, ctrl, v, devices);
         }
+    }
+
+    /// This fork: controller `ctrl` of device `d` as an event of its track sets it.
+    pub fn set(&mut self, d: Device, ctrl: u8, value: u8, devices: &mut Devices) {
+        set_of(&mut self.globals, d, devices.device_mut(d), ctrl, value);
     }
 
     /// This fork: whether controller `ctrl` of track `i` has an automation.
     pub fn automated(&self, i: usize, ctrl: u8) -> bool {
-        ctrl <= 127 && self.automated[i] >> ctrl & 1 == 1
+        self.automated[i].has(ctrl)
     }
 
     /// This fork: whether track `i`'s bars are arranged: it is a channel device's, and the
@@ -1362,9 +1411,10 @@ impl Sequencer {
     /// Not modelled: the warning the DLL sends the host when its pool has 99, 50 or fewer than
     /// 10 nodes free (top-level msg 79, `sub_1001D440`, 0x10021378), and a controller above
     /// 127, which no panel message records (the DLL's hold, quantisation and merge arrays are
-    /// 128 bytes; such a controller reads and writes past them).
+    /// 128 bytes; such a controller reads and writes past them) but this fork's mixer's
+    /// ([`CTRLS`]).
     pub fn record_hook(&mut self, d: Device, ctrl: u8, value: u8) {
-        if !self.song_mode() || self.globals.byte2 == 0 || ctrl > 127 {
+        if !self.song_mode() || self.globals.byte2 == 0 || !has_track(d, ctrl) {
             return;
         }
         let now = self.tick_pos();
@@ -1475,7 +1525,7 @@ impl Solo {
         self.track.recorded(&self.pool)
     }
 
-    pub fn chase(&mut self, p: i32) -> [u8; 128] {
+    pub fn chase(&mut self, p: i32) -> [u8; CTRLS] {
         self.track.chase(&self.pool, p)
     }
 

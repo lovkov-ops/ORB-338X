@@ -416,9 +416,9 @@ fn an_rbsx_keeps_the_effects_slots() {
     // the song's own tracks have none of their events
     let file = rbs::Song::parse(&std::fs::read(&out).unwrap()).unwrap();
     assert!(
-        file.tracks
+        file.tracks[Device::Mixer as usize]
+            .events
             .iter()
-            .flat_map(|t| &t.events)
             .all(|e| !orb_engine::frame::is_fork_mixer(e.ctrl))
     );
 

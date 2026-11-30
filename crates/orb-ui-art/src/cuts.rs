@@ -474,17 +474,28 @@ fn top_bar(c: &mut Cuts) {
     }
     c.place("transport.mode", 157.0, 4.5);
 
-    // the transport keys: face and icon; lit is the play key's face, pressed a shade
+    // the transport keys (the user's top bar, in the transport section's coordinates): face and
+    // icon; lit is the play key's face, pressed a shade. The first mockup's keys, their frame
+    // and its loop key are left out of the background, the frame is the top bar's
+    let t = Mockup::top_bar();
+    for g in 27..=38 {
+        c.take(&grp(m, &format!("1.{g}")));
+    }
+    c.take(&grp(m, "1.42"));
+    let frame: String = (grp(t, "0.16.0").iter())
+        .map(|s| s.transformed("translate(16 0)"))
+        .collect();
+    c.replace(&grp(m, "1.26"), &frame);
     let keys: [(&str, &[&str], bool); 5] = [
-        ("play", &["1.27", "1.28"], true),
-        ("stop", &["1.29", "1.30"], false),
-        ("rewind", &["1.31", "1.32", "1.33"], false),
-        ("ff", &["1.34", "1.35", "1.36"], false),
-        ("record", &["1.37", "1.38"], true),
+        ("play", &["0.16.1", "0.16.2"], true),
+        ("stop", &["0.16.3", "0.16.4"], false),
+        ("rewind", &["0.16.5", "0.16.6", "0.16.7"], false),
+        ("ff", &["0.16.8", "0.16.9", "0.16.10"], false),
+        ("record", &["0.16.11", "0.16.15"], true),
     ];
     for (name, chains, has_lit) in keys {
-        let v = grps(m, chains);
-        let face = grp(m, chains[0]);
+        let v = grps(t, chains);
+        let face = grp(t, chains[0]);
         let b = bbox(&face);
         let face_hex = face[0].hex().unwrap();
         let rest = recolor(&face, &[(face_hex.as_str(), "#2c3542")]) + &body(&v[1..]);
@@ -510,24 +521,21 @@ fn top_bar(c: &mut Cuts) {
             };
             c.parts.push(mk("lit", &lit));
         }
-        c.take(&v);
-        c.place(&format!("transport.{name}"), b.x0, b.y0);
+        c.place(&format!("transport.{name}"), b.x0 + 16.0, b.y0);
     }
 
-    // the loop key: on is the mockup's (amber), off slate with a light sign
-    let face = grp(m, "1.42.0");
-    let sign = grps(m, &["1.42.1", "1.42.2", "1.42.3", "1.42.4"]);
+    // the loop key, the sixth of them: on is amber with a dark sign, off dark with an amber one
+    let face = grp(t, "0.16.13");
+    let sign = grp(t, "0.16.14");
     let b = bbox(&face);
     let on = format!("{}{}", body(&face), body(&sign));
     let off =
-        recolor(&face, &[("#ffb000", "#2c3542")]) + &recolor(&sign, &[("#1b1c1e", "#e9edf2")]);
+        recolor(&face, &[("#ffb000", "#2c3542")]) + &recolor(&sign, &[("#1b1c1e", "#ffb000")]);
     c.parts
         .push(part("toggle_loop_on", b.x0, b.y0, b.w(), b.h(), &on));
     c.parts
         .push(part("toggle_loop_off", b.x0, b.y0, b.w(), b.h(), &off));
-    c.take(&face);
-    c.take(&sign);
-    c.place("transport.loop", b.x0, b.y0);
+    c.place("transport.loop", b.x0 + 16.0, b.y0);
 
     // the old logo's shapes are left out of the background: the ORB-338X logo is drawn over
     // it (`logo`)
@@ -556,16 +564,16 @@ fn logo(c: &mut Cuts) {
     use crate::parts::{LOGO_BOX, LOGO_H, LOGO_PIECES, LOGO_W};
     let m = Mockup::top_bar();
     let groups = [
-        "0.13.1.0.0",
-        "0.13.1.0.1",
-        "0.13.1.0.2",
-        "0.13.1.0.3",
-        "0.13.1.1",
-        "0.13.1.2",
-        "0.13.1.3",
-        "0.13.1.4",
-        "0.13.0",
-        "0.14",
+        "0.11.1.0.0",
+        "0.11.1.0.1",
+        "0.11.1.0.2",
+        "0.11.1.0.3",
+        "0.11.1.1",
+        "0.11.1.2",
+        "0.11.1.3",
+        "0.11.1.4",
+        "0.11.0",
+        "0.12",
     ];
     let mut whole = String::new();
     for (name, g) in LOGO_PIECES.iter().zip(groups) {
