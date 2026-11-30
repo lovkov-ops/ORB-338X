@@ -1,0 +1,361 @@
+//! This fork: the arranger's right click menu, and its CUT, COPY and PASTE of cells.
+//!
+//! A right click on a machine's cell opens a black menu at the pointer: CUT, COPY, PASTE and
+//! INSERT NOTES (notes.rs). It is for the chosen cells when the cell is one of them, else for the
+//! cell alone (it is outlined). A press beside it and Escape close it. (A Mac's Ctrl click, which
+//! is a right click there, chooses one more cell instead: arranger.rs.)
+//!
+//! CUT and COPY take the bars' patterns, not what is in the patterns: from the first of the cells
+//! to the last, the ones between that are not chosen left out. PASTE puts them from the first of
+//! the cells on, into the machine they are from. Cmd+X, Cmd+C and Cmd+V (Ctrl) are these while the
+//! picker is open (while cells are chosen), else the pattern's (pattern_clip.rs).
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Sense,
+    Stroke, Ui, Vec2,
+};
+use orb_engine::seq::{ARRANGE_BARS, EMPTY};
+
+use crate::app::{App, View};
+use crate::generate::GREEN;
+use crate::layout::{PANEL_H, PANEL_W};
+use crate::palette::{INK, SLATE_DARK};
+
+/// The menu's size, its items' first top, their height, the line's place, the corners.
+const W: f32 = 112.0;
+const H: f32 = 84.0;
+const ITEM_Y: f32 = 4.0;
+const ITEM_DY: f32 = 17.0;
+const LINE_Y: f32 = 58.0;
+const LAST_Y: f32 = 62.0;
+const CORNER: f32 = 5.0;
+const TEXT: f32 = 7.4;
+const GRAY: Color32 = Color32::from_gray(0x56);
+
+/// The first line of the cells' text on the clipboard.
+const HEADER: &str = "ORB-338X cells 1";
+
+/// The menu's items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Cut,
+    Copy,
+    Paste,
+    InsertNotes,
+}
+
+impl Item {
+    pub const ALL: [Item; 4] = [Item::Cut, Item::Copy, Item::Paste, Item::InsertNotes];
+}
+
+/// The open menu: where it is (panel pixels), its cells' row and bars, and the bar clicked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellMenu {
+    at: (f32, f32),
+    pub row: usize,
+    pub bars: Vec<usize>,
+    pub bar: usize,
+}
+
+/// Copied cells: the machine's row and the bars' patterns (`None` a bar left out).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellClip {
+    pub row: usize,
+    pub cells: Vec<Option<u8>>,
+}
+
+impl CellClip {
+    /// The text form: a header, the row, the cells (a pattern's number, `.` an empty cell, `-`
+    /// one left out).
+    pub fn to_text(&self) -> String {
+        let one = |c: &Option<u8>| match c {
+            None => "-".to_string(),
+            Some(EMPTY) => ".".to_string(),
+            Some(p) => p.to_string(),
+        };
+        let cells: Vec<String> = self.cells.iter().map(one).collect();
+        format!("{HEADER}\nrow {}\n{}\n", self.row, cells.join(" "))
+    }
+
+    /// Reads [`CellClip::to_text`]'s form; any other text is None.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        if lines.next()? != HEADER {
+            return None;
+        }
+        let row = lines.next()?.strip_prefix("row ")?.parse().ok()?;
+        let one = |c: &str| match c {
+            "-" => Some(None),
+            "." => Some(Some(EMPTY)),
+            p => p.parse().ok().filter(|&p: &u8| p < 32).map(Some),
+        };
+        let cells: Option<Vec<_>> = lines.next()?.split_whitespace().map(one).collect();
+        let cells = cells.filter(|c| !c.is_empty() && c.len() <= ARRANGE_BARS)?;
+        (row < 4 && lines.next().is_none()).then_some(CellClip { row, cells })
+    }
+}
+
+impl App {
+    /// The open menu of the arranger's cells.
+    pub fn cell_menu(&self) -> Option<&CellMenu> {
+        self.cell_menu.as_ref()
+    }
+
+    /// Opens the menu of cell (`row`, `bar`) at a panel point.
+    pub fn open_cell_menu(&mut self, row: usize, bar: usize, at: Pos2) {
+        let bars = match self.chosen_cells() {
+            Some((r, bars)) if r == row && bars.contains(&bar) => bars,
+            _ => vec![bar],
+        };
+        let at = (at.x.min(PANEL_W - W - 2.0), at.y.min(PANEL_H - H - 2.0));
+        self.cell_menu = Some(CellMenu { at, row, bars, bar });
+    }
+
+    /// Where an item of the open menu is (panel pixels).
+    pub fn cell_menu_rect(&self, item: Item) -> Option<(f32, f32, f32, f32)> {
+        let (x, y) = self.cell_menu.as_ref()?.at;
+        let dy = match item {
+            Item::InsertNotes => LAST_Y,
+            i => ITEM_Y + ITEM_DY * i as usize as f32,
+        };
+        Some((x, y + dy, W, ITEM_DY))
+    }
+
+    /// Whether an item of the open menu does something.
+    pub fn cell_menu_usable(&self, item: Item) -> bool {
+        let Some(m) = &self.cell_menu else {
+            return false;
+        };
+        let cell = |bar: &usize| self.cells(m.row).get(*bar).copied().unwrap_or(EMPTY);
+        match item {
+            Item::Cut | Item::Copy => m.bars.iter().any(|b| cell(b) != EMPTY),
+            Item::Paste => self.cell_clip.as_ref().is_some_and(|c| c.row == m.row),
+            // the drum machines' window is not made yet
+            Item::InsertNotes => m.row < 2 && cell(&m.bar) != EMPTY,
+        }
+    }
+
+    /// Does an item of the open menu and closes it; an item that does nothing stays open.
+    pub fn choose_cell_item(&mut self, item: Item) {
+        if !self.cell_menu_usable(item) {
+            return;
+        }
+        let Some(m) = self.cell_menu.take() else {
+            return;
+        };
+        match item {
+            Item::Cut => self.copy_cells(m.row, &m.bars, true),
+            Item::Copy => self.copy_cells(m.row, &m.bars, false),
+            Item::Paste => self.paste_cells(m.row, m.bars[0], None),
+            Item::InsertNotes => {
+                if let Some(&p) = self.cells(m.row).get(m.bar) {
+                    self.open_notes(m.row, m.bar, p);
+                }
+            }
+        }
+    }
+
+    /// Copies the bars `bars` (in order) of row `row`; CUT also empties them.
+    pub fn copy_cells(&mut self, row: usize, bars: &[usize], cut: bool) {
+        let (Some(&first), Some(&last)) = (bars.first(), bars.last()) else {
+            return;
+        };
+        let of = |b: usize| self.cells(row).get(b).copied().unwrap_or(EMPTY);
+        let cells = (first..=last).map(|b| bars.contains(&b).then(|| of(b)));
+        let clip = CellClip {
+            row,
+            cells: cells.collect(),
+        };
+        self.clip_text = Some(clip.to_text());
+        self.cell_clip = Some(clip);
+        if cut {
+            self.put_cells(row, bars, EMPTY);
+        }
+    }
+
+    /// Puts copied cells (`clip`, or the app's own copy) from bar `bar` of row `row` on; nothing
+    /// when they are another machine's.
+    pub fn paste_cells(&mut self, row: usize, bar: usize, clip: Option<CellClip>) {
+        let Some(clip) = clip.or_else(|| self.cell_clip.clone()) else {
+            return;
+        };
+        if clip.row != row {
+            return;
+        }
+        for (i, c) in clip.cells.iter().enumerate() {
+            if let &Some(c) = c
+                && bar + i < ARRANGE_BARS
+            {
+                self.arrange(row, bar + i, &[c]);
+            }
+        }
+    }
+
+    /// Bars `bars` (in order) of row `row` become `value`.
+    pub(crate) fn put_cells(&mut self, row: usize, bars: &[usize], value: u8) {
+        for run in bars.chunk_by(|a, b| a + 1 == *b) {
+            self.arrange(row, run[0], &vec![value; run.len()]);
+        }
+    }
+
+    /// The Copy, Cut and Paste events on the chosen cells; false when the event is not theirs
+    /// (none is chosen, or the text pasted is something else).
+    pub(crate) fn cells_clipboard(&mut self, ev: &egui::Event) -> bool {
+        let Some((row, bars)) = self.chosen_cells().filter(|_| self.arranging()) else {
+            return false;
+        };
+        match ev {
+            egui::Event::Copy => self.copy_cells(row, &bars, false),
+            egui::Event::Cut => self.copy_cells(row, &bars, true),
+            egui::Event::Paste(text) => match CellClip::from_text(text) {
+                Some(clip) => self.paste_cells(row, bars[0], Some(clip)),
+                None => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether a panel point is on the open menu.
+    pub(crate) fn on_cell_menu(&self, p: Pos2) -> bool {
+        self.cell_menu
+            .as_ref()
+            .is_some_and(|m| Rect::from_min_size(m.at.into(), Vec2::new(W, H)).contains(p))
+    }
+
+    /// Draws the open menu and takes its input.
+    pub(crate) fn cell_menu_ui(&mut self, ui: &Ui, view: &View) {
+        if !self.arranging() || self.browsing() || self.prompting() || self.error_open() {
+            self.cell_menu = None;
+        }
+        let Some(m) = self.cell_menu.clone() else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.cell_menu = None;
+            return;
+        }
+        let k = view.scale;
+        let rect = view.rect(m.at.0, m.at.1, W, H);
+        let item = |i: Item| {
+            let r = self.cell_menu_rect(i);
+            r.map_or(Rect::NOTHING, |(x, y, w, h)| view.rect(x, y, w, h))
+        };
+        let (pressed, hover) = ctx.input(|i| {
+            let press = i.events.iter().find_map(|e| match *e {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => Some(pos),
+                _ => None,
+            });
+            (press, i.pointer.hover_pos())
+        });
+        egui::Area::new(egui::Id::unique("orb_cell_menu"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(&ctx, |ui| {
+                ui.allocate_exact_size(rect.size(), Sense::click());
+                let p = ui.painter();
+                let round = |px: f32| CornerRadius::same((px * k).round() as u8);
+                p.rect_filled(rect, round(CORNER), Color32::BLACK);
+                let line = |x: f32| view.rect(m.at.0 + x, m.at.1 + LINE_Y, 0.0, 0.0).min;
+                let stroke = Stroke::new((0.8 * k).max(1.0), GRAY);
+                p.line_segment([line(4.0), line(W - 4.0)], stroke);
+                for i in Item::ALL {
+                    let r = item(i);
+                    let on = self.cell_menu_usable(i);
+                    if on && hover.is_some_and(|h| r.contains(h)) {
+                        p.rect_filled(r.shrink2(Vec2::new(4.0 * k, k)), round(2.0), SLATE_DARK);
+                    }
+                    let (word, key) = match i {
+                        Item::Cut => ("CUT", Some(&crate::pattern_clip::CUT)),
+                        Item::Copy => ("COPY", Some(&crate::pattern_clip::COPY)),
+                        Item::Paste => ("PASTE", Some(&crate::pattern_clip::PASTE)),
+                        Item::InsertNotes => ("INSERT NOTES", None),
+                    };
+                    let color = match i {
+                        _ if !on => GRAY,
+                        Item::InsertNotes => GREEN,
+                        _ => INK,
+                    };
+                    let at = r.left_center() + Vec2::new(10.0 * k, 0.0);
+                    paint_spaced(ui, at, Align2::LEFT_CENTER, word, TEXT, color, k);
+                    if let Some(key) = key {
+                        let at = r.right_center() - Vec2::new(10.0 * k, 0.0);
+                        let text = crate::shortcuts::text(&ctx, key).replace("Cmd+", "⌘");
+                        paint_spaced(ui, at, Align2::RIGHT_CENTER, &text, 6.4, GRAY, k);
+                    }
+                }
+            });
+        if let Some(p) = pressed {
+            match Item::ALL.into_iter().find(|&i| item(i).contains(p)) {
+                Some(i) => {
+                    self.choose_cell_item(i);
+                    ctx.request_repaint();
+                }
+                None if !rect.contains(p) => self.cell_menu = None,
+                None => {}
+            }
+        }
+    }
+}
+
+/// A word of the arranger's windows, its letters spaced, drawn twice a hair apart (bold as the
+/// drawing's).
+pub(crate) fn paint_spaced(
+    ui: &Ui,
+    at: Pos2,
+    align: Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+    scale: f32,
+) {
+    let mut job = egui::text::LayoutJob::default();
+    let spacing = 0.05 * size * scale;
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(size * scale),
+            color,
+            extra_letter_spacing: spacing,
+            ..Default::default()
+        },
+    );
+    let galley = ui.painter().layout_job(job);
+    let bold = 0.03 * size * scale;
+    // the last letter's spacing is not part of the word
+    let r = align.anchor_size(at, galley.size() - Vec2::new(spacing - bold, 0.0));
+    ui.painter().galley(r.min, galley.clone(), color);
+    ui.painter()
+        .galley(r.min + Vec2::new(bold, 0.0), galley, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cells_text_round_trips_and_other_text_is_refused() {
+        let c = CellClip {
+            row: 2,
+            cells: vec![Some(0), None, Some(EMPTY), Some(31)],
+        };
+        assert_eq!(CellClip::from_text(&c.to_text()), Some(c.clone()));
+        for bad in [
+            "".to_string(),
+            "hello".to_string(),
+            c.to_text().replace("31", "32"),
+            c.to_text().replace("row 2", "row 4"),
+        ] {
+            assert_eq!(CellClip::from_text(&bad), None, "{bad}");
+        }
+    }
+}

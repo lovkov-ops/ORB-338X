@@ -40,6 +40,8 @@
 //!   line through the pointer's height, a double click on it straightens it. So does an Option drag
 //!   up or down, and an Option double click, anywhere on the line. A switch's values do not move in
 //!   between.
+//! - A right click on a machine's cell opens its menu: CUT, COPY, PASTE and INSERT NOTES
+//!   (cell_menu.rs, notes.rs).
 //! - A row that is off (its channel muted, its effect off) is dim.
 //! - The wheel moves the rows up and down, and the bars with Shift or sideways; the bar under the
 //!   grid is dragged, as is the one at its right for the rows.
@@ -430,9 +432,7 @@ impl App {
         let Some((row, bars)) = self.chosen_cells() else {
             return;
         };
-        for run in bars.chunk_by(|a, b| a + 1 == *b) {
-            self.arrange(row, run[0], &vec![value; run.len()]);
-        }
+        self.put_cells(row, &bars, value);
     }
 
     pub fn picker_close_rect(&self) -> Option<(f32, f32, f32, f32)> {
@@ -450,7 +450,8 @@ impl App {
         let on = |(x, y, w, h): (f32, f32, f32, f32)| {
             Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)).contains(p)
         };
-        self.arranging() && (on(AREA) || self.picker_rect().is_some_and(on))
+        let on = on(AREA) || self.picker_rect().is_some_and(on) || self.on_cell_menu(p);
+        (self.arranging() && on) || self.on_notes(p)
     }
 
     /// The first bar shown and how many are.
@@ -883,7 +884,9 @@ impl App {
             let free = !self.browsing()
                 && !self.prompting()
                 && !self.error_open()
-                && self.generate_list.is_none();
+                && self.generate_list.is_none()
+                && self.cell_menu.is_none()
+                && self.notes.is_none();
             if free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.unzoom();
             }
@@ -940,6 +943,19 @@ impl App {
                         self.grab_at(view.to_panel(pos), false, true)
                     {
                         self.choose_one_more(row, from);
+                    }
+                }
+                // a right click on a cell: its menu (cell_menu.rs)
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    ..
+                } if over && r.rect.contains(pos) => {
+                    let p = view.to_panel(pos);
+                    match self.grab_at(p, false, true) {
+                        Some(Grab::Cells { row, from, .. }) => self.open_cell_menu(row, from, p),
+                        _ => self.cell_menu = None,
                     }
                 }
                 egui::Event::PointerButton {
@@ -1396,7 +1412,9 @@ impl App {
                     }
                 }
                 let pick = self.arranger.pick;
+                let menu = self.cell_menu();
                 if pick == Some((row, bar))
+                    || menu.is_some_and(|m| m.row == row && m.bars.contains(&bar))
                     || (pick.is_some_and(|p| p.0 == row) && self.arranger.more.contains(&bar))
                 {
                     let stroke = Stroke::new((0.8 * k).max(1.0), CHOSEN);
@@ -1614,7 +1632,11 @@ impl App {
         let hit = |p: Pos2, r: Option<(f32, f32, f32, f32)>| {
             r.is_some_and(|(x, y, w, h)| view.rect(x, y, w, h).contains(p))
         };
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        // the menu over it and the notes' window take Escape first
+        if self.cell_menu.is_none()
+            && self.notes.is_none()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
             self.arranger.pick = None;
             return;
         }

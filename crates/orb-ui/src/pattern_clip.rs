@@ -285,6 +285,10 @@ impl App {
         let events = ui.input(|i| i.events.clone());
         let r = self.panel.focus;
         for ev in events {
+            // the arranger's chosen cells (cell_menu.rs)
+            if self.cells_clipboard(&ev) {
+                continue;
+            }
             match ev {
                 egui::Event::Copy => self.pattern_copy(r, false),
                 egui::Event::Cut => self.pattern_copy(r, true),

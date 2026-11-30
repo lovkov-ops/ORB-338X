@@ -214,6 +214,12 @@ pub struct App {
     pub(crate) lfo_time: Option<f64>,
     pub(crate) lfo_stamp: Option<std::time::Instant>,
     pub(crate) rng: crate::random::Rng,
+    /// This fork: the arranger's cells Copy or Cut took last, the open menu of a right click on
+    /// them (cell_menu.rs) and the notes' window (notes.rs).
+    pub(crate) cell_clip: Option<crate::cell_menu::CellClip>,
+    pub(crate) cell_menu: Option<crate::cell_menu::CellMenu>,
+    pub(crate) notes: Option<crate::notes::Notes>,
+    pub notes_look: crate::notes::Look,
     /// The pattern Copy or Cut took last (`pattern_clip.rs`).
     pub(crate) pattern_clip: Option<crate::pattern_clip::PatternClip>,
     /// Its text, for the system clipboard at the end of the frame.
@@ -306,6 +312,10 @@ impl App {
             lfo_stamp: None,
             rng: crate::random::Rng::from_time(),
             pattern_clip: None,
+            cell_clip: None,
+            cell_menu: None,
+            notes: None,
+            notes_look: Default::default(),
             clip_text: None,
             audition_tables: None,
             logo_anim: false,
@@ -804,6 +814,8 @@ impl App {
         self.instrument_selection(ui, &view);
         self.arranger_ui(ui, &view, now);
         self.generate_ui(ui, &view);
+        self.cell_menu_ui(ui, &view);
+        self.notes_ui(ui, &view, now);
 
         // a key pressed in pitch mode is heard while the song is stopped (audition.rs)
         self.audition_step();

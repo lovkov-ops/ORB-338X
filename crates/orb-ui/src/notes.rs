@@ -1,0 +1,1038 @@
+//! This fork: INSERT NOTES, the window of a bass synth's pattern (a right click on an arranger's
+//! cell, cell_menu.rs), drawn after the user's mockups (`SVG FILES/INSERT NOTES`).
+//!
+//! At the left an upright keyboard, the notes of the synth's scale lit as on the panel; in the
+//! middle the sixteen steps, a row per note. A note is the step's note with its DOWN and UP, so
+//! there are three octaves. What is written here is the pattern's own steps, the ones the synth's
+//! keys and buttons write: each shows at once what the other changed.
+//!
+//! - A press on an empty place writes a note there (a step has one); a drag draws. A click on a
+//!   note takes it away, a drag moves it to another step or note. Without Shift it is heard.
+//! - A press on a key of the keyboard plays it.
+//! - Under each step DOWN, UP, ACCENT and SLIDE; a drag over them gives them all the first's value.
+//! - The line at the pattern's end is dragged: the pattern's STEPS. Steps after it are dim and take
+//!   no clicks.
+//! - ZOOM: an octave (1X), half an octave more above and below (1.5X), three octaves (3X). The
+//!   wheel moves it by an octave, after a few of its notches.
+//! - SCALE OFF / ON: on, only the notes of the scale have rows (a green dash is where a note that
+//!   is not in it would be). SCALE and KEY are the GENERATE menu's (generate.rs).
+//! - A drag of the top moves the window, CLOSE and Escape close it.
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect,
+    Sense, Stroke, Ui, Vec2,
+};
+
+use crate::app::{App, View};
+use crate::cell_menu::paint_spaced;
+use crate::generate::{self, Field, GREEN};
+use crate::layout::{PANEL_H, PANEL_W};
+use crate::model::{Panel, Step303};
+use crate::palette::{AMBER, INK, INK_DIM, SLATE_DARK};
+use crate::scale::{KEYS, SCALES, key_in};
+
+/// The window's size; its top's line.
+pub const W: f32 = 528.0;
+pub const H: f32 = 267.0;
+const TOP: f32 = 23.5;
+/// The keyboard's left and width; the steps' left and width; the rows' top and height together.
+const KEYS_X: f32 = 8.0;
+const KEYS_W: f32 = 66.0;
+const GRID_X: f32 = 80.0;
+const STEP_DX: f32 = 27.0;
+const STEP_W: f32 = 26.0;
+const GRID_Y: f32 = 34.0;
+const GRID_H: f32 = 168.0;
+/// The parameters' top, their rows, a button.
+const PAR_Y: f32 = 210.0;
+const PAR_DY: f32 = 12.0;
+const PAR_H: f32 = 10.0;
+const PAR_W: f32 = 21.0;
+/// The end line's bottom, and how near a press takes hold of it.
+const END_Y: f32 = 256.0;
+const END_HIT: f32 = 3.0;
+/// The buttons: x, y, width, height.
+const SCALE_AT: (f32, f32, f32, f32) = (8.0, 5.0, 58.0, 16.0);
+const FIELD_AT: [(f32, f32, f32, f32); 2] = [(73.0, 4.0, 85.0, 18.0), (159.0, 4.0, 35.0, 18.0)];
+const ZOOM_AT: (f32, f32, f32, f32) = (8.0, 210.0, 28.0, 46.0);
+const CLOSE_AT: (f32, f32, f32, f32) = (482.0, 3.0, 42.0, 20.0);
+/// The notches of the wheel (and a trackpad's points for one) that move the keyboard an octave;
+/// a wheel that rests this long (seconds) starts again.
+const NOTCHES: f32 = 3.0;
+const NOTCH: f32 = 30.0;
+const WHEEL_REST: f64 = 1.5;
+/// The highest note: three octaves and the C over them.
+const TOP_NOTE: u8 = 36;
+
+const DARK: Color32 = Color32::from_rgb(0x30, 0x39, 0x45);
+const LIGHT: Color32 = Color32::from_rgb(0x3b, 0x46, 0x56);
+const LINE: Color32 = Color32::from_gray(0x56);
+const EDGE: Color32 = Color32::from_rgb(0x25, 0x2c, 0x36);
+const SYMBOL: Color32 = Color32::from_rgb(0x6c, 0x7a, 0x8e);
+const WHITE: Color32 = Color32::from_rgb(0xfb, 0xfb, 0xf8);
+const BLACK: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x1e);
+const NOTE: Color32 = Color32::from_rgb(0xc9, 0xcb, 0xd1);
+const RED: Color32 = generate::RED;
+/// A key of the scale: its face and its edge (the panel's), a key not in it.
+const LIT: Color32 = Color32::from_rgb(0xb0, 0xf6, 0xff);
+const LIT_EDGE: Color32 = Color32::from_rgb(0x4f, 0xbf, 0xcb);
+const KEY_EDGE: Color32 = Color32::from_rgb(0x8b, 0x90, 0x98);
+
+/// The parameters' rows: the name and the art's symbol.
+pub const PARAMS: [(&str, &str); 4] = [
+    ("DOWN", "gen_sym_down"),
+    ("UP", "gen_sym_up"),
+    ("ACCENT", "gen_sym_accent"),
+    ("SLIDE", "gen_sym_slide"),
+];
+/// ZOOM's places.
+pub const ZOOMS: [&str; 3] = ["1X", "1.5X", "3X"];
+
+/// How the window was left: the next one opens so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// The place of ZOOM.
+    pub zoom: usize,
+    /// SCALE ON (only once a scale and its key are chosen).
+    pub scale_on: bool,
+}
+
+/// What a press in the window does until its release.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grab {
+    /// A key of the keyboard.
+    Key(u8),
+    /// Notes are drawn; the last one's step and note.
+    Draw(usize, u8),
+    /// A note that is moved: the steps as they were, its step, its note, the place it is at now,
+    /// and whether it moved.
+    Move {
+        was: [Step303; 16],
+        step: usize,
+        note: u8,
+        at: (usize, u8),
+        moved: bool,
+    },
+    /// The buttons of a parameter that get this value.
+    Param(usize, bool),
+    End,
+    /// The window, where on it.
+    Window(Vec2),
+}
+
+/// The open window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notes {
+    /// The synth's row (0 or 1) and its pattern.
+    pub row: usize,
+    pub pattern: u8,
+    /// The window's place (panel pixels).
+    pub at: Pos2,
+    /// The middle octave's first note: 0, 12 or 24.
+    pub octave: u8,
+    grab: Option<Grab>,
+    wheel: f32,
+    wheel_at: f64,
+}
+
+/// A step's note with its DOWN and UP, 0 the lowest.
+pub fn pitch(s: &Step303) -> u8 {
+    12 + s.note.min(12) + 12 * u8::from(s.up) - 12 * u8::from(s.down)
+}
+
+/// `s` with the note `p` (0..=36): its DOWN and UP stay when the note is in their octave.
+fn with_pitch(s: &Step303, p: u8) -> Step303 {
+    let base = 12 + 12 * u8::from(s.up) - 12 * u8::from(s.down);
+    let (up, down) = if (base..=base + 12).contains(&p) {
+        (s.up, s.down)
+    } else {
+        (p > 24, p < 12)
+    };
+    let base = 12 + 12 * u8::from(up) - 12 * u8::from(down);
+    Step303 {
+        note: p - base,
+        up,
+        down,
+        rest: false,
+        ..*s
+    }
+}
+
+/// Parameter `i` ([`PARAMS`]) of a step.
+fn param(s: &mut Step303, i: usize) -> &mut bool {
+    match i {
+        0 => &mut s.down,
+        1 => &mut s.up,
+        2 => &mut s.accent,
+        _ => &mut s.slide,
+    }
+}
+
+fn is_black(p: u8) -> bool {
+    matches!(p % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+fn inside(p: Pos2, (x, y, w, h): (f32, f32, f32, f32)) -> bool {
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)).contains(p)
+}
+
+impl Panel {
+    /// Pattern `pattern` of row `row`, selected or not, has `len` (1..=16) steps.
+    pub fn set_pattern_len(&mut self, row: usize, pattern: u8, len: u8) {
+        let len = len.clamp(1, 16);
+        let now = &mut self.rows[row].len[pattern as usize];
+        if *now != len {
+            *now = len;
+            self.events.push(crate::model::Event::PatternByte {
+                row,
+                pattern,
+                at: 1,
+                value: len,
+            });
+        }
+    }
+}
+
+impl App {
+    /// The open window.
+    pub fn notes(&self) -> Option<&Notes> {
+        self.notes.as_ref()
+    }
+
+    /// Opens the window of pattern `pattern` of synth `row`, which bar `bar` plays: the song is at
+    /// that bar (while it does not play), so the synth's keys show the pattern too.
+    pub fn open_notes(&mut self, row: usize, bar: usize, pattern: u8) {
+        if row >= 2 || pattern >= 32 {
+            return;
+        }
+        self.panel.focus = row;
+        self.panel.start_at(bar);
+        self.arranger.pick = None;
+        self.generate_open = None;
+        self.generate_list = None;
+        // the octave the most notes are in, the middle one first
+        let steps = self.panel.synth[row].patterns[pattern as usize];
+        let count = |o: u8| {
+            let on = |s: &&Step303| !s.rest && (o..=o + 12).contains(&pitch(s));
+            steps.iter().filter(on).count()
+        };
+        let mut octave = 12;
+        for o in [0, 24] {
+            if count(o) > count(octave) {
+                octave = o;
+            }
+        }
+        // the synth's own controls stay in view: under the first synth, over the second's knobs
+        let y = [168.0, PANEL_H - H - 2.0][row];
+        // an open window of the same synth stays where it is
+        let at = (self.notes.as_ref().filter(|n| n.row == row))
+            .map_or(Pos2::new((PANEL_W - W) / 2.0, y), |n| n.at);
+        self.notes = Some(Notes {
+            row,
+            pattern,
+            at,
+            octave,
+            grab: None,
+            wheel: 0.0,
+            wheel_at: 0.0,
+        });
+    }
+
+    pub fn close_notes(&mut self) {
+        if self.notes.take().is_some() {
+            self.generate_list = None;
+        }
+    }
+
+    /// Whether a panel point is on the open window or its list.
+    pub(crate) fn on_notes(&self, p: Pos2) -> bool {
+        let Some(n) = &self.notes else {
+            return false;
+        };
+        let on = |r: Option<(f32, f32, f32, f32)>| r.is_some_and(|r| inside(p, r));
+        inside(p, (n.at.x, n.at.y, W, H)) || on(self.notes_list_rect())
+    }
+
+    /// Whether a drag in the window edits (one step of Undo, undo.rs).
+    pub(crate) fn notes_drag(&self) -> bool {
+        (self.notes.as_ref())
+            .and_then(|n| n.grab.as_ref())
+            .is_some_and(|g| !matches!(g, Grab::Key(_) | Grab::Window(_)))
+    }
+
+    /// The scale's notes, while SCALE is on.
+    fn notes_mask(&self) -> Option<u16> {
+        let n = self.notes.as_ref()?;
+        let mask = self.scale_keys.get(n.row).mask();
+        mask.filter(|_| self.notes_look.scale_on)
+    }
+
+    /// The lowest and the highest note shown.
+    fn notes_range(&self) -> (u8, u8) {
+        let octave = self.notes.as_ref().map_or(12, |n| n.octave);
+        match self.notes_look.zoom {
+            0 => (octave, octave + 12),
+            1 => {
+                let lo = octave.saturating_sub(6).min(TOP_NOTE - 24);
+                (lo, lo + 24)
+            }
+            _ => (0, TOP_NOTE),
+        }
+    }
+
+    /// The notes that have rows, from the top down.
+    pub fn notes_rows(&self) -> Vec<u8> {
+        let (lo, hi) = self.notes_range();
+        let mask = self.notes_mask();
+        let on = |p: &u8| mask.is_none_or(|m| key_in(m, *p as usize));
+        (lo..=hi).rev().filter(on).collect()
+    }
+
+    /// Where a place of the window's is on the panel.
+    fn in_notes(&self, (x, y, w, h): (f32, f32, f32, f32)) -> Option<(f32, f32, f32, f32)> {
+        let at = self.notes.as_ref()?.at;
+        Some((at.x + x, at.y + y, w, h))
+    }
+
+    /// The place of step `step` and note `p` (panel pixels), while it has a row.
+    pub fn note_rect(&self, step: usize, p: u8) -> Option<(f32, f32, f32, f32)> {
+        let rows = self.notes_rows();
+        let i = rows.iter().position(|&q| q == p)?;
+        let h = GRID_H / rows.len() as f32;
+        let x = GRID_X + STEP_DX * step as f32;
+        self.in_notes((x, GRID_Y + h * i as f32, STEP_W, h))
+    }
+
+    /// The key of note `p` at the left.
+    pub fn note_key_rect(&self, p: u8) -> Option<(f32, f32, f32, f32)> {
+        let (_, y, _, h) = self.note_rect(0, p)?;
+        Some((self.notes.as_ref()?.at.x + KEYS_X, y, KEYS_W, h))
+    }
+
+    /// The button of parameter `i` ([`PARAMS`]) of step `step`.
+    pub fn note_param_rect(&self, step: usize, i: usize) -> Option<(f32, f32, f32, f32)> {
+        let x = GRID_X + STEP_DX * step as f32 + 2.5;
+        self.in_notes((x, PAR_Y + PAR_DY * i as f32, PAR_W, PAR_H))
+    }
+
+    /// The end line's place, and the window's buttons.
+    pub fn notes_end_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let x = GRID_X + STEP_DX * self.notes_len()? as f32 - 0.5;
+        let h = END_Y - GRID_Y + 7.0;
+        self.in_notes((x - END_HIT, GRID_Y - 7.0, 2.0 * END_HIT, h))
+    }
+
+    pub fn notes_close_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        self.in_notes(CLOSE_AT)
+    }
+
+    pub fn notes_zoom_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        self.in_notes(ZOOM_AT)
+    }
+
+    pub fn notes_scale_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        self.in_notes(SCALE_AT)
+    }
+
+    pub fn notes_field_rect(&self, field: Field) -> Option<(f32, f32, f32, f32)> {
+        self.in_notes(FIELD_AT[field as usize])
+    }
+
+    /// The open list of SCALE or KEY, under its field.
+    pub fn notes_list_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        self.notes.as_ref()?;
+        let l = self
+            .generate_list
+            .filter(|_| self.generate_open.is_none())?;
+        let (x, y, w, h) = self.notes_field_rect(l.field)?;
+        Some((x, y + h, w, generate::list_h(&self.scale_keys, &l)?))
+    }
+
+    fn notes_len(&self) -> Option<usize> {
+        let n = self.notes.as_ref()?;
+        let len = self.panel.rows[n.row].len[n.pattern as usize];
+        Some(len.clamp(1, 16) as usize)
+    }
+
+    fn notes_steps(&self) -> Option<[Step303; 16]> {
+        let n = self.notes.as_ref()?;
+        Some(self.panel.synth[n.row].patterns[n.pattern as usize])
+    }
+
+    fn put_notes(&mut self, steps: [Step303; 16]) {
+        if let Some(n) = &self.notes {
+            (self.panel).set_pattern_303_at(n.row, n.pattern, steps);
+        }
+    }
+
+    /// Step `step` is the synth's edit step, and is heard.
+    fn note_chosen(&mut self, step: usize, heard: bool) {
+        let Some(n) = &self.notes else {
+            return;
+        };
+        self.panel.choose_edit_step(n.row, step);
+        if heard {
+            self.panel.audition = Some((n.row, n.pattern, step, true));
+        }
+    }
+
+    /// The step and the note at a place of the window; past the grid's edges the ones at them.
+    fn note_place(&self, p: Pos2) -> (usize, u8) {
+        let rows = self.notes_rows();
+        let h = GRID_H / rows.len().max(1) as f32;
+        let last = rows.len().saturating_sub(1);
+        let i = ((p.y - GRID_Y) / h).clamp(0.0, last as f32) as usize;
+        let len = self.notes_len().unwrap_or(16) as f32;
+        let step = ((p.x - GRID_X) / STEP_DX).clamp(0.0, len - 1.0) as usize;
+        (step, rows.get(i).copied().unwrap_or(12))
+    }
+
+    /// A press on SCALE OFF / ON; before a scale and a key are chosen it opens their lists.
+    pub fn press_notes_scale(&mut self) {
+        let Some(row) = self.notes.as_ref().map(|n| n.row) else {
+            return;
+        };
+        let c = self.scale_keys.get(row);
+        if c.mask().is_some() {
+            self.notes_look.scale_on = !self.notes_look.scale_on;
+        } else if c.scale.is_none() {
+            self.press_field(row, Field::Scale);
+        } else {
+            self.press_field(row, Field::Key);
+        }
+    }
+
+    /// A press on ZOOM: its next place.
+    pub fn press_notes_zoom(&mut self) {
+        self.notes_look.zoom = (self.notes_look.zoom + 1) % ZOOMS.len();
+    }
+
+    /// The keyboard an octave up (1) or down (-1).
+    fn notes_octave(&mut self, d: i32) {
+        if let Some(n) = &mut self.notes {
+            n.octave = (i32::from(n.octave) + 12 * d).clamp(0, 24) as u8;
+        }
+    }
+
+    /// The wheel over the window: `d` notches (up more than 0).
+    fn notes_wheel(&mut self, d: f32, now: f64) {
+        let Some(n) = &mut self.notes else {
+            return;
+        };
+        if d * n.wheel < 0.0 || now - n.wheel_at > WHEEL_REST {
+            n.wheel = 0.0;
+        }
+        n.wheel += d;
+        n.wheel_at = now;
+        if n.wheel.abs() >= NOTCHES - 0.01 {
+            let up = n.wheel.signum() as i32;
+            n.wheel = 0.0;
+            self.notes_octave(up);
+        }
+    }
+
+    /// A press at a place of the window.
+    fn notes_press(&mut self, p: Pos2, shift: bool) -> Option<Grab> {
+        let row = self.notes.as_ref()?.row;
+        self.undo.drawing();
+        if inside(p, CLOSE_AT) {
+            self.close_notes();
+            return None;
+        }
+        if inside(p, SCALE_AT) {
+            self.press_notes_scale();
+            return None;
+        }
+        for field in [Field::Scale, Field::Key] {
+            if inside(p, FIELD_AT[field as usize]) {
+                self.press_field(row, field);
+                return None;
+            }
+        }
+        if p.y < TOP {
+            return Some(Grab::Window(p.to_vec2()));
+        }
+        if inside(p, ZOOM_AT) {
+            self.press_notes_zoom();
+            return None;
+        }
+        let len = self.notes_len()?;
+        let end = GRID_X + STEP_DX * len as f32 - 0.5;
+        if (p.x - end).abs() <= END_HIT && (GRID_Y - 7.0..END_Y).contains(&p.y) {
+            return Some(Grab::End);
+        }
+        let grid = (GRID_Y..GRID_Y + GRID_H).contains(&p.y);
+        if grid && (KEYS_X..KEYS_X + KEYS_W).contains(&p.x) {
+            let note = self.note_place(p).1;
+            let s = with_pitch(&Step303::default(), note);
+            let pattern = self.notes.as_ref()?.pattern;
+            self.audition_note(row, pattern, s);
+            return Some(Grab::Key(note));
+        }
+        if !(GRID_X..end).contains(&p.x) {
+            return None;
+        }
+        let steps = self.notes_steps()?;
+        if grid {
+            let (step, note) = self.note_place(p);
+            if !steps[step].rest && pitch(&steps[step]) == note {
+                self.note_chosen(step, false);
+                return Some(Grab::Move {
+                    was: steps,
+                    step,
+                    note,
+                    at: (step, note),
+                    moved: false,
+                });
+            }
+            self.draw_note(step, note, !shift);
+            return Some(Grab::Draw(step, note));
+        }
+        let (step, i) = self.note_param_at(p)?;
+        let mut s = steps[step];
+        let on = !*param(&mut s, i);
+        self.put_param(step, i, on);
+        self.note_chosen(step, false);
+        Some(Grab::Param(i, on))
+    }
+
+    /// The step and the parameter whose button is at a place of the window.
+    fn note_param_at(&self, p: Pos2) -> Option<(usize, usize)> {
+        let i = ((p.y - PAR_Y) / PAR_DY).floor();
+        let step = ((p.x - GRID_X) / STEP_DX).floor();
+        let len = self.notes_len()? as f32;
+        ((0.0..4.0).contains(&i) && (0.0..len).contains(&step))
+            .then_some((step as usize, i as usize))
+    }
+
+    fn put_param(&mut self, step: usize, i: usize, on: bool) {
+        if let Some(mut steps) = self.notes_steps() {
+            *param(&mut steps[step], i) = on;
+            self.put_notes(steps);
+        }
+    }
+
+    /// Step `step` becomes the note `note`.
+    fn draw_note(&mut self, step: usize, note: u8, heard: bool) {
+        if let Some(mut steps) = self.notes_steps() {
+            steps[step] = with_pitch(&steps[step], note);
+            self.put_notes(steps);
+            self.note_chosen(step, heard);
+        }
+    }
+
+    /// The pointer at a place of the window with the grab held.
+    fn notes_move(&mut self, p: Pos2, shift: bool) {
+        let Some(grab) = self.notes.as_ref().and_then(|n| n.grab) else {
+            return;
+        };
+        let place = self.note_place(p);
+        let grab = match grab {
+            Grab::Draw(step, note) if (step, note) != place => {
+                self.draw_note(place.0, place.1, !shift);
+                Grab::Draw(place.0, place.1)
+            }
+            Grab::Move {
+                was,
+                step,
+                note,
+                at,
+                ..
+            } if at != place => {
+                let mut steps = was;
+                steps[step] = Step303::default();
+                steps[place.0] = with_pitch(&was[step], place.1);
+                if place == (step, note) {
+                    steps = was;
+                }
+                self.put_notes(steps);
+                self.note_chosen(place.0, !shift);
+                Grab::Move {
+                    was,
+                    step,
+                    note,
+                    at: place,
+                    moved: true,
+                }
+            }
+            Grab::Param(i, on) => {
+                if let Some((step, j)) = self.note_param_at(p)
+                    && i == j
+                {
+                    self.put_param(step, i, on);
+                }
+                grab
+            }
+            Grab::End => {
+                let len = ((p.x - GRID_X + 0.5) / STEP_DX).round().clamp(1.0, 16.0);
+                if let Some(n) = &self.notes {
+                    (self.panel).set_pattern_len(n.row, n.pattern, len as u8);
+                }
+                grab
+            }
+            Grab::Window(on) => {
+                if let Some(n) = &mut self.notes {
+                    let to = n.at + p.to_vec2() - on;
+                    let x = to.x.clamp(60.0 - W, PANEL_W - 60.0);
+                    n.at = Pos2::new(x, to.y.clamp(0.0, PANEL_H - TOP));
+                }
+                grab
+            }
+            g => g,
+        };
+        if let Some(n) = &mut self.notes {
+            n.grab = Some(grab);
+        }
+    }
+
+    /// The grab's end: a click on a note takes it away.
+    fn notes_release(&mut self) {
+        let grab = self.notes.as_mut().and_then(|n| n.grab.take());
+        if let Some(Grab::Move {
+            step, moved: false, ..
+        }) = grab
+            && let Some(mut steps) = self.notes_steps()
+        {
+            steps[step] = Step303::default();
+            self.put_notes(steps);
+        }
+    }
+
+    /// Draws the open window and takes its input.
+    pub(crate) fn notes_ui(&mut self, ui: &Ui, view: &View, now: f64) {
+        if !self.arranging() || self.generate_open.is_some() {
+            self.close_notes_under();
+        }
+        if self.notes.is_none() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let free = !self.browsing() && !self.prompting() && !self.error_open();
+        if free && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.generate_list.take().is_none() {
+                self.close_notes();
+            }
+            return;
+        }
+        let before = self.scale_keys;
+        let list = (self.notes_list_rect()).map(|(x, y, w, h)| view.rect(x, y, w, h));
+        let at = self.notes.as_ref().map_or(Pos2::ZERO, |n| n.at);
+        let rect = view.rect(at.x, at.y, W, H);
+        let shown = egui::Area::new(egui::Id::unique("orb_notes"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(&ctx, |ui| {
+                let (_, r) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
+                self.paint_notes(ui, view);
+                r
+            });
+        let over = shown.inner.contains_pointer();
+        let hover = ctx.input(|i| i.pointer.hover_pos());
+        if over && let Some(p) = hover {
+            let q = view.to_panel(p) - at.to_vec2();
+            let end = GRID_X + STEP_DX * self.notes_len().unwrap_or(16) as f32 - 0.5;
+            if (q.x - end).abs() <= END_HIT && (GRID_Y - 7.0..END_Y).contains(&q.y) {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+        }
+        if let Some(lr) = list {
+            self.show_list(&ctx, view, lr, hover);
+        }
+        if free {
+            self.notes_input(&ctx, view, over, list, now);
+        }
+        // the scale and the key are the song's (an .rbsx keeps them)
+        if self.scale_keys != before {
+            self.doc.modified = true;
+        }
+    }
+
+    /// The window closes; an open GENERATE menu keeps its list.
+    fn close_notes_under(&mut self) {
+        if self.generate_open.is_some() {
+            self.notes = None;
+        } else {
+            self.close_notes();
+        }
+    }
+
+    /// The frame's events one by one, as the arranger takes them.
+    fn notes_input(
+        &mut self,
+        ctx: &egui::Context,
+        view: &View,
+        over: bool,
+        list: Option<Rect>,
+        now: f64,
+    ) {
+        let (events, down, latest, shift) = ctx.input(|i| {
+            (
+                i.events.clone(),
+                i.pointer.primary_down(),
+                i.pointer.latest_pos(),
+                i.modifiers.shift,
+            )
+        });
+        // a place of the window's; the window moves with a drag of it
+        let place = |app: &App, pos: Pos2| {
+            let at = app.notes.as_ref().map_or(Pos2::ZERO, |n| n.at);
+            view.to_panel(pos) - at.to_vec2()
+        };
+        for e in events {
+            match e {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                } => {
+                    let p = place(self, pos);
+                    if !pressed {
+                        self.notes_move(p, modifiers.shift);
+                        self.notes_release();
+                    } else if let Some(lr) = list.filter(|lr| lr.contains(pos)) {
+                        self.press_list(lr, pos, view);
+                    } else {
+                        let fields = FIELD_AT.into_iter().any(|f| inside(p, f));
+                        let scale = inside(p, SCALE_AT);
+                        if !(over && (fields || scale)) {
+                            self.generate_list = None;
+                        }
+                        if over && inside(p, (0.0, 0.0, W, H)) {
+                            let grab = self.notes_press(p, modifiers.shift);
+                            if let Some(n) = &mut self.notes {
+                                n.grab = grab;
+                            }
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+                egui::Event::PointerMoved(pos) => {
+                    let p = place(self, pos);
+                    self.notes_move(p, shift);
+                }
+                egui::Event::MouseWheel { unit, delta, .. } if over => {
+                    let d = match unit {
+                        MouseWheelUnit::Point => delta.y / NOTCH,
+                        // a fast wheel's lines are one notch all the same
+                        _ if delta.y == 0.0 => 0.0,
+                        _ => delta.y.signum(),
+                    };
+                    self.notes_wheel(d, now);
+                }
+                _ => {}
+            }
+        }
+        if down {
+            if let Some(pos) = latest {
+                let p = place(self, pos);
+                self.notes_move(p, shift);
+            }
+        } else if let Some(n) = &mut self.notes {
+            // a release the window did not see
+            n.grab = None;
+        }
+    }
+
+    fn paint_notes(&self, ui: &Ui, view: &View) {
+        let (Some(n), Some(steps), Some(len)) =
+            (self.notes.as_ref(), self.notes_steps(), self.notes_len())
+        else {
+            return;
+        };
+        let p = ui.painter();
+        let k = view.scale;
+        let at = |(x, y, w, h): (f32, f32, f32, f32)| view.rect(n.at.x + x, n.at.y + y, w, h);
+        let pt = |x: f32, y: f32| at((x, y, 0.0, 0.0)).min;
+        let round = |px: f32| CornerRadius::same((px * k).round() as u8);
+        let line = |w: f32, c: Color32| Stroke::new((w * k).max(1.0), c);
+        let word = |x: f32, y: f32, a: Align2, t: &str, size: f32, c: Color32| {
+            paint_spaced(ui, pt(x, y), a, t, size, c, k);
+        };
+        let key = |r: (f32, f32, f32, f32), fill: Color32, edge: Color32| {
+            let stroke = line(0.6, edge);
+            p.rect(at(r), round(2.2), fill, stroke, egui::StrokeKind::Inside);
+        };
+        let (mid, right) = (Align2::CENTER_CENTER, Align2::RIGHT_CENTER);
+        p.rect_filled(at((-1.5, -1.5, W + 3.0, H + 3.0)), round(6.0), EDGE);
+        p.rect_filled(at((0.0, 0.0, W, H)), round(5.0), Color32::BLACK);
+
+        // the top: SCALE OFF / ON, SCALE and KEY, the pattern, CLOSE
+        let choice = self.scale_keys.get(n.row);
+        let mask = choice.mask();
+        let on = self.notes_mask().is_some();
+        let (x, y, w, h) = SCALE_AT;
+        let c = (x + w / 2.0, y + h / 2.0);
+        if on {
+            key(SCALE_AT, LIT, LIT_EDGE);
+            word(c.0, c.1, mid, "SCALE ON", 6.4, BLACK);
+        } else {
+            let ink = if mask.is_some() { INK } else { SYMBOL };
+            key(SCALE_AT, SLATE_DARK, EDGE);
+            word(c.0, c.1, mid, "SCALE OFF", 6.4, ink);
+        }
+        for x in [72.0, 158.0, 194.0] {
+            p.line_segment([pt(x, 6.0), pt(x, 20.0)], line(0.8, LINE));
+        }
+        p.line_segment([pt(4.0, TOP), pt(W - 4.0, TOP)], line(0.6, LINE));
+        let fields = [
+            (choice.scale.map(|s| SCALES[s].0), "SCALE"),
+            (choice.key.map(|k| KEYS[k]), "KEY"),
+        ];
+        for (f, (chosen, name)) in [Field::Scale, Field::Key].into_iter().zip(fields) {
+            let usable = generate::usable(&self.scale_keys, n.row, f);
+            let (x, y, w, h) = FIELD_AT[f as usize];
+            let (t, color) = match chosen {
+                Some(t) => (t, GREEN),
+                None => (name, if usable { INK } else { LINE }),
+            };
+            word(x + w / 2.0, y + h / 2.0, mid, t, 7.0, color);
+        }
+        let name = crate::arranger::name(n.pattern);
+        word(W - 56.0, 13.0, right, &name, 7.0, INK);
+        let machine = format!("303 {}", n.row + 1);
+        word(W - 84.0, 13.0, right, &machine, 7.0, INK);
+        word(W - 10.0, 13.0, right, "CLOSE", 7.0, INK);
+
+        // the steps' numbers, the one that plays white
+        let plays = (self.panel.transport.playing && self.panel.rows[n.row].pattern == n.pattern)
+            .then(|| self.panel.playing_step303[n.row])
+            .flatten();
+        for s in 0..16 {
+            let x = GRID_X + STEP_DX * s as f32;
+            if plays == Some(s) {
+                p.rect_filled(at((x + 6.0, 25.5, STEP_W - 12.0, 7.0)), round(2.0), WHITE);
+            }
+            let color = match s {
+                _ if plays == Some(s) => BLACK,
+                _ if s < len => INK_DIM,
+                _ => LIGHT,
+            };
+            let t = (s + 1).to_string();
+            word(x + STEP_W / 2.0, 29.0, mid, &t, 4.6, color);
+        }
+
+        let rows = self.notes_rows();
+        let h = GRID_H / rows.len().max(1) as f32;
+        let corner = round((h / 4.0).min(1.6));
+        self.paint_keys(ui, view, &rows, on);
+
+        // the grid
+        for (i, &q) in rows.iter().enumerate() {
+            let y = GRID_Y + h * i as f32;
+            for s in 0..16 {
+                let r = at((GRID_X + STEP_DX * s as f32, y + 0.35, STEP_W, h - 0.7));
+                let fill = if s / 4 % 2 == 0 { DARK } else { LIGHT };
+                p.rect_filled(r, corner, fill);
+                if is_black(q) && !on {
+                    p.rect_filled(r, corner, Color32::from_black_alpha(51));
+                }
+            }
+        }
+        for (s, st) in steps.iter().enumerate().filter(|(_, st)| !st.rest) {
+            let x = GRID_X + STEP_DX * s as f32;
+            let q = pitch(st);
+            let Some(i) = rows.iter().position(|&r| r == q) else {
+                let (lo, hi) = self.notes_range();
+                if (lo..=hi).contains(&q) {
+                    // not in the scale: where its row would be
+                    let i = rows.iter().filter(|&&r| r > q).count();
+                    let y = GRID_Y + h * i as f32 - 0.8;
+                    p.rect_filled(at((x + 5.0, y, STEP_W - 10.0, 1.6)), round(0.8), GREEN);
+                } else {
+                    let (y, d) = if q < lo {
+                        (GRID_Y + GRID_H - 1.6, 1.0)
+                    } else {
+                        (GRID_Y + 1.6, -1.0)
+                    };
+                    let c = x + STEP_W / 2.0;
+                    let t = [(c - 3.5, y - 3.5 * d), (c + 3.5, y - 3.5 * d), (c, y)];
+                    let t = t.map(|(x, y)| pt(x, y)).to_vec();
+                    p.add(egui::Shape::convex_polygon(t, GREEN, Stroke::NONE));
+                }
+                continue;
+            };
+            let y = GRID_Y + h * i as f32;
+            let fill = if st.accent { RED } else { NOTE };
+            p.rect_filled(at((x, y + 0.35, STEP_W, h - 0.7)), corner, fill);
+            if h >= 6.0 {
+                let ink = if st.accent { WHITE } else { BLACK };
+                let name = KEYS[q as usize % 12];
+                let size = (h * 0.8).min(5.4);
+                word(x + STEP_W / 2.0, y + h / 2.0, mid, name, size, ink);
+            }
+        }
+        // the slides, to the next step's note
+        for s in (0..15).filter(|&s| steps[s].slide && !steps[s].rest && !steps[s + 1].rest) {
+            let y_of = |st: &Step303| {
+                let i = rows.iter().position(|&r| r == pitch(st))?;
+                Some(GRID_Y + h * (i as f32 + 0.5))
+            };
+            if let (Some(a), Some(b)) = (y_of(&steps[s]), y_of(&steps[s + 1])) {
+                let x = GRID_X + STEP_DX * (s + 1) as f32 - 0.5;
+                let path = [(x - 1.8, a), (x, a), (x, b), (x + 1.8, b)];
+                let path = path.map(|(x, y)| pt(x, y)).to_vec();
+                p.line(path, line(1.3, GREEN));
+            }
+        }
+
+        // the parameters
+        for (i, (name, symbol)) in PARAMS.into_iter().enumerate() {
+            let y = PAR_Y + PAR_DY * i as f32;
+            word(GRID_X - 6.0, y + PAR_H / 2.0, right, name, 4.8, INK_DIM);
+            for (s, st) in steps.iter().enumerate() {
+                let on = *param(&mut { *st }, i);
+                let x = GRID_X + STEP_DX * s as f32 + 2.5;
+                key(
+                    (x, y, PAR_W, PAR_H),
+                    if on { RED } else { SLATE_DARK },
+                    EDGE,
+                );
+                let c = at((x + PAR_W / 2.0, y + PAR_H / 2.0, 0.0, 0.0)).min;
+                let r = Rect::from_center_size(c, Vec2::splat(14.0 * k));
+                crate::app::paint_part_tinted(ui, symbol, r, if on { WHITE } else { SYMBOL });
+            }
+        }
+        key(ZOOM_AT, SLATE_DARK, EDGE);
+        let x = ZOOM_AT.0 + ZOOM_AT.2 / 2.0;
+        word(x, PAR_Y + 15.0, mid, "ZOOM", 6.0, INK);
+        let zoom = ZOOMS[self.notes_look.zoom];
+        word(x, PAR_Y + 30.0, mid, zoom, 8.0, GREEN);
+
+        // the pattern's end
+        let end = GRID_X + STEP_DX * len as f32 - 0.5;
+        if len < 16 {
+            let r = (end, GRID_Y, STEP_DX * (16 - len) as f32, END_Y - GRID_Y);
+            p.rect_filled(at(r), 0.0, Color32::from_black_alpha(158));
+        }
+        p.line_segment([pt(end, GRID_Y - 4.0), pt(end, END_Y)], line(1.1, AMBER));
+        let t = [
+            (end - 3.2, GRID_Y - 6.5),
+            (end + 3.2, GRID_Y - 6.5),
+            (end, GRID_Y - 1.5),
+        ];
+        let t = t.map(|(x, y)| pt(x, y)).to_vec();
+        p.add(egui::Shape::convex_polygon(t, AMBER, Stroke::NONE));
+    }
+
+    /// The keyboard: with SCALE on the scale's keys, else all, the scale's lit.
+    fn paint_keys(&self, ui: &Ui, view: &View, rows: &[u8], on: bool) {
+        let Some(n) = self.notes.as_ref() else {
+            return;
+        };
+        let k = view.scale;
+        let mask = self.scale_keys.get(n.row).mask();
+        let lit = |q: u8| mask.is_some_and(|m| key_in(m, q as usize));
+        let held = match n.grab {
+            Some(Grab::Key(q)) => Some(q),
+            _ => None,
+        };
+        let h = GRID_H / rows.len().max(1) as f32;
+        let top = |i: usize| GRID_Y + h * i as f32;
+        let whole = view.rect(n.at.x + KEYS_X, n.at.y + GRID_Y, KEYS_W, GRID_H);
+        // the half keys at the ends are cut off
+        let p = ui.painter().with_clip_rect(whole);
+        let draw = |y: f32, w: f32, h: f32, fill: Color32, edge: Color32| {
+            let r = view.rect(n.at.x + KEYS_X, n.at.y + y, w, h);
+            let round = CornerRadius::same((k * (h / 6.0).min(1.2)).round() as u8);
+            let stroke = Stroke::new((0.5 * k).max(1.0), edge);
+            p.rect(r, round, fill, stroke, egui::StrokeKind::Inside);
+        };
+        let (black_w, name_w) = (KEYS_W * 0.6, KEYS_W - 4.0);
+        if on {
+            for (i, &q) in rows.iter().enumerate() {
+                let w = if is_black(q) { black_w } else { KEYS_W };
+                let fill = if held == Some(q) { GREEN } else { LIT };
+                draw(top(i) + 0.3, w, h - 0.6, fill, LIT_EDGE);
+            }
+        } else {
+            // the white ones, to the middles of the black ones beside them, also of the ones
+            // just outside
+            let (first, last) = (rows.first().copied(), rows.last().copied());
+            let (hi, lo) = (first.unwrap_or(0) as i32, last.unwrap_or(0) as i32);
+            for q in lo - 1..=hi + 1 {
+                let c = q.rem_euclid(12) as u8;
+                if is_black(c) {
+                    continue;
+                }
+                let y = GRID_Y + h * (hi - q) as f32;
+                let half = |other: i32| {
+                    if is_black(other.rem_euclid(12) as u8) {
+                        h / 2.0
+                    } else {
+                        0.0
+                    }
+                };
+                let (up, down) = (half(q + 1), half(q - 1));
+                let (fill, edge) = match lit(c) {
+                    _ if held.map(i32::from) == Some(q) => (GREEN, KEY_EDGE),
+                    true => (LIT, LIT_EDGE),
+                    false => (WHITE, KEY_EDGE),
+                };
+                draw(y - up + 0.2, KEYS_W, h + up + down - 0.4, fill, edge);
+            }
+            for (i, &q) in rows.iter().enumerate().filter(|(_, q)| is_black(**q)) {
+                let fill = match lit(q) {
+                    _ if held == Some(q) => GREEN,
+                    true => LIT_EDGE,
+                    false => BLACK,
+                };
+                draw(top(i) + 0.3, black_w, h - 0.6, fill, Color32::BLACK);
+            }
+        }
+        // the names: all of an octave's, else the C's
+        let size = (h * 0.82).min(5.2);
+        for (i, &q) in rows.iter().enumerate() {
+            let c = q % 12 == 0;
+            if h < 8.0 && !c {
+                continue;
+            }
+            let mut t = KEYS[q as usize % 12].to_string();
+            if c {
+                t += &(q / 12 + 1).to_string();
+            }
+            let ink = if is_black(q) && !lit(q) {
+                INK_DIM
+            } else {
+                BLACK
+            };
+            let x = if is_black(q) { black_w - 4.0 } else { name_w };
+            let y = top(i) + h / 2.0;
+            let at = view.rect(n.at.x + KEYS_X + x, n.at.y + y, 0.0, 0.0).min;
+            let right = Align2::RIGHT_CENTER;
+            paint_spaced(ui, at, right, &t, size.max(4.2), ink, k);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_keeps_its_octave_buttons_when_it_is_in_their_octave() {
+        for p in 0..=TOP_NOTE {
+            let s = with_pitch(&Step303::default(), p);
+            assert!(!s.rest);
+            assert_eq!(pitch(&s), p);
+            assert!(s.note <= 12);
+        }
+        let high = Step303 {
+            note: 5,
+            up: true,
+            accent: true,
+            rest: false,
+            ..Step303::default()
+        };
+        // the C between the octaves is either's
+        let c = with_pitch(&high, 24);
+        assert_eq!((c.note, c.up, c.accent), (0, true, true));
+        let c = with_pitch(&Step303::default(), 24);
+        assert_eq!((c.note, c.up), (12, false));
+        // both buttons: the middle octave
+        let both = Step303 { down: true, ..high };
+        assert_eq!(pitch(&both), 17);
+    }
+}

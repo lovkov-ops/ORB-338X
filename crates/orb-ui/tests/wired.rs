@@ -4075,3 +4075,297 @@ fn a_press_on_a_control_chooses_its_parameter() {
     }
     assert!(h.app.arranger_view().zoom.is_some());
 }
+
+// ---- this fork: the arranger's right click menu and the notes' window ----------------------
+
+use orb_ui::cell_menu::Item;
+use orb_ui::generate::Field;
+use orb_ui::notes::pitch;
+
+impl Harness {
+    fn right_click(&mut self, row: usize, bar: usize) {
+        let pos = self.cell(row, bar);
+        self.move_to(pos);
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.frame(vec![]);
+    }
+
+    fn mid((x, y, w, h): (f32, f32, f32, f32)) -> Pos2 {
+        Pos2::new(x + w / 2.0, y + h / 2.0)
+    }
+
+    fn item(&mut self, i: Item) {
+        let r = self.app.cell_menu_rect(i).unwrap();
+        self.click_at(Self::mid(r));
+        self.frame(vec![]);
+        self.frame(vec![]);
+    }
+
+    /// A press at the first place, a drag to the others.
+    fn sweep(&mut self, places: &[Pos2]) {
+        self.move_to(places[0]);
+        self.down(Modifiers::NONE);
+        for &p in &places[1..] {
+            self.move_to(p);
+        }
+        self.up();
+    }
+
+    fn note(&self, step: usize, p: u8) -> Pos2 {
+        Self::mid(self.app.note_rect(step, p).unwrap())
+    }
+
+    fn wheel(&mut self, y: f32) {
+        self.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    /// The notes of 303 `k`'s pattern `p` as the engine has them.
+    fn engine_notes(&mut self, k: usize, p: u8) -> Vec<Option<u8>> {
+        let bytes = self.app.link.as_ref().unwrap().patterns()[k].clone();
+        let at = 98 * p as usize + 2;
+        (0..16)
+            .map(|s| {
+                let b = &bytes[at + 6 * s..at + 6 * s + 6];
+                (b[5] == 0).then(|| 12 + b[0] + 12 * b[3] - 12 * b[4])
+            })
+            .collect()
+    }
+
+    /// A new song in the arranger with pattern A3 at the first synth's bar 2, its notes' window
+    /// open.
+    fn with_notes() -> Self {
+        let mut h = Self::new_song();
+        h.click_mode(2);
+        h.calls(2);
+        h.put(0, 1, 2);
+        h.calls(2);
+        h.right_click(0, 1);
+        h.item(Item::InsertNotes);
+        h.calls(2);
+        assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((0, 2)));
+        h
+    }
+}
+
+/// (this fork) A right click on a cell: CUT, COPY and PASTE of it or of the chosen cells, only
+/// into the machine they are from; Undo takes each back.
+#[test]
+fn the_arrangers_menu_cuts_copies_and_pastes_cells() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 1, 4);
+    h.put(0, 3, 6);
+    h.right_click(0, 3);
+    let m = h.app.cell_menu().unwrap();
+    assert_eq!((m.row, &m.bars[..]), (0, &[3][..]));
+    assert!(!h.app.cell_menu_usable(Item::Paste), "nothing copied");
+    h.item(Item::Paste);
+    assert!(h.app.cell_menu().is_some(), "an item that does nothing");
+    // Escape closes the menu and not the picker
+    h.key(egui::Key::Escape);
+    assert!(h.app.cell_menu().is_none());
+    assert!(h.app.arranger_view().pick.is_some());
+    // two chosen cells, the one between them left out
+    h.wait();
+    h.press_cell(0, 1, Modifiers::NONE);
+    h.press_cell(0, 3, Modifiers::COMMAND);
+    h.right_click(0, 1);
+    assert_eq!(h.app.cell_menu().unwrap().bars, [1, 3]);
+    h.item(Item::Copy);
+    assert!(h.app.cell_menu().is_none());
+    h.key(egui::Key::Escape);
+    h.put(0, 7, 9);
+    h.key(egui::Key::Escape);
+    let steps = h.app.undo.len();
+    h.right_click(0, 6);
+    h.item(Item::Paste);
+    h.calls(2);
+    let cells = [EMPTY, 4, EMPTY, 6, EMPTY, EMPTY, 4, 9, 6];
+    assert_eq!(h.cells(0, 9), cells);
+    assert_eq!(h.engine_cells(0, 9), cells);
+    assert_eq!(h.app.undo.len(), steps + 1);
+    // another machine's cell takes none
+    h.right_click(1, 2);
+    assert!(!h.app.cell_menu_usable(Item::Paste));
+    assert!(!h.app.cell_menu_usable(Item::Copy), "an empty cell");
+    h.click_at(Pos2::new(300.0, 300.0));
+    assert!(h.app.cell_menu().is_none(), "a press beside it closes it");
+    h.right_click(0, 3);
+    h.item(Item::Cut);
+    h.calls(2);
+    assert_eq!(h.engine_cells(0, 4), [EMPTY, 4, EMPTY, EMPTY]);
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(h.engine_cells(0, 4), [EMPTY, 4, EMPTY, 6]);
+}
+
+/// (this fork) The notes' window writes the pattern the cell plays: a press writes a note, a
+/// click takes it away, drags draw and move; the panel's 303 shows the same steps, each drag is
+/// one step of Undo.
+#[test]
+fn the_notes_window_writes_the_pattern() {
+    let mut h = Harness::with_notes();
+    assert_eq!(h.app.panel.rows[0].pattern, 2, "the synth shows it too");
+    let steps = h.app.undo.len();
+    let p = h.note(3, 17);
+    h.click_at(p);
+    h.calls(2);
+    assert_eq!(h.engine_notes(0, 2)[3], Some(17));
+    assert_eq!(h.app.panel.synth[0].edit, 3, "the synth's edit step");
+    // a press above it in the same step moves its note
+    let p = h.note(3, 20);
+    h.click_at(p);
+    assert_eq!(h.engine_notes(0, 2)[3], Some(20));
+    // a drag draws
+    let line: Vec<_> = (4..8).map(|s| h.note(s, 24 - s as u8)).collect();
+    h.sweep(&line);
+    h.calls(2);
+    let notes = h.engine_notes(0, 2);
+    assert_eq!(notes[4..8], [Some(20), Some(19), Some(18), Some(17)]);
+    assert_eq!(h.app.undo.len(), steps + 3, "a drag is one step");
+    // a note moves to another step and back over one
+    let (a, b, c) = (h.note(3, 20), h.note(5, 14), h.note(9, 12));
+    h.sweep(&[a, b, c]);
+    let notes = h.engine_notes(0, 2);
+    assert_eq!((notes[3], notes[5], notes[9]), (None, Some(19), Some(12)));
+    assert_eq!(h.app.undo.len(), steps + 4);
+    // a click takes a note away
+    let p = h.note(9, 12);
+    h.click_at(p);
+    assert_eq!(h.engine_notes(0, 2)[9], None);
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(h.engine_notes(0, 2)[9], Some(12));
+    for _ in 0..4 {
+        h.app.undo();
+    }
+    h.calls(2);
+    assert_eq!(h.engine_notes(0, 2), [None; 16]);
+    // presses on the window are not the panel's under it
+    let p = h.note(0, 13);
+    h.app.panel.focus = 3;
+    h.click_at(p);
+    assert_eq!(h.app.panel.focus, 3);
+    h.key(egui::Key::Escape);
+    assert!(h.app.notes().is_none());
+}
+
+/// (this fork) The window's DOWN, UP, ACCENT and SLIDE are the synth's; a drag gives them all the
+/// first one's value. The end line is the pattern's STEPS, also of a pattern not selected.
+#[test]
+fn the_notes_windows_parameters_and_end_are_the_synths() {
+    let mut h = Harness::with_notes();
+    let at = |h: &Harness, s, i| Harness::mid(h.app.note_param_rect(s, i).unwrap());
+    let drag: Vec<_> = (2..5).map(|s| at(&h, s, 2)).collect();
+    h.sweep(&drag);
+    h.calls(2);
+    let accents: Vec<_> = (h.app.panel.pattern_303(0).iter())
+        .map(|s| s.accent)
+        .collect();
+    assert_eq!(accents[..6], [false, false, true, true, true, false]);
+    let p = h.note(2, 20);
+    h.click_at(p);
+    let up = at(&h, 2, 1);
+    h.click_at(up);
+    assert_eq!(h.engine_notes(0, 2)[2], Some(32));
+    assert!(h.app.panel.pattern_303(0)[2].up);
+    // the synth's own button changes the window's
+    h.app.panel.press("tb303_1.up", 0.0);
+    h.calls(2);
+    assert_eq!(pitch(&h.app.panel.pattern_303(0)[2]), 20);
+    // the end
+    let steps = h.app.undo.len();
+    let (from, to) = (
+        Harness::mid(h.app.notes_end_rect().unwrap()),
+        at(&h, 11, 0) + Vec2::new(14.0, 0.0),
+    );
+    h.sweep(&[from, Pos2::new(400.0, to.y), to]);
+    h.calls(2);
+    assert_eq!(h.app.panel.rows[0].len[2], 12);
+    assert_eq!(h.app.panel.display("pattern1.steps"), Some(12));
+    assert_eq!(h.app.link.as_ref().unwrap().patterns()[0][98 * 2 + 1], 12);
+    assert_eq!(h.app.undo.len(), steps + 1);
+    let p = h.note(13, 20);
+    h.click_at(p);
+    assert_eq!(h.engine_notes(0, 2)[13], None, "after the end no note");
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(h.app.panel.rows[0].len[2], 16);
+}
+
+/// (this fork) ZOOM's three ranges, the wheel's octaves after three notches, and SCALE: the
+/// GENERATE menu's scale and key, only whose notes have rows.
+#[test]
+fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
+    let mut h = Harness::with_notes();
+    let range = |h: &Harness| {
+        let r = h.app.notes_rows();
+        (r[r.len() - 1], r[0])
+    };
+    assert_eq!(range(&h), (12, 24));
+    let p = h.note(0, 18);
+    h.move_to(p);
+    h.wheel(1.0);
+    h.wheel(1.0);
+    assert_eq!(range(&h), (12, 24), "two notches do nothing");
+    h.wheel(1.0);
+    assert_eq!(range(&h), (24, 36));
+    for _ in 0..9 {
+        h.wheel(-4.0);
+    }
+    assert_eq!(range(&h), (0, 12), "to the lowest, not past it");
+    for _ in 0..3 {
+        h.wheel(1.0);
+    }
+    for want in [(6, 30), (0, 36), (12, 24)] {
+        let p = Harness::mid(h.app.notes_zoom_rect().unwrap());
+        h.click_at(p);
+        assert_eq!(range(&h), want);
+    }
+    // SCALE OFF without a scale opens SCALE's list; the list is the GENERATE menu's
+    let scale = Harness::mid(h.app.notes_scale_rect().unwrap());
+    h.click_at(scale);
+    assert_eq!(h.app.generate_list(), Some((0, Field::Scale)));
+    h.frame(vec![]);
+    let (x, y, _, _) = h.app.notes_list_rect().unwrap();
+    h.click_at(Pos2::new(x + 20.0, y + 14.0 * 1.5));
+    let key = Harness::mid(h.app.notes_field_rect(Field::Key).unwrap());
+    h.click_at(key);
+    h.frame(vec![]);
+    let (x, y, _, _) = h.app.notes_list_rect().unwrap();
+    h.click_at(Pos2::new(x + 10.0, y + 7.0));
+    let c = h.app.scale_keys().get(0);
+    assert_eq!((c.scale, c.key), (Some(1), Some(0)), "IONIAN, C");
+    assert_eq!(h.app.notes_rows().len(), 13);
+    h.click_at(scale);
+    assert_eq!(h.app.notes_rows(), [24, 23, 21, 19, 17, 16, 14, 12]);
+    h.click_at(scale);
+    assert_eq!(h.app.notes_rows().len(), 13);
+    // the top moves the window, CLOSE closes it
+    let n = h.app.notes().unwrap().at;
+    let top = n + Vec2::new(300.0, 12.0);
+    h.sweep(&[
+        top,
+        top + Vec2::new(0.0, -20.0),
+        top + Vec2::new(-10.0, -60.0),
+    ]);
+    let to = h.app.notes().unwrap().at;
+    assert!((to - n - Vec2::new(-10.0, -60.0)).length() < 0.01, "{to:?}");
+    let p = Harness::mid(h.app.notes_close_rect().unwrap());
+    h.click_at(p);
+    assert!(h.app.notes().is_none());
+}

@@ -193,6 +193,15 @@ impl App {
         if (self.panel.transport.playing && !any_time) || self.link.is_none() {
             return;
         }
+        let note = self.panel.synth[synth].patterns[pattern as usize][step];
+        self.audition_note(synth, pattern, note);
+    }
+
+    /// 303 `synth`'s note `note`, heard (a key of the notes' window, notes.rs).
+    pub(crate) fn audition_note(&mut self, synth: usize, pattern: u8, note: Step303) {
+        if self.link.is_none() {
+            return;
+        }
         let Some(song) = self.audition_song() else {
             return;
         };
@@ -200,7 +209,6 @@ impl App {
             .audition_tables
             .get_or_insert_with(|| Arc::new(Tables::new()))
             .clone();
-        let note = self.panel.synth[synth].patterns[pattern as usize][step];
         if let (Some(audio), Some(link)) = (
             render_note(tables, &song, synth, pattern, note),
             &mut self.link,

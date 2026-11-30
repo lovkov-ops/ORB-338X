@@ -172,6 +172,17 @@ fn options(sk: &ScaleKeys, synth: usize, field: Field) -> Vec<usize> {
     }
 }
 
+/// Whether a synth's field has something to choose.
+pub(crate) fn usable(sk: &ScaleKeys, synth: usize, field: Field) -> bool {
+    !options(sk, synth, field).is_empty()
+}
+
+/// The height of an open list; None when it has no items.
+pub(crate) fn list_h(sk: &ScaleKeys, l: &List) -> Option<f32> {
+    let n = options(sk, l.synth, l.field).len();
+    (n > 0).then(|| CELL_H * n.min(LIST_ROWS) as f32)
+}
+
 fn item_name(field: Field, i: usize) -> &'static str {
     match field {
         Field::Scale => SCALES[i].0,
@@ -498,8 +509,6 @@ impl App {
         let list_rect = self
             .generate_list
             .and_then(|l| screen(self.list_rect(l.synth, l.field)));
-        let item_h = CELL_H * view.scale;
-        let slider_w = SLIDER_W * view.scale;
         // GENERATE's, ALTER's and SHIFT's actions and buttons, indexed by `Op`
         let op_labels: [Rect; 3] =
             Op::ALL.map(|op| screen(self.op_label_rect(k, op)).unwrap_or(Rect::NOTHING));
@@ -530,7 +539,7 @@ impl App {
                     .map(|i| (op, i))
             });
             match list_rect {
-                Some(lr) if lr.contains(p) => self.press_list(lr, p, item_h, slider_w),
+                Some(lr) if lr.contains(p) => self.press_list(lr, p, view),
                 _ if scale_field.contains(p) => self.press_field(k, Field::Scale),
                 _ if key_field.contains(p) => self.press_field(k, Field::Key),
                 _ if reset.contains(p) => self.reset_generate(k),
@@ -550,22 +559,8 @@ impl App {
                 }
             }
         }
-        if let (Some(l), Some(lr)) = (&mut self.generate_list, list_rect) {
-            let n = options(&self.scale_keys, l.synth, l.field).len();
-            let max = n.saturating_sub(LIST_ROWS) as f32;
-            if let Some(grab) = l.grab {
-                match (down, hover) {
-                    (true, Some(p)) => {
-                        let (track, thumb_h) = slider_track(lr, n, slider_w);
-                        let room = (track.height() - thumb_h).max(1.0);
-                        l.scroll = ((p.y - grab - track.min.y) / room * max).clamp(0.0, max);
-                    }
-                    _ => l.grab = None,
-                }
-            }
-            if wheel != 0.0 && hover.is_some_and(|p| lr.contains(p)) {
-                l.scroll = (l.scroll - wheel / item_h).clamp(0.0, max);
-            }
+        if let Some(lr) = list_rect {
+            self.scroll_list(lr, view, down, hover, wheel);
         }
 
         let sk = self.scale_keys;
@@ -610,22 +605,66 @@ impl App {
                     paint_text_cell(ui, *cell, view.scale);
                 }
             });
-        if let (Some(l), Some(lr)) = (self.generate_list, list_rect) {
-            egui::Area::new(egui::Id::unique(("orb_generate_list", k)))
-                .order(egui::Order::Tooltip)
-                .fixed_pos(lr.min)
-                .constrain(false)
-                .fade_in(false)
-                .show(&ctx, |ui| {
-                    let (r, _) = ui.allocate_exact_size(lr.size(), Sense::click());
-                    paint_list(ui, &sk, &l, r, hover, view.scale);
-                });
+        if let Some(lr) = list_rect {
+            self.paint_open_list(&ctx, view, lr, hover);
         }
+    }
+
+    /// The open list at `lr`: the drag of its slider and the wheel over it.
+    fn scroll_list(&mut self, lr: Rect, view: &View, down: bool, hover: Option<Pos2>, wheel: f32) {
+        let Some(l) = &mut self.generate_list else {
+            return;
+        };
+        let n = options(&self.scale_keys, l.synth, l.field).len();
+        let max = n.saturating_sub(LIST_ROWS) as f32;
+        if let Some(grab) = l.grab {
+            match (down, hover) {
+                (true, Some(p)) => {
+                    let (track, thumb_h) = slider_track(lr, n, SLIDER_W * view.scale);
+                    let room = (track.height() - thumb_h).max(1.0);
+                    l.scroll = ((p.y - grab - track.min.y) / room * max).clamp(0.0, max);
+                }
+                _ => l.grab = None,
+            }
+        }
+        if wheel != 0.0 && hover.is_some_and(|p| lr.contains(p)) {
+            l.scroll = (l.scroll - wheel / (CELL_H * view.scale)).clamp(0.0, max);
+        }
+    }
+
+    fn paint_open_list(&self, ctx: &egui::Context, view: &View, lr: Rect, hover: Option<Pos2>) {
+        let Some(l) = self.generate_list else {
+            return;
+        };
+        egui::Area::new(egui::Id::unique(("orb_generate_list", l.synth)))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(lr.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(lr.size(), Sense::click());
+                paint_list(ui, &self.scale_keys, &l, r, hover, view.scale);
+            });
+    }
+
+    /// The open list at `lr` in the notes' window (notes.rs): its wheel, its slider's drag, its
+    /// picture. The window takes its presses.
+    pub(crate) fn show_list(
+        &mut self,
+        ctx: &egui::Context,
+        view: &View,
+        lr: Rect,
+        hover: Option<Pos2>,
+    ) {
+        let (down, wheel) = ctx.input(|i| (i.pointer.primary_down(), i.smooth_scroll_delta().y));
+        self.scroll_list(lr, view, down, hover, wheel);
+        self.paint_open_list(ctx, view, lr, hover);
     }
 
     /// A press inside the open list: on the slider it grabs the thumb (or jumps there), on an
     /// item it chooses the item.
-    fn press_list(&mut self, lr: Rect, p: Pos2, item_h: f32, slider_w: f32) {
+    pub(crate) fn press_list(&mut self, lr: Rect, p: Pos2, view: &View) {
+        let (item_h, slider_w) = (CELL_H * view.scale, SLIDER_W * view.scale);
         let Some(l) = &mut self.generate_list else {
             return;
         };

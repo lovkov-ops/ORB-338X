@@ -70,6 +70,8 @@ pub struct History {
 
 /// The history's step of the points a press on the automation's lines moves.
 const DRAWN: &str = "arranger.points";
+/// The step a press in the notes' window edits.
+const NOTES: &str = "notes";
 
 impl History {
     pub fn can_undo(&self) -> bool {
@@ -246,6 +248,9 @@ impl App {
             None
         } else if after.points != before.points {
             Some(DRAWN.to_string())
+        } else if self.notes_drag() {
+            // a drag in the notes' window (notes.rs)
+            Some(NOTES.to_string())
         } else {
             one
         };
@@ -253,6 +258,7 @@ impl App {
             (Some(id), Some((g, t))) => {
                 id == g
                     && (id == DRAWN
+                        || id == NOTES
                         || self.panel.held.as_deref() == Some(id)
                         || now - t < SAME_STEP)
             }
