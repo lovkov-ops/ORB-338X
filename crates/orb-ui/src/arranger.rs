@@ -450,8 +450,8 @@ impl App {
         let on = |(x, y, w, h): (f32, f32, f32, f32)| {
             Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)).contains(p)
         };
-        let on = on(AREA) || self.picker_rect().is_some_and(on) || self.on_cell_menu(p);
-        (self.arranging() && on) || self.on_notes(p)
+        let on = on(AREA) || self.picker_rect().is_some_and(on);
+        (self.arranging() && on) || self.on_cell_menu(p) || self.on_notes(p)
     }
 
     /// The first bar shown and how many are.

@@ -1,14 +1,19 @@
-//! This fork: the arranger's right click menu, and its CUT, COPY and PASTE of cells.
+//! This fork: the right click menu of the arranger's cells and of the PATTERN sections' buttons,
+//! and the CUT, COPY and PASTE of cells.
 //!
 //! A right click on a machine's cell opens a black menu at the pointer: CUT, COPY, PASTE and
 //! INSERT NOTES (notes.rs). It is for the chosen cells when the cell is one of them, else for the
 //! cell alone (it is outlined). A press beside it and Escape close it. (A Mac's Ctrl click, which
 //! is a right click there, chooses one more cell instead: arranger.rs.)
 //!
-//! CUT and COPY take the bars' patterns, not what is in the patterns: from the first of the cells
-//! to the last, the ones between that are not chosen left out. PASTE puts them from the first of
-//! the cells on, into the machine they are from. Cmd+X, Cmd+C and Cmd+V (Ctrl) are these while the
-//! picker is open (while cells are chosen), else the pattern's (pattern_clip.rs).
+//! On a pattern button (of the shown bank, lit or not, in any mode) it is the pattern's: CUT, COPY
+//! and PASTE are of what is in it (pattern_clip.rs), and it stays as it is which one is selected;
+//! INSERT NOTES selects it in the pattern mode.
+//!
+//! On cells CUT and COPY take the bars' patterns, not what is in the patterns: from the first of
+//! the cells to the last, the ones between that are not chosen left out. PASTE puts them from the
+//! first of the cells on, into the machine they are from. Cmd+X, Cmd+C and Cmd+V (Ctrl) are these
+//! while the picker is open (while cells are chosen), else the pattern's (pattern_clip.rs).
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Sense,
@@ -20,6 +25,7 @@ use crate::app::{App, View};
 use crate::generate::GREEN;
 use crate::layout::{PANEL_H, PANEL_W};
 use crate::palette::{INK, SLATE_DARK};
+use crate::pattern_clip::PatternClip;
 
 /// The menu's size, its items' first top, their height, the line's place, the corners.
 const W: f32 = 112.0;
@@ -48,13 +54,15 @@ impl Item {
     pub const ALL: [Item; 4] = [Item::Cut, Item::Copy, Item::Paste, Item::InsertNotes];
 }
 
-/// The open menu: where it is (panel pixels), its cells' row and bars, and the bar clicked.
+/// The open menu: where it is (panel pixels), its row, and its cells' bars and the bar clicked, or
+/// its pattern and where that one's button is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellMenu {
     at: (f32, f32),
     pub row: usize,
     pub bars: Vec<usize>,
     pub bar: usize,
+    pub pattern: Option<(u8, (f32, f32, f32, f32))>,
 }
 
 /// Copied cells: the machine's row and the bars' patterns (`None` a bar left out).
@@ -107,8 +115,30 @@ impl App {
             Some((r, bars)) if r == row && bars.contains(&bar) => bars,
             _ => vec![bar],
         };
-        let at = (at.x.min(PANEL_W - W - 2.0), at.y.min(PANEL_H - H - 2.0));
-        self.cell_menu = Some(CellMenu { at, row, bars, bar });
+        self.cell_menu = Some(CellMenu {
+            at: menu_at(at),
+            row,
+            bars,
+            bar,
+            pattern: None,
+        });
+    }
+
+    /// Opens the menu of pattern `pattern` of row `row`, whose button is at `button`.
+    pub fn open_pattern_menu(
+        &mut self,
+        row: usize,
+        pattern: u8,
+        button: (f32, f32, f32, f32),
+        at: Pos2,
+    ) {
+        self.cell_menu = Some(CellMenu {
+            at: menu_at(at),
+            row,
+            bars: Vec::new(),
+            bar: 0,
+            pattern: Some((pattern, button)),
+        });
     }
 
     /// Where an item of the open menu is (panel pixels).
@@ -126,12 +156,18 @@ impl App {
         let Some(m) = &self.cell_menu else {
             return false;
         };
+        if m.pattern.is_some() {
+            return match item {
+                Item::Cut | Item::Copy => true,
+                Item::Paste => self.copied_pattern().is_some_and(|c| c.fits(m.row)),
+                Item::InsertNotes => true,
+            };
+        }
         let cell = |bar: &usize| self.cells(m.row).get(*bar).copied().unwrap_or(EMPTY);
         match item {
             Item::Cut | Item::Copy => m.bars.iter().any(|b| cell(b) != EMPTY),
             Item::Paste => self.cell_clip.as_ref().is_some_and(|c| c.row == m.row),
-            // the drum machines' window is not made yet
-            Item::InsertNotes => m.row < 2 && cell(&m.bar) != EMPTY,
+            Item::InsertNotes => cell(&m.bar) != EMPTY,
         }
     }
 
@@ -143,13 +179,27 @@ impl App {
         let Some(m) = self.cell_menu.take() else {
             return;
         };
+        if let Some((p, _)) = m.pattern {
+            match item {
+                Item::Cut => self.pattern_copy_at(m.row, p, true),
+                Item::Copy => self.pattern_copy_at(m.row, p, false),
+                Item::Paste => self.pattern_paste_at(m.row, p, None),
+                Item::InsertNotes => {
+                    if !self.panel.transport.song_mode {
+                        self.panel.choose_pattern(m.row, p);
+                    }
+                    self.open_notes(m.row, None, p);
+                }
+            }
+            return;
+        }
         match item {
             Item::Cut => self.copy_cells(m.row, &m.bars, true),
             Item::Copy => self.copy_cells(m.row, &m.bars, false),
             Item::Paste => self.paste_cells(m.row, m.bars[0], None),
             Item::InsertNotes => {
                 if let Some(&p) = self.cells(m.row).get(m.bar) {
-                    self.open_notes(m.row, m.bar, p);
+                    self.open_notes(m.row, Some(m.bar), p);
                 }
             }
         }
@@ -198,9 +248,39 @@ impl App {
         }
     }
 
-    /// The Copy, Cut and Paste events on the chosen cells; false when the event is not theirs
-    /// (none is chosen, or the text pasted is something else).
+    /// The Copy, Cut and Paste events on what the open menu is of, as choosing its items; false
+    /// when none is open or the event is none of them.
+    fn menu_clipboard(&mut self, ev: &egui::Event) -> bool {
+        let Some(m) = self.cell_menu.clone() else {
+            return false;
+        };
+        match ev {
+            egui::Event::Copy => self.choose_cell_item(Item::Copy),
+            egui::Event::Cut => self.choose_cell_item(Item::Cut),
+            egui::Event::Paste(text) => {
+                if let Some((p, _)) = m.pattern {
+                    let clip = PatternClip::from_text(text).filter(|c| c.fits(m.row));
+                    if let Some(clip) = clip {
+                        self.pattern_paste_at(m.row, p, Some(clip));
+                        self.cell_menu = None;
+                    }
+                } else if let Some(clip) = CellClip::from_text(text) {
+                    self.paste_cells(m.row, m.bar, Some(clip));
+                    self.cell_menu = None;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The Copy, Cut and Paste events on the open menu's cells or pattern, or on the chosen
+    /// cells; false when the event is not theirs (none is chosen, or the text pasted is something
+    /// else).
     pub(crate) fn cells_clipboard(&mut self, ev: &egui::Event) -> bool {
+        if self.menu_clipboard(ev) {
+            return true;
+        }
         let Some((row, bars)) = self.chosen_cells().filter(|_| self.arranging()) else {
             return false;
         };
@@ -225,7 +305,8 @@ impl App {
 
     /// Draws the open menu and takes its input.
     pub(crate) fn cell_menu_ui(&mut self, ui: &Ui, view: &View) {
-        if !self.arranging() || self.browsing() || self.prompting() || self.error_open() {
+        let cells = (self.cell_menu.as_ref()).is_some_and(|m| m.pattern.is_none());
+        if cells && !self.arranging() || self.browsing() || self.prompting() || self.error_open() {
             self.cell_menu = None;
         }
         let Some(m) = self.cell_menu.clone() else {
@@ -242,14 +323,22 @@ impl App {
             let r = self.cell_menu_rect(i);
             r.map_or(Rect::NOTHING, |(x, y, w, h)| view.rect(x, y, w, h))
         };
+        // its pattern's button is outlined, as its cells are
+        if let Some((_, (x, y, w, h))) = m.pattern {
+            let r = view.rect(x, y, w, h).expand(0.4 * k);
+            let stroke = Stroke::new((0.8 * k).max(1.0), GREEN);
+            let round = CornerRadius::same((2.2 * k).round() as u8);
+            let outside = egui::StrokeKind::Outside;
+            ui.painter().rect_stroke(r, round, stroke, outside);
+        }
         let (pressed, hover) = ctx.input(|i| {
             let press = i.events.iter().find_map(|e| match *e {
                 egui::Event::PointerButton {
                     pos,
-                    button: PointerButton::Primary,
+                    button,
                     pressed: true,
                     ..
-                } => Some(pos),
+                } => Some((pos, button)),
                 _ => None,
             });
             (press, i.pointer.hover_pos())
@@ -293,8 +382,9 @@ impl App {
                     }
                 }
             });
-        if let Some(p) = pressed {
+        if let Some((p, button)) = pressed {
             match Item::ALL.into_iter().find(|&i| item(i).contains(p)) {
+                Some(_) if button != PointerButton::Primary => {}
                 Some(i) => {
                     self.choose_cell_item(i);
                     ctx.request_repaint();
@@ -304,6 +394,11 @@ impl App {
             }
         }
     }
+}
+
+/// The menu's place for a click at `at`: inside the panel.
+fn menu_at(at: Pos2) -> (f32, f32) {
+    (at.x.min(PANEL_W - W - 2.0), at.y.min(PANEL_H - H - 2.0))
 }
 
 /// A word of the arranger's windows, its letters spaced, drawn twice a hair apart (bold as the

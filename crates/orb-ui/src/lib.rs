@@ -16,6 +16,7 @@ pub mod browser;
 pub mod cell_menu;
 pub mod crash;
 pub mod document;
+pub mod drum_notes;
 pub mod error_box;
 pub mod fonts;
 pub mod generate;

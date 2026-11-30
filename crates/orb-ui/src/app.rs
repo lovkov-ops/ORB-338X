@@ -1136,11 +1136,14 @@ impl App {
                     }
                     _ => {}
                 }
-                // the lit pattern button's menu: Copy, Cut, Paste (pattern_clip.rs)
+                // a pattern button's menu: CUT, COPY, PASTE, INSERT NOTES (cell_menu.rs)
                 if let Some((row, button)) = pattern_button(&c.id)
-                    && self.panel.rows[row].lit_button() == Some(button)
+                    && r.secondary_clicked()
+                    && let Some(p) = r.interact_pointer_pos()
                 {
-                    self.pattern_menu(&r, row);
+                    let pattern = 8 * self.panel.rows[row].bank + button;
+                    let at = (c.x, c.y, c.w, c.h);
+                    self.open_pattern_menu(row, pattern, at, view.to_panel(p));
                 }
                 // the RNDM button while its menu is open (this fork): its name glows green
                 let mut name = match generate::synth_of(&c.id) {

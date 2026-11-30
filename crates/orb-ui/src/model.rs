@@ -1644,14 +1644,18 @@ impl Panel {
         }
     }
 
+    /// Selects pattern `pattern` of row `r`, which gets the focus.
+    pub fn choose_pattern(&mut self, r: usize, pattern: u8) {
+        self.rows[r].pattern = pattern;
+        self.focus = r;
+        self.emit(Event::Pattern { row: r, pattern });
+    }
+
     fn press_pattern(&mut self, r: usize, name: &str) {
         if let Some(n) = name.strip_prefix("pattern") {
             let b: u8 = n.parse().unwrap_or(1);
-            let row = &mut self.rows[r];
-            row.pattern = (b - 1) + 8 * row.bank;
-            let pattern = row.pattern;
-            self.focus = r;
-            self.emit(Event::Pattern { row: r, pattern });
+            let pattern = (b - 1) + 8 * self.rows[r].bank;
+            self.choose_pattern(r, pattern);
         } else if let Some(letter) = name.strip_prefix("bank") {
             self.rows[r].bank = letter.as_bytes()[0] - b'A';
         } else if name == "shuffle" {
@@ -1891,6 +1895,11 @@ impl Panel {
                 });
             }
         }
+    }
+
+    /// Whether the 909's FLAM button is on.
+    pub(crate) fn flam_on(&self) -> bool {
+        self.flam_button
     }
 
     /// The new value a mouse down on a 909 step gives, from the current step and modifiers.

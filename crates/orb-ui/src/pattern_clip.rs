@@ -1,5 +1,5 @@
 //! Copy, Cut and Paste of a pattern (this fork): the selected pattern of the row with the focus
-//! (or of the row whose lit pattern button was right-clicked). Cmd+C / Cmd+X / Cmd+V on macOS,
+//! (or the pattern whose button was right-clicked, cell_menu.rs). Cmd+C / Cmd+X / Cmd+V on macOS,
 //! Ctrl+C / Ctrl+X / Ctrl+V elsewhere: egui turns the platform's shortcuts into its Copy, Cut
 //! and Paste events, which the panel takes while no text field has the keyboard.
 //!
@@ -10,13 +10,13 @@
 //!
 //! The copied pattern is also put on the system clipboard as text ([`PatternClip::to_text`]):
 //! egui sends a Paste event only when the clipboard holds text, and the text lets a pattern go
-//! from one window of the app to another. A Paste of any other text does nothing. The pattern
-//! menu's Paste uses the app's own copy.
+//! from one window of the app to another. A Paste of any other text does nothing. The menus'
+//! Paste uses the app's own copy.
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, Response, Ui};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, Ui};
 
 use crate::app::App;
-use crate::model::{Panel, Step303};
+use crate::model::{Event, Panel, Step303};
 
 pub const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
 pub const CUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::X);
@@ -303,19 +303,106 @@ impl App {
         }
     }
 
-    /// The menu of a right click on row `r`'s lit pattern button: Copy, Cut, Paste.
-    pub(crate) fn pattern_menu(&mut self, response: &Response, r: usize) {
-        let mut cmd = None;
-        let can_paste = self.pattern_clip.as_ref().is_some_and(|c| c.fits(r));
-        response.context_menu(|ui| {
-            cmd = pattern_menu_items(ui, can_paste);
-        });
-        if let Some(c) = cmd {
-            self.run_clip_cmd(r, c);
+    /// Pattern `p` of row `r`, selected or not.
+    fn pattern_at(&self, r: usize, p: u8) -> Option<PatternClip> {
+        let row = &self.panel.rows[r];
+        if row.pattern == p {
+            return Some(self.panel.copy_pattern(r));
+        }
+        let n = p as usize;
+        let steps = if r < 2 {
+            Steps::Bass(self.panel.synth[r].patterns[n])
+        } else {
+            // the panel has only the selected one of a drum machine
+            let bytes = &self.link.as_ref()?.patterns()[r];
+            let of = |i: usize, s: usize| bytes[194 * n + 2 + 12 * s + i];
+            let all = std::array::from_fn(|i| std::array::from_fn(|s| of(i, s)));
+            match r {
+                2 => Steps::Tr808(all.map(|inst: [u8; 16]| inst.map(|b| b != 0))),
+                _ => Steps::Tr909(all),
+            }
+        };
+        Some(PatternClip {
+            steps,
+            len: row.len[n],
+            shuffle: row.shuffle[n],
+        })
+    }
+
+    /// Pattern `p` of row `r`, not the selected one, becomes `clip`, which fits the row.
+    fn write_pattern(&mut self, r: usize, p: u8, clip: &PatternClip) {
+        self.panel.set_pattern_len(r, p, clip.len);
+        let shuffle = &mut self.panel.rows[r].shuffle[p as usize];
+        if std::mem::replace(shuffle, clip.shuffle) != clip.shuffle {
+            self.panel.events.push(Event::PatternByte {
+                row: r,
+                pattern: p,
+                at: 0,
+                value: u8::from(clip.shuffle),
+            });
+        }
+        let drums: [[u8; 16]; 12] = match &clip.steps {
+            Steps::Bass(s) => return self.panel.set_pattern_303_at(r, p, *s),
+            Steps::Tr808(s) => s.map(|inst| inst.map(u8::from)),
+            Steps::Tr909(s) => *s,
+        };
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        let base = 194 * p as usize;
+        for (i, inst) in drums.iter().enumerate() {
+            for (s, &value) in inst.iter().enumerate() {
+                let at = 2 + 12 * s + i;
+                if link.patterns()[r][base + at] != value {
+                    self.panel.events.push(Event::PatternByte {
+                        row: r,
+                        pattern: p,
+                        at,
+                        value,
+                    });
+                }
+            }
         }
     }
 
-    /// Runs a command of the pattern menu or the Edit menu on row `r`.
+    /// Copy or Cut of row `r`'s pattern `p`, selected or not ([`App::pattern_copy`]).
+    pub fn pattern_copy_at(&mut self, r: usize, p: u8, cut: bool) {
+        self.panel.focus = r;
+        if self.panel.rows[r].pattern == p {
+            return self.pattern_copy(r, cut);
+        }
+        let Some(clip) = self.pattern_at(r, p) else {
+            return;
+        };
+        if cut {
+            let steps = match clip.steps {
+                Steps::Bass(_) => Steps::Bass([Step303::default(); 16]),
+                Steps::Tr808(_) => Steps::Tr808([[false; 16]; 12]),
+                Steps::Tr909(_) => Steps::Tr909([[0; 16]; 12]),
+            };
+            let empty = PatternClip {
+                steps,
+                ..clip.clone()
+            };
+            self.write_pattern(r, p, &empty);
+        }
+        self.clip_text = Some(clip.to_text());
+        self.pattern_clip = Some(clip);
+    }
+
+    /// Paste into row `r`'s pattern `p`, selected or not: `clip`, or the app's own copy.
+    pub fn pattern_paste_at(&mut self, r: usize, p: u8, clip: Option<PatternClip>) {
+        self.panel.focus = r;
+        if self.panel.rows[r].pattern == p {
+            return self.pattern_paste(r, clip);
+        }
+        let clip = clip.or_else(|| self.pattern_clip.clone());
+        if let Some(clip) = clip.filter(|c| c.fits(r)) {
+            self.write_pattern(r, p, &clip);
+        }
+    }
+
+    /// Runs a command of the Edit menu on row `r`.
     pub fn run_clip_cmd(&mut self, r: usize, c: ClipCmd) {
         self.panel.focus = r;
         match c {

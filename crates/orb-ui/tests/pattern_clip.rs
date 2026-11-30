@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use orb_ui::app::App;
+use orb_ui::cell_menu::Item;
 use orb_ui::layout::{self, PANEL_H, PANEL_W};
 use orb_ui::menu::Cmd;
 use orb_ui::model::{Event as PanelEvent, Panel, Step303};
@@ -229,31 +230,66 @@ fn the_edit_menu_runs_on_the_focused_row() {
 }
 
 #[test]
-fn a_right_click_on_the_lit_pattern_button_opens_the_menu_and_selects_nothing() {
+fn a_right_click_on_a_pattern_button_opens_its_menu_and_selects_nothing() {
     let mut h = Harness::new();
-    h.click("pattern2.pattern1", PointerButton::Secondary);
-    assert!(egui::Popup::is_any_open(&h.ctx));
-    assert_eq!(h.app.panel.rows[1].pattern, 0);
-    h.frame(vec![Event::Key {
+    let esc = || Event::Key {
         key: egui::Key::Escape,
         physical_key: None,
         pressed: true,
         repeat: false,
         modifiers: Modifiers::NONE,
-    }]);
-    h.frame(vec![]);
-    assert!(!egui::Popup::is_any_open(&h.ctx));
-
-    // on a button that is not lit: no menu, and the pattern stays
+    };
+    h.app.panel.set_pattern_303_at(1, 10, bass_steps());
+    h.app.panel.rows[1].bank = 1;
     h.app.panel.events.clear();
-    h.click("pattern2.pattern3", PointerButton::Secondary);
-    assert!(!egui::Popup::is_any_open(&h.ctx));
+    for b in [1, 3] {
+        h.click(&format!("pattern2.pattern{b}"), PointerButton::Secondary);
+        let m = h.app.cell_menu().expect("the menu");
+        assert_eq!((m.row, m.pattern.unwrap().0), (1, 7 + b));
+        h.frame(vec![esc()]);
+        assert!(h.app.cell_menu().is_none());
+    }
     assert_eq!(h.app.panel.rows[1].pattern, 0);
-    assert!(
-        !h.app
-            .panel
-            .events
-            .iter()
-            .any(|e| matches!(e, PanelEvent::Pattern { .. }))
-    );
+    assert!(h.app.panel.events.is_empty());
+    // CUT, PASTE into another pattern that is not selected, into the other 303, not a drum's
+    h.click("pattern2.pattern3", PointerButton::Secondary);
+    assert!(!h.app.cell_menu_usable(Item::Paste));
+    h.app.choose_cell_item(Item::Cut);
+    let empty = [Step303::default(); 16];
+    assert_eq!(h.app.panel.synth[1].patterns[10], empty);
+    h.click("pattern2.pattern5", PointerButton::Secondary);
+    h.app.choose_cell_item(Item::Paste);
+    assert_eq!(h.app.panel.synth[1].patterns[12], bass_steps());
+    h.click("pattern1.pattern1", PointerButton::Secondary);
+    h.app.choose_cell_item(Item::Paste);
+    assert_eq!(h.app.panel.pattern_303(0), bass_steps());
+    assert_eq!(h.app.panel.rows[1].pattern, 0, "nothing is selected");
+    h.click("pattern3.pattern1", PointerButton::Secondary);
+    assert!(!h.app.cell_menu_usable(Item::Paste));
+    assert!(h.app.cell_menu_usable(Item::InsertNotes));
+    h.frame(vec![esc()]);
+    // the keys act on the open menu's pattern, not on the selected one
+    h.click("pattern2.pattern5", PointerButton::Secondary);
+    h.frame(vec![Event::Copy]);
+    let text = h.app.copied_pattern().unwrap().to_text();
+    assert!(h.app.cell_menu().is_none());
+    h.click("pattern2.pattern6", PointerButton::Secondary);
+    h.frame(vec![Event::Paste("something else".into())]);
+    assert!(h.app.cell_menu().is_some());
+    h.frame(vec![Event::Paste(text)]);
+    assert!(h.app.cell_menu().is_none());
+    assert_eq!(h.app.panel.synth[1].patterns[13], bass_steps());
+    h.click("pattern2.pattern6", PointerButton::Secondary);
+    h.frame(vec![Event::Cut]);
+    assert_eq!(h.app.panel.synth[1].patterns[13], empty);
+    assert_eq!(h.app.panel.synth[1].patterns[12], bass_steps());
+    assert_eq!(h.app.panel.rows[1].pattern, 0);
+    // INSERT NOTES, in the pattern mode: the pattern is selected, the window is its
+    h.click("pattern2.pattern5", PointerButton::Secondary);
+    h.app.choose_cell_item(Item::InsertNotes);
+    h.frame(vec![]);
+    assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((1, 12)));
+    assert_eq!(h.app.panel.rows[1].pattern, 12);
+    h.frame(vec![esc()]);
+    assert!(h.app.notes().is_none());
 }

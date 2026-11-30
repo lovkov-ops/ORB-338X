@@ -4369,3 +4369,221 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
     h.click_at(p);
     assert!(h.app.notes().is_none());
 }
+
+/// (this fork) A pattern button's menu copies, cuts and pastes drum patterns that are not
+/// selected, as the engine has them; Undo takes it back. In the song mode INSERT NOTES opens the
+/// pattern and selects nothing.
+#[test]
+fn a_pattern_buttons_menu_takes_patterns_not_selected() {
+    let mut h = Harness::new_song();
+    h.calls(2);
+    for (r, put) in [(2, 1u8), (3, 3)] {
+        for p in 0..2u8 {
+            let at = |h: &Harness, p: u8| {
+                let b = &h.app.link.as_ref().unwrap().patterns()[r];
+                b[194 * p as usize..][..194].to_vec()
+            };
+            let from = 10 + p;
+            h.app.panel.events.push(orb_ui::model::Event::PatternByte {
+                row: r,
+                pattern: from,
+                at: 2 + 12 * 4 + 5,
+                value: put,
+            });
+            h.calls(2);
+            let was = at(&h, from);
+            assert_eq!(was[2 + 12 * 4 + 5], put);
+            h.app.pattern_copy_at(r, from, true);
+            h.calls(2);
+            assert!(at(&h, from)[2..].iter().all(|&b| b == 0));
+            h.app.pattern_paste_at(r, from + 8, None);
+            h.calls(2);
+            assert_eq!(at(&h, from + 8), was);
+        }
+    }
+    h.click_mode(1);
+    h.calls(2);
+    let sel = h.app.panel.rows[0].pattern;
+    let id = format!("pattern1.pattern{}", sel % 8 + 2);
+    let pos = Harness::center(&id);
+    h.move_to(pos);
+    for pressed in [true, false] {
+        h.frame(vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    h.frame(vec![]);
+    let steps = h.app.undo.len();
+    h.item(Item::InsertNotes);
+    h.calls(2);
+    let n = h.app.notes().map(|n| n.pattern).unwrap();
+    assert_eq!(n, sel + 1);
+    assert_eq!(h.app.panel.rows[0].pattern, sel);
+    let p = h.note(2, 15);
+    h.click_at(p);
+    h.calls(2);
+    assert_eq!(h.engine_notes(0, n)[2], Some(15));
+    assert_eq!(h.app.undo.len(), steps + 1);
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(h.engine_notes(0, n)[2], None);
+}
+
+/// (this fork) INSERT NOTES of the drum machines: hits, accents, flams and the length go into the
+/// pattern the window is of, as the engine has it; one drag is one step of Undo.
+#[test]
+fn the_drum_machines_notes_window_writes_the_pattern() {
+    for row in [2, 3] {
+        let mut h = Harness::new_song();
+        h.calls(2);
+        h.click_mode(0);
+        h.calls(2);
+        let byte = |h: &Harness, inst: usize, step: usize| {
+            let b = &h.app.link.as_ref().unwrap().patterns()[row];
+            b[194 * 4 + 2 + 12 * step + inst]
+        };
+        let r = Harness::center(&format!("pattern{}.pattern5", row + 1));
+        h.move_to(r);
+        for pressed in [true, false] {
+            h.frame(vec![Event::PointerButton {
+                pos: r,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        h.frame(vec![]);
+        h.item(Item::InsertNotes);
+        h.calls(2);
+        assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 4)));
+        let hit = |h: &Harness, inst: usize, step: usize| {
+            Harness::mid(h.app.drum_rect(inst, step).unwrap())
+        };
+        // a click: a hit, and its sound is the chosen one
+        let at = hit(&h, 7, 3);
+        h.click_at(at);
+        h.calls(2);
+        assert_eq!(byte(&h, 7, 3), 1);
+        let chosen = |h: &Harness| [h.app.panel.inst808, h.app.panel.inst909][row - 2];
+        assert_eq!(chosen(&h), 7);
+        // the panel's own step buttons show it
+        if row == 2 {
+            assert!(h.app.panel.steps808[7][3]);
+        } else {
+            assert_eq!(h.app.panel.steps909[7][3], 1);
+        }
+        // again: none on the 808, a strong one and then none on the 909
+        h.wait();
+        h.click_at(at);
+        h.calls(2);
+        if row == 3 {
+            assert_eq!(byte(&h, 7, 3), 2);
+            h.wait();
+            h.click_at(at);
+            h.calls(2);
+        }
+        assert_eq!(byte(&h, 7, 3), 0);
+        // a drag: the same on all, one step of Undo
+        let steps = h.app.undo.len();
+        let places: Vec<Pos2> = (4..8).map(|s| hit(&h, 2, s)).collect();
+        h.sweep(&places);
+        h.calls(2);
+        assert_eq!((4..8).map(|s| byte(&h, 2, s)).collect::<Vec<_>>(), [1; 4]);
+        assert_eq!(h.app.undo.len(), steps + 1);
+        h.app.undo();
+        h.calls(2);
+        assert_eq!((4..8).map(|s| byte(&h, 2, s)).collect::<Vec<_>>(), [0; 4]);
+        // ACCENT
+        let accent = Harness::mid(h.app.drum_param_rect(2, 0).unwrap());
+        h.click_at(accent);
+        h.calls(2);
+        assert_eq!(byte(&h, 0, 2), row as u8 - 1);
+        h.wait();
+        h.click_at(accent);
+        h.calls(2);
+        assert_eq!(byte(&h, 0, 2), 0);
+        // a name chooses its sound
+        let name = Harness::mid(h.app.drum_name_rect(4).unwrap());
+        h.click_at(name);
+        assert_eq!(chosen(&h), 4);
+        if row == 3 {
+            // FLAM of the chosen sound; the hi-hats take each other away
+            let flam = Harness::mid(h.app.drum_param_rect(6, 1).unwrap());
+            h.click_at(flam);
+            h.calls(2);
+            assert_eq!(byte(&h, 4, 6), 3);
+            h.wait();
+            h.click_at(flam);
+            h.calls(2);
+            assert_eq!(byte(&h, 4, 6), 1);
+            for (inst, other) in [(8, 9), (9, 8)] {
+                let at = hit(&h, inst, 0);
+                h.click_at(at);
+                h.calls(2);
+                assert_eq!((byte(&h, inst, 0), byte(&h, other, 0)), (1, 0));
+            }
+        }
+        // the end line: eight steps; the ones after it take no press
+        let end = Harness::mid(h.app.notes_end_rect().unwrap());
+        let to = hit(&h, 5, 8);
+        let to = Pos2::new(to.x - 13.0, end.y);
+        h.sweep(&[end, to]);
+        h.calls(2);
+        assert_eq!(h.app.panel.rows[row].len[4], 8);
+        let at = hit(&h, 5, 10);
+        h.click_at(at);
+        h.calls(2);
+        assert_eq!(byte(&h, 5, 10), 0);
+        // Escape closes it
+        h.key(egui::Key::Escape);
+        assert!(h.app.notes().is_none());
+    }
+}
+
+/// (this fork) INSERT NOTES of a drum pattern that is not the selected one, from the arranger and
+/// in the song mode: only that pattern changes.
+#[test]
+fn the_drum_machines_notes_window_writes_a_pattern_not_selected() {
+    for row in [2, 3] {
+        let mut h = Harness::new_song();
+        h.calls(2);
+        h.click_mode(1);
+        h.calls(2);
+        let sel = h.app.panel.rows[row].pattern;
+        let other = (sel + 3) % 8;
+        let all = |h: &Harness| h.app.link.as_ref().unwrap().patterns()[row].clone();
+        let pos = Harness::center(&format!("pattern{}.pattern{}", row + 1, other + 1));
+        h.move_to(pos);
+        for pressed in [true, false] {
+            h.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        h.frame(vec![]);
+        h.item(Item::InsertNotes);
+        h.calls(2);
+        assert_eq!(h.app.panel.rows[row].pattern, sel);
+        let before = all(&h);
+        let at = Harness::mid(h.app.drum_rect(1, 0).unwrap());
+        h.click_at(at);
+        h.calls(2);
+        let mut want = before;
+        want[194 * other as usize + 3] = 1;
+        assert_eq!(all(&h), want);
+        // from a cell of the arranger
+        h.key(egui::Key::Escape);
+        h.click_mode(2);
+        h.calls(2);
+        h.put(row, 1, 2);
+        h.calls(2);
+        h.right_click(row, 1);
+        h.item(Item::InsertNotes);
+        assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 2)));
+    }
+}
