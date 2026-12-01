@@ -4092,7 +4092,7 @@ fn a_press_on_a_control_chooses_its_parameter() {
 
 use orb_ui::cell_menu::Item;
 use orb_ui::generate::Field;
-use orb_ui::notes::pitch;
+use orb_ui::notes::{ZOOMS, pitch};
 
 impl Harness {
     fn right_click(&mut self, row: usize, bar: usize) {
@@ -4639,6 +4639,53 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
         h.click_at(p);
         assert_eq!(range(&h), want);
     }
+    // 2X: 1X's octave, whichever it is, and half of one above and below it, where there are notes;
+    // the rows share the whole height
+    let zoom = |h: &mut Harness, name: &str| {
+        while ZOOMS[h.app.notes_look.zoom] != name {
+            h.app.press_notes_zoom();
+        }
+        h.frame(vec![]);
+    };
+    for _ in 0..9 {
+        h.wheel(-4.0);
+    }
+    for octave in [0, 12, 24] {
+        let (grid_top, grid_h) = {
+            zoom(&mut h, "1X");
+            assert_eq!(range(&h), (octave, octave + 12));
+            let y = |p| h.app.note_rect(0, p).unwrap();
+            let (top, low) = (y(octave + 12), y(octave));
+            (top.1, low.1 + low.3 - top.1)
+        };
+        zoom(&mut h, "2X");
+        let (lo, hi) = (octave as i32 - 6, octave as i32 + 18);
+        assert_eq!(range(&h), (lo.max(0) as u8, hi.min(36) as u8));
+        let (lo, hi) = (lo.max(0), hi.min(36));
+        let rows = (hi - lo + 1) as f32;
+        for p in lo..=hi {
+            let (_, y, _, hh) = h.app.note_rect(0, p as u8).unwrap();
+            assert!((hh - grid_h / rows).abs() < 0.01);
+            assert!((y - grid_top - hh * (hi - p) as f32).abs() < 0.01, "{p}");
+        }
+        // a press on any row writes its note
+        let n = h.app.notes().unwrap();
+        let (row, pattern) = (n.row, n.pattern as usize);
+        for p in lo..=hi {
+            let at = h.note(5, p as u8);
+            h.click_at(at);
+            let step = h.app.panel.synth[row].patterns[pattern][5];
+            assert!(!step.rest && pitch(&step) == p as u8, "{p}");
+        }
+        for _ in 0..3 {
+            h.wheel(1.0);
+        }
+    }
+    zoom(&mut h, "1X");
+    for _ in 0..3 {
+        h.wheel(-1.0);
+    }
+    assert_eq!(range(&h), (12, 24));
     // SCALE OFF without a scale opens SCALE's list; the list is the GENERATE menu's
     let scale = Harness::mid(h.app.notes_scale_rect().unwrap());
     h.click_at(scale);
@@ -4656,6 +4703,20 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
     assert_eq!(h.app.notes_rows().len(), 13);
     h.click_at(scale);
     assert_eq!(h.app.notes_rows(), [24, 23, 21, 19, 17, 16, 14, 12]);
+    zoom(&mut h, "2X");
+    assert_eq!(
+        h.app.notes_rows(),
+        [29, 28, 26, 24, 23, 21, 19, 17, 16, 14, 12, 11, 9, 7]
+    );
+    for _ in 0..3 {
+        h.wheel(-1.0);
+    }
+    h.frame(vec![]);
+    assert_eq!(h.app.notes_rows(), [17, 16, 14, 12, 11, 9, 7, 5, 4, 2, 0]);
+    for _ in 0..3 {
+        h.wheel(1.0);
+    }
+    zoom(&mut h, "1X");
     h.click_at(scale);
     assert_eq!(h.app.notes_rows().len(), 13);
     // the top moves the window, CLOSE closes it

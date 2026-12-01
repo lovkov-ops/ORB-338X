@@ -13,8 +13,9 @@
 //! - Under each step DOWN, UP, ACCENT and SLIDE; a drag over them gives them all the first's value.
 //! - The line at the pattern's end is dragged: the pattern's STEPS. Steps after it are dim and take
 //!   no clicks.
-//! - ZOOM: an octave (1X), half an octave more above and below (1.5X), three octaves (3X). The
-//!   wheel moves it by an octave, after a few of its notches.
+//! - ZOOM: an octave (1X), that octave and half of one above and below it, where there are notes
+//!   (2X), three octaves (3X); the rows share the whole height. The wheel moves it by an octave,
+//!   after a few of its notches.
 //! - SCALE OFF / ON: on, only the notes of the scale have rows (a green dash is where a note that
 //!   is not in it would be). SCALE and KEY are the GENERATE menu's (generate.rs).
 //! - At the top the machine, and its patterns: A to D the bank, 1 to 8 the pattern, as the
@@ -106,7 +107,7 @@ pub const PARAMS: [(&str, &str); 4] = [
     ("SLIDE", "gen_sym_slide"),
 ];
 /// ZOOM's places.
-pub const ZOOMS: [&str; 3] = ["1X", "1.5X", "3X"];
+pub const ZOOMS: [&str; 3] = ["1X", "2X", "3X"];
 
 /// How the window was left: the next one opens so.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -481,10 +482,7 @@ impl App {
         let octave = self.notes.as_ref().map_or(12, |n| n.octave);
         match self.notes_look.zoom {
             0 => (octave, octave + 12),
-            1 => {
-                let lo = octave.saturating_sub(6).min(TOP_NOTE - 24);
-                (lo, lo + 24)
-            }
+            1 => (octave.saturating_sub(6), (octave + 18).min(TOP_NOTE)),
             _ => (0, TOP_NOTE),
         }
     }
