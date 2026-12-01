@@ -811,6 +811,25 @@ fn export_plays_the_flip_faces() {
         h.app.panel.put_pattern_own(2, p, &[]);
     }
 
+    // its effects too: the 909's SD's around the second slot on every step, as with the lamp off
+    h.app.panel.press("tr909f.fx2_1", 0.0);
+    for i in 0..32 * 16 {
+        let off = orb_engine::step_own::with_lamp(0, 1, Some(false));
+        h.app.panel.put_step_own(3, (i / 16) as u8, i % 16, 2, off);
+    }
+    h.frame(vec![]);
+    let mut lamp_on = mix;
+    lamp_on[1].lamps[2] = 0b1111;
+    assert_eq!(h.app.panel.voice_mix(1), lamp_on[1]);
+    assert!(
+        export(&mut h, "effects.wav") == flipped,
+        "the export has not the steps' own effects"
+    );
+    for p in 0..32 {
+        h.app.panel.put_pattern_own(3, p, &[]);
+    }
+    h.app.panel.press("tr909f.fx2_1", 0.0);
+
     // back to the middle and on: the export is the neutral one again
     h.app.panel.set_knob("tr808f.pan1", center);
     h.app.panel.press("tr909f.fx2_1", 0.0);

@@ -256,6 +256,98 @@ fn an_rbsx_keeps_what_the_steps_have_of_their_own() {
     assert!(!h2.app.doc.modified, "opening is no edit");
 }
 
+/// What drum machine `k`'s steps have of their own in the engine.
+fn engine_own(h: &mut Harness, k: usize) -> Vec<u16> {
+    h.audio.current_mut().frame.devices.channels[k + 2]
+        .step_own_mut()
+        .unwrap()
+        .to_vec()
+}
+
+/// (this fork) Every step of every pattern with something of its own, through an .rbsx: the
+/// panel, the engine and what is heard are as they were; an .rbs opened after it has nothing.
+#[test]
+fn a_song_full_of_steps_of_their_own_comes_back_as_it_was() {
+    let heard = |h: &mut Harness| {
+        h.calls(8);
+        h.app.panel.press("transport.play", 0.0);
+        h.frame();
+        let mut out = vec![0i16; 2 * CALL_FRAMES * 40];
+        for c in out.chunks_mut(2 * CALL_FRAMES) {
+            h.audio.render_i16(c);
+        }
+        h.app.panel.press("transport.stop", 0.0);
+        h.calls(2);
+        out
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let src = root().join("tests/songs/shipped/Calm.rbs");
+    let mut h = Harness::new();
+    h.open(&src);
+    let plain = heard(&mut h);
+    assert!(plain.iter().any(|&s| s != 0));
+    // every value a step can have, over and over
+    for k in 0..2 {
+        for i in 0..orb_engine::step_own::LEN {
+            let sound = [0, 1, 2][i % 3];
+            let lamps = (0..4).fold(0, |v, s| {
+                let on = [None, Some(false), Some(true)][i / 3usize.pow(s as u32 + 1) % 3];
+                orb_engine::step_own::with_lamp(v, s, on)
+            });
+            if i % 12 != 0 {
+                let (p, step) = ((i / 192) as u8, i / 12 % 16);
+                (h.app.panel).put_step_own(k + 2, p, step, i % 12, sound | lamps);
+            }
+        }
+    }
+    // more than the queue to the engine holds
+    for _ in 0..60 {
+        h.calls(1);
+    }
+    let panel = h.app.panel.step_own.clone();
+    for (k, own) in panel.iter().enumerate() {
+        assert!(engine_own(&mut h, k) == own[..], "{k}");
+    }
+    let out = dir.path().join("full.rbsx");
+    h.app.command(Cmd::SaveAs);
+    h.app.chosen(Mode::SaveSong, out.clone());
+    assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
+
+    let mut again = Vec::new();
+    for _ in 0..2 {
+        let mut h2 = Harness::new();
+        h2.open(&out);
+        for _ in 0..60 {
+            h2.calls(1);
+        }
+        assert!(h2.app.panel.step_own == panel);
+        for (k, own) in panel.iter().enumerate() {
+            assert!(engine_own(&mut h2, k) == own[..], "{k}");
+        }
+        assert!(!h2.app.doc.modified, "opening is no edit");
+        again.push(heard(&mut h2));
+        // a plain song after it
+        h2.open(&src);
+        h2.calls(8);
+        for k in 0..2 {
+            assert!(engine_own(&mut h2, k).iter().all(|&v| v == 0), "{k}");
+            assert!(h2.app.panel.step_own[k].iter().all(|&v| v == 0), "{k}");
+        }
+    }
+    assert!(again[0] == again[1]);
+    assert!(again[0] != plain, "the steps' own are not heard");
+    // saved as an .rbs, the song is the plain one
+    let rbs = dir.path().join("plain.rbs");
+    h.app.command(Cmd::SaveAs);
+    h.app.chosen(Mode::SaveSong, rbs.clone());
+    if h.app.prompting() {
+        h.app.format_answer(FormatAnswer::Rbs);
+    }
+    let mut h3 = Harness::new();
+    h3.open(&rbs);
+    assert!(heard(&mut h3) == plain);
+}
+
 /// (this fork) An .rbsx keeps the drum machines' FLIP faces: which shows, the sounds' pans and
 /// effects lamps and a machine's own kit; they come back with the song, and the engine
 /// takes the mix.

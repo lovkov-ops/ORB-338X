@@ -4675,6 +4675,125 @@ fn a_step_of_a_drum_machine_has_its_own_effects() {
     }
 }
 
+/// (this fork) What a step has of its own with COPY, CUT and PASTE, as text too, and with Undo and
+/// Redo, on the pattern that is selected and on one that is not.
+#[test]
+fn a_steps_own_goes_with_its_pattern() {
+    use orb_ui::pattern_clip::PatternClip;
+    for row in [2, 3] {
+        let mut h = Harness::new_song();
+        h.calls(2);
+        h.click_mode(0);
+        h.calls(2);
+        let sel = h.app.panel.rows[row].pattern;
+        h.app.open_notes(row, None, sel);
+        h.frame(vec![]);
+        // hits of LT, two with effects of their own
+        let hits: Vec<Pos2> = (0..8)
+            .map(|s| Harness::mid(h.app.drum_rect(3, s).unwrap()))
+            .collect();
+        h.sweep(&hits);
+        let first = orb_ui::drum_notes::PARAMS[row - 2].len();
+        for (step, slot) in [(1, 0), (6, 3)] {
+            h.wait();
+            let at = Harness::mid(h.app.drum_param_rect(step, first + slot).unwrap());
+            h.click_at(at);
+        }
+        h.calls(2);
+        let own = h.app.panel.pattern_own(row, sel);
+        assert_eq!(own.len(), 192);
+        assert!(own[12 + 3] & !3 != 0 && own[6 * 12 + 3] & !3 != 0);
+        let engine = |h: &mut Harness, p: u8| {
+            // what the last frame sent
+            h.calls(1);
+            let all = h.audio.current_mut().frame.devices.channels[row].step_own_mut();
+            let own = all.unwrap()[192 * p as usize..][..192].to_vec();
+            if own.iter().all(|&v| v == 0) {
+                Vec::new()
+            } else {
+                own
+            }
+        };
+        assert_eq!(engine(&mut h, sel), own);
+        // a copy into a pattern that is not selected, the hits and all
+        let bytes = |h: &Harness, p: u8| {
+            let b = &h.app.link.as_ref().unwrap().patterns()[row];
+            b[194 * p as usize..][..194].to_vec()
+        };
+        let (was, other) = (bytes(&h, sel), sel + 1);
+        // through the menu of the pattern's button
+        let menu = |h: &mut Harness, p: u8, item: Item| {
+            h.wait();
+            h.right_press(&format!("pattern{}.pattern{}", row + 1, p % 8 + 1));
+            h.item(item);
+            h.calls(2);
+        };
+        menu(&mut h, sel, Item::Copy);
+        let text = h.app.copied_pattern().unwrap().to_text();
+        menu(&mut h, other, Item::Paste);
+        h.calls(2);
+        assert_eq!(bytes(&h, other), was);
+        assert_eq!(engine(&mut h, other), own);
+        // from there, CUT, into a third one; Undo and Redo of each
+        h.wait();
+        menu(&mut h, other, Item::Cut);
+        h.calls(2);
+        assert!(engine(&mut h, other).is_empty());
+        h.app.undo();
+        h.calls(2);
+        assert_eq!(
+            (engine(&mut h, other), bytes(&h, other)),
+            (own.clone(), was.clone())
+        );
+        h.app.redo();
+        h.calls(2);
+        assert!(engine(&mut h, other).is_empty());
+        assert!(bytes(&h, other)[2..].iter().all(|&b| b == 0));
+        h.wait();
+        menu(&mut h, sel + 2, Item::Paste);
+        h.calls(2);
+        assert_eq!(
+            (engine(&mut h, sel + 2), bytes(&h, sel + 2)),
+            (own.clone(), was.clone())
+        );
+        // as text, and what it was pasted over goes
+        h.app.panel.put_step_own(row, 30, 15, 11, 4);
+        h.calls(2);
+        let clip = PatternClip::from_text(&text).unwrap();
+        assert_eq!(clip.own, own);
+        h.app.pattern_paste_at(row, 30, Some(clip));
+        h.calls(2);
+        assert_eq!(
+            (engine(&mut h, 30), bytes(&h, 30)),
+            (own.clone(), was.clone())
+        );
+        // CUT of the selected one; Undo
+        h.wait();
+        menu(&mut h, sel, Item::Cut);
+        h.calls(2);
+        assert!(engine(&mut h, sel).is_empty());
+        h.app.undo();
+        h.calls(2);
+        assert_eq!(
+            (engine(&mut h, sel), bytes(&h, sel)),
+            (own.clone(), was.clone())
+        );
+        // the hit away and back: its own comes with Undo, not with a new hit
+        h.app.open_notes(row, None, sel);
+        h.frame(vec![]);
+        let at = hits[6];
+        for _ in 0..[1, 2][row - 2] {
+            h.wait();
+            h.click_at(at);
+        }
+        h.calls(2);
+        assert_eq!(h.app.panel.step_own(row, sel, 6, 3), 0);
+        h.app.undo();
+        h.calls(2);
+        assert_eq!(engine(&mut h, sel), own);
+    }
+}
+
 /// (this fork) INSERT NOTES: a click beside the window closes it and does what it does there; a
 /// drag that leaves the window does not.
 #[test]
