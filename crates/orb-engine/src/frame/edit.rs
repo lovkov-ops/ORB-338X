@@ -226,11 +226,19 @@ impl Engine {
     /// This fork ([`super::voices`], not a message of the original): the pans and effects
     /// switches of the 808's (`d` [`Device::Tr808`]) or the 909's sounds. Other devices: nothing.
     pub fn voice_mix(&mut self, d: Device, mix: super::voices::VoiceMix) {
-        match d {
-            Device::Tr808 => self.frame.voice_mix[0] = mix,
-            Device::Tr909 => self.frame.voice_mix[1] = mix,
-            _ => {}
-        }
+        let k = match d {
+            Device::Tr808 => 0,
+            Device::Tr909 => 1,
+            _ => return,
+        };
+        let old = std::mem::replace(&mut self.frame.voice_mix[k], mix);
+        // a lamp that changes is heard at once, also of a hit that had its own
+        self.frame.devices.channels[k + 2].voices_own(&mut |inst, own| {
+            let changed = old.lamps[inst] ^ mix.lamps[inst];
+            for slot in (0..4).filter(|s| changed & (1 << s) != 0) {
+                *own = crate::step_own::with_lamp(*own, slot, None);
+            }
+        });
     }
 
     /// This fork ([`crate::step_own`], not a message of the original): what sound `inst` of a

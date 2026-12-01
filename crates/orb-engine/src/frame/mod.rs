@@ -286,6 +286,9 @@ pub trait ChannelDevice: SongDevice {
     fn step_own_mut(&mut self) -> Option<&mut crate::step_own::StepOwn> {
         None
     }
+    /// Not a slot (this fork): a drum machine's voices' values ([`crate::step_own`]), each with
+    /// its sound, as [`ChannelDevice::process_voices`] gives them: every one through `f`.
+    fn voices_own(&mut self, _f: &mut dyn FnMut(usize, &mut u16)) {}
     /// Not a slot: the dword slot 14 leaves at its entry `esp - 0x1C` in every block, whatever
     /// the device's state (the return address of its last call, which is made from
     /// `esp0 - 0x18`), or `None` when the audio slot does not write that stack address: the
@@ -1390,6 +1393,9 @@ pub struct Frame {
     own_lamps: [Vec<(usize, u16)>; 2],
     /// The steps' own values changed since `own_lamps` was made.
     pub(crate) own_changed: bool,
+    /// The sets of lamps the machines' voices had in the last block (bit set): a set's inserts
+    /// go on while a voice has it, also one no step has any more.
+    voice_sets: [u16; 2],
     /// The inserts the drum machines' right wet buses go through, made when first needed.
     right: Option<Box<voices::RightInserts>>,
     /// This fork: each channel's own copies of the PCF and the compressor ([`Routing::pcf_copy`],
@@ -1500,6 +1506,7 @@ impl Frame {
             voice_mix: [voices::VoiceMix::default(); 2],
             own_lamps: Default::default(),
             own_changed: false,
+            voice_sets: [0; 2],
             right: None,
             copies: Default::default(),
             comp_right: Default::default(),
@@ -1759,7 +1766,7 @@ impl Frame {
             let mix = self.voice_mix[d];
             let r = self.state.channels[c].routing;
             let own = &self.own_lamps[d];
-            let mut sets = 0u16;
+            let mut sets = self.voice_sets[d];
             for &l in &mix.lamps[1..] {
                 sets |= 1 << (l & voices::ALL);
             }
@@ -1944,6 +1951,9 @@ impl Frame {
                 }
                 None => false,
             };
+            if (2..4).contains(&c) {
+                self.voice_sets[c - 2] = if split_now { split.voices } else { 0 };
+            }
             if !split_now {
                 self.devices.channels[c].process(bus, &ctx);
             }

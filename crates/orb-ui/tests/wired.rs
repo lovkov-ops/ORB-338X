@@ -4592,7 +4592,7 @@ fn a_step_of_a_drum_machine_has_its_own_effects() {
         let own = |h: &Harness, step: usize, slot: usize| {
             lamp(h.app.panel.step_own(row, sel, step, 2), slot)
         };
-        // the panel's lamps are on: a click is the step's own off, then on
+        // the panel's lamps are on: a click is the step's own off, then as the lamp
         let dev_of = [Device::Tr808, Device::Tr909][row - 2];
         let at = place(&h, 0, 1);
         let steps = h.app.undo.len();
@@ -4604,13 +4604,54 @@ fn a_step_of_a_drum_machine_has_its_own_effects() {
         assert_eq!(h.app.undo.len(), steps + 1);
         h.wait();
         h.click_at(at);
-        assert_eq!(own(&h, 0, 1), Some(true));
-        // as the panel again
+        assert_eq!(own(&h, 0, 1), None);
+        // a right click is as the lamp too
+        h.wait();
+        h.click_at(at);
         h.secondary_at(at);
         assert_eq!(own(&h, 0, 1), None);
         h.app.undo();
         h.calls(2);
-        assert_eq!(own(&h, 0, 1), Some(true));
+        assert_eq!(own(&h, 0, 1), Some(false));
+        // a press on the FLIP face's lamp is for every step, of that sound and that slot
+        let lit = |h: &Harness, slot: usize| -> Vec<bool> {
+            (0..16)
+                .map(|s| h.app.drum_lamp((row, sel), 2, s, slot))
+                .collect()
+        };
+        h.wait();
+        let other = place(&h, 3, 0);
+        h.click_at(other);
+        let fx = format!("{}.fx2_1", ["tr808f", "tr909f"][row - 2]);
+        let steps = h.app.undo.len();
+        for on in [false, true] {
+            // a step that goes the lamp's way and one that does not
+            h.app.panel.press(&fx, 0.0);
+            assert_eq!(lit(&h, 1), [on; 16]);
+            assert_eq!(own(&h, 3, 0), Some(false));
+            let at = place(&h, 5, 1);
+            h.wait();
+            h.click_at(at);
+            assert_eq!(lit(&h, 1).iter().filter(|&&l| l == on).count(), 15);
+        }
+        h.app.panel.press(&fx, 0.0);
+        h.app.panel.press(&fx, 0.0);
+        assert_eq!(lit(&h, 1), [true; 16]);
+        assert!(h.app.undo.len() > steps);
+        // a double click: every step as the first click left that one
+        for on in [false, true] {
+            let at = place(&h, 7, 0);
+            h.wait();
+            let steps = h.app.undo.len();
+            h.click_at(at);
+            h.click_at(at);
+            let want = on == (lit(&h, 0)[7]);
+            assert!(want, "{on}");
+            assert_eq!(lit(&h, 0), [on; 16]);
+            assert_eq!(lit(&h, 1), [true; 16]);
+            h.calls(2);
+            assert!(h.app.undo.len() - steps <= 2);
+        }
         // a drag: every step the first one's; only the chosen sound's, only that slot's
         let row_of: Vec<Pos2> = (4..8).map(|s| place(&h, s, 3)).collect();
         h.wait();
@@ -4627,7 +4668,11 @@ fn a_step_of_a_drum_machine_has_its_own_effects() {
         for s in 8..16 {
             assert_eq!(own(&h, s, 0), Some(false), "{s}");
         }
-        // the hit's own goes with it, in the window and by the panel's step button
+        // a step keeps its effects without its hit, in the window and by the panel's step button
+        assert_eq!(own(&h, 0, 1), None);
+        let at = place(&h, 0, 1);
+        h.wait();
+        h.click_at(at);
         let hit = Harness::mid(h.app.drum_rect(2, 0).unwrap());
         let off = if row == 2 { 1 } else { 2 };
         for _ in 0..off {
@@ -4635,7 +4680,7 @@ fn a_step_of_a_drum_machine_has_its_own_effects() {
             h.click_at(hit);
         }
         h.calls(2);
-        assert_eq!(own(&h, 0, 1), None);
+        assert_eq!(own(&h, 0, 1), Some(false));
         for on in [true, false] {
             if row == 2 {
                 h.app.panel.set_step808(5, on);
@@ -4643,7 +4688,7 @@ fn a_step_of_a_drum_machine_has_its_own_effects() {
                 h.app.panel.set_step909(5, u8::from(on));
             }
             h.frame(vec![]);
-            assert_eq!(own(&h, 5, 3), on.then_some(false));
+            assert_eq!(own(&h, 5, 3), Some(false));
         }
         // the sound as the FLIP face's lamp has it
         let heard = |h: &mut Harness| {
@@ -4672,6 +4717,112 @@ fn a_step_of_a_drum_machine_has_its_own_effects() {
         let (wet, by_panel) = (sound(false, false), sound(false, true));
         assert!(wet != by_panel);
         assert!(sound(true, false) == by_panel);
+    }
+}
+
+/// (this fork) The FLIP faces' effects lamps show what the pattern's steps have: lit, pale, not
+/// lit; a press on one sets every step; while the pattern plays, as the last hit heard.
+#[test]
+fn the_flip_lamps_show_what_the_steps_have() {
+    for row in [2, 3] {
+        let mut h = Harness::new_song();
+        h.calls(2);
+        h.click_mode(0);
+        h.calls(2);
+        let sel = h.app.panel.rows[row].pattern;
+        let dev = ["tr808", "tr909"][row - 2];
+        h.click(&format!("{dev}.flip"));
+        h.wait();
+        let first = orb_ui::drum_notes::PARAMS[row - 2].len();
+        let open = |h: &mut Harness, p: u8| {
+            h.app.open_notes(row, None, p);
+            h.frame(vec![]);
+        };
+        let param = |h: &mut Harness, step: usize, twice: bool| {
+            h.wait();
+            let at = Harness::mid(h.app.drum_param_rect(step, first + 1).unwrap());
+            h.click_at(at);
+            if twice {
+                h.click_at(at);
+            }
+        };
+        open(&mut h, sel);
+        // SD on the steps 0 and 8
+        for s in [0, 8] {
+            let at = Harness::mid(h.app.drum_rect(2, s).unwrap());
+            h.wait();
+            h.click_at(at);
+        }
+        let lit = |h: &Harness| h.app.fx_lit(row, 2, 1);
+        assert_eq!(lit(&h), Some(true));
+        // steps without a hit say nothing
+        param(&mut h, 3, false);
+        assert_eq!(lit(&h), Some(true));
+        param(&mut h, 8, false);
+        assert_eq!(lit(&h), None);
+        param(&mut h, 0, false);
+        assert_eq!(lit(&h), Some(false));
+        // the other sounds, the other slots
+        assert_eq!(h.app.fx_lit(row, 2, 0), Some(true));
+        assert_eq!(h.app.fx_lit(row, 3, 1), Some(true));
+        // a double click in the window: all
+        param(&mut h, 5, true);
+        assert_eq!(lit(&h), Some(false));
+        param(&mut h, 5, true);
+        assert_eq!(lit(&h), Some(true));
+        param(&mut h, 5, true);
+        assert_eq!(lit(&h), Some(false));
+        // another pattern's window: that one's steps
+        open(&mut h, sel + 1);
+        assert_eq!(lit(&h), Some(true));
+        h.app.close_notes();
+        assert_eq!(lit(&h), Some(false));
+        // a press on the lamp, which is not lit, lights it for every step
+        let fx = format!("{dev}f.fx2_1");
+        let all = |h: &Harness| -> Vec<bool> {
+            (0..16)
+                .map(|s| h.app.drum_lamp((row, sel), 2, s, 1))
+                .collect()
+        };
+        h.wait();
+        h.click(&fx);
+        assert_eq!((lit(&h), all(&h)), (Some(true), vec![true; 16]));
+        h.calls(2);
+        h.app.undo();
+        h.calls(2);
+        assert_eq!((lit(&h), all(&h)), (Some(false), vec![false; 16]));
+        h.app.redo();
+        h.calls(2);
+        h.wait();
+        h.click(&fx);
+        assert_eq!((lit(&h), all(&h)), (Some(false), vec![false; 16]));
+        // a pale one too
+        open(&mut h, sel);
+        param(&mut h, 8, false);
+        h.app.close_notes();
+        assert_eq!(lit(&h), None);
+        // while it plays: the last hit's
+        let now = |h: &mut Harness, s: Option<usize>| {
+            h.app.panel.transport.playing = s.is_some();
+            h.app.panel.playing_step808 = s;
+            h.app.panel.playing_step909 = s;
+        };
+        for (s, on) in [(0, false), (7, false), (8, true), (15, true)] {
+            now(&mut h, Some(s));
+            assert_eq!(lit(&h), Some(on), "{s}");
+        }
+        now(&mut h, None);
+        assert_eq!(lit(&h), None);
+        h.wait();
+        h.click(&fx);
+        assert_eq!((lit(&h), all(&h)), (Some(true), vec![true; 16]));
+        // a double click: every sound
+        h.wait();
+        h.click(&fx);
+        h.click(&fx);
+        for inst in 1..12 {
+            assert_eq!(h.app.fx_lit(row, inst, 1), Some(false), "{inst}");
+        }
     }
 }
 
@@ -4778,7 +4929,7 @@ fn a_steps_own_goes_with_its_pattern() {
             (engine(&mut h, sel), bytes(&h, sel)),
             (own.clone(), was.clone())
         );
-        // the hit away and back: its own comes with Undo, not with a new hit
+        // the hit away and back: the step's effects stay, what an 808's hit sounds as goes
         h.app.open_notes(row, None, sel);
         h.frame(vec![]);
         let at = hits[6];
@@ -4787,7 +4938,8 @@ fn a_steps_own_goes_with_its_pattern() {
             h.click_at(at);
         }
         h.calls(2);
-        assert_eq!(h.app.panel.step_own(row, sel, 6, 3), 0);
+        let lamps = orb_engine::step_own::lamps_of(own[6 * 12 + 3]);
+        assert_eq!(h.app.panel.step_own(row, sel, 6, 3), lamps);
         h.app.undo();
         h.calls(2);
         assert_eq!(engine(&mut h, sel), own);

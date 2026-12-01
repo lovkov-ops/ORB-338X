@@ -1403,9 +1403,32 @@ impl Panel {
     /// Slot `slot`'s effects lamp of every sound of drum machine `k` on or off (a double click
     /// on a lamp).
     pub fn set_all_fx(&mut self, k: usize, slot: usize, on: bool) {
-        let sec = FLIP_FACES[k.min(1)];
         for i in 1..12 {
-            self.toggles.insert(format!("{sec}.fx{i}_{slot}"), on);
+            self.set_fx(k, i, slot, on);
+        }
+    }
+
+    /// The lamp of drum machine `k`'s sound `inst` and slot `slot`: what the steps without their
+    /// own go by.
+    pub fn fx_lamp(&self, k: usize, inst: usize, slot: usize) -> bool {
+        let id = format!("{}.fx{inst}_{slot}", FLIP_FACES[k.min(1)]);
+        self.toggles.get(&id).copied().unwrap_or(true)
+    }
+
+    /// Sets the lamp; every step goes by it.
+    pub fn set_fx(&mut self, k: usize, inst: usize, slot: usize, on: bool) {
+        let id = format!("{}.fx{inst}_{slot}", FLIP_FACES[k.min(1)]);
+        self.toggles.insert(id, on);
+        for at in 0..32 * 16 {
+            let (pattern, step) = ((at / 16) as u8, at % 16);
+            let own = self.step_own(k + 2, pattern, step, inst);
+            self.put_step_own(
+                k + 2,
+                pattern,
+                step,
+                inst,
+                step_own::with_lamp(own, slot, None),
+            );
         }
     }
 
@@ -1417,12 +1440,7 @@ impl Panel {
             let pan = behavior::knob_send(self.knob(&format!("{sec}.pan{i}")));
             m.pan[i] = pan.clamp(0, 127) as u8;
             m.lamps[i] = (0..4)
-                .filter(|s| {
-                    self.toggles
-                        .get(&format!("{sec}.fx{i}_{s}"))
-                        .copied()
-                        .unwrap_or(true)
-                })
+                .filter(|&s| self.fx_lamp(k, i, s))
                 .fold(0, |b, s| b | 1 << s);
         }
         // SOLO and MUTE (this fork): as the mixer's channels
@@ -1534,8 +1552,10 @@ impl Panel {
                 self.toggles.insert(id.into(), on);
             }
             "tr808f" | "tr909f" if name.starts_with("fx") => {
-                let on = !self.toggles.get(id).copied().unwrap_or(true);
-                self.toggles.insert(id.into(), on);
+                if let Some((inst, slot)) = flip_lamp(name) {
+                    let k = usize::from(sec == "tr909f");
+                    self.set_fx(k, inst, slot, !self.fx_lamp(k, inst, slot));
+                }
             }
             s if s.starts_with("mixer") => {
                 let c = index_of(s, "mixer").unwrap_or(0).min(3);
@@ -1881,15 +1901,10 @@ impl Panel {
     pub(crate) fn put_step808(&mut self, i: usize, step: usize, on: bool) {
         if self.steps808[i][step] != on {
             self.steps808[i][step] = on;
-            // this fork: such a hit has the sound of the panel's switch; what it had of its own
-            // goes with it
+            // this fork: such a hit has the sound of the panel's switch
             let pattern = self.rows[2].pattern;
             let own = self.step_own(2, pattern, step, i);
-            let own = if on {
-                step_own::with_alternate(own, None)
-            } else {
-                0
-            };
+            let own = step_own::with_alternate(own, None);
             self.put_step_own(2, pattern, step, i, own);
             self.emit(Event::Step808 {
                 instrument: i,
@@ -1909,11 +1924,6 @@ impl Panel {
             return;
         }
         self.steps909[i][step] = value;
-        // this fork: what a hit had of its own goes with it
-        let pattern = self.rows[3].pattern;
-        if value == 0 {
-            self.put_step_own(3, pattern, step, i, 0);
-        }
         self.emit(Event::Step909 {
             instrument: i,
             step,
@@ -1923,7 +1933,6 @@ impl Panel {
             let other = 17 - i;
             if self.steps909[other][step] != 0 {
                 self.steps909[other][step] = 0;
-                self.put_step_own(3, pattern, step, other, 0);
                 self.emit(Event::Step909 {
                     instrument: other,
                     step,

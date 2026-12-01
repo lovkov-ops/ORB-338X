@@ -18,9 +18,12 @@
 //!   is of a hit that follows the panel's switch (an old song's, a step button's), as a right click
 //!   lets a hit do again. (`orb_engine::step_own`)
 //! - Under them the four effects slots, of the chosen sound (its name in the FX box): whether the
-//!   step's hit goes to the slot's effect, as the FLIP face's lamps for all the sound's hits. Pale
-//!   is the panel's lamp; a click gives the step its own (the lamp's color on, its frame off), a
-//!   right click takes it away again. A hit's own goes with the hit.
+//!   step's hit goes to the slot's effect, lit or not as the FLIP face's lamp of the sound. A click
+//!   switches the step alone, a double click every step as its first click left this one; a right
+//!   click, or a press on the FLIP face's lamp (there for every step), is as the lamp again. A step
+//!   keeps its effects without the hit. The FLIP face's lamps show what the pattern's hits have:
+//!   lit when all of them go to the effect, pale when some do; while it plays, as the last one
+//!   heard.
 
 use eframe::egui::{Align2, Color32, Modifiers, Pos2, Rect, Vec2};
 
@@ -69,8 +72,8 @@ const LAMPS: [Color32; 2] = [
     Color32::from_rgb(0xff, 0x26, 0x1e),
     Color32::from_rgb(0xff, 0x8a, 0x15),
 ];
-/// How much of its color a step has that follows a lit lamp.
-const FOLLOWS: f32 = 0.38;
+/// A second press on an effect's button this soon (seconds) is a double one.
+const DOUBLE: f64 = 0.35;
 const ORANGE_EDGE: Color32 = Color32::from_rgb(0xc9, 0x63, 0x2a);
 /// The names' plates and their edges.
 const PLATES: [(Color32, Color32); 2] = [
@@ -164,7 +167,9 @@ impl App {
             }
         }
         if value == 0 {
-            self.panel.put_step_own(row, pattern, step, inst, 0);
+            let own = self.panel.step_own(row, pattern, step, inst);
+            let own = step_own::with_alternate(own, None);
+            self.panel.put_step_own(row, pattern, step, inst, own);
         }
         if row == 3 && value != 0 && (inst == 8 || inst == 9) {
             self.put_drum_step(row, pattern, 17 - inst, step, 0);
@@ -213,15 +218,72 @@ impl App {
         slot: usize,
     ) -> bool {
         let own = self.panel.step_own(row, pattern, step, inst);
-        let panel = || self.panel.voice_mix(row - 2).lamps[inst] & (1 << slot) != 0;
+        let panel = || self.panel_lamp(row, inst, slot);
         step_own::lamp(own, slot).unwrap_or_else(panel)
     }
 
-    /// Gives a step its own lamp, or takes it away.
+    /// The FLIP face's lamp of sound `inst`; the accent has none.
+    fn panel_lamp(&self, row: usize, inst: usize, slot: usize) -> bool {
+        inst != 0 && self.panel.fx_lamp(row - 2, inst, slot)
+    }
+
+    /// The pattern of drum machine `row` the FLIP face's lamps are of: the open window's, else
+    /// the selected one.
+    fn fx_pattern(&self, row: usize) -> u8 {
+        (self.drum_window().filter(|w| w.0 == row)).map_or(self.panel.rows[row].pattern, |w| w.1)
+    }
+
+    /// The effects lamp of a step of the FLIP face's pattern that plays sound `inst`, for each of
+    /// its hits; of every step when the sound has none.
+    fn fx_steps(&self, row: usize, inst: usize, slot: usize) -> Vec<(usize, bool)> {
+        let pattern = self.fx_pattern(row);
+        let lit = self.panel_lamp(row, inst, slot);
+        let lamp = |s: usize| {
+            let own = self.panel.step_own(row, pattern, s, inst);
+            (s, step_own::lamp(own, slot).unwrap_or(lit))
+        };
+        let len = self.panel.rows[row].len[pattern as usize % 32].clamp(1, 16) as usize;
+        let hit = |s: &usize| self.drum_step(row, pattern, inst, *s) != 0;
+        let hits: Vec<_> = (0..len).filter(hit).map(lamp).collect();
+        if hits.is_empty() {
+            (0..len).map(lamp).collect()
+        } else {
+            hits
+        }
+    }
+
+    /// How the FLIP face's lamp of sound `inst` and slot `slot` is lit, as the sound's hits in the
+    /// pattern go to the effect: all of them, some (`None`) or none. While the pattern plays, as
+    /// the last one heard.
+    pub fn fx_lit(&self, row: usize, inst: usize, slot: usize) -> Option<bool> {
+        let steps = self.fx_steps(row, inst, slot);
+        let first = steps.first().is_none_or(|s| s.1);
+        if steps.iter().all(|s| s.1 == first) {
+            return Some(first);
+        }
+        let now = match row {
+            2 => self.panel.playing_step808,
+            _ => self.panel.playing_step909,
+        };
+        let now = now.filter(|_| self.panel.transport.playing);
+        let now = now.filter(|_| self.fx_pattern(row) == self.panel.rows[row].pattern)?;
+        let before = steps.iter().rev().find(|s| s.0 <= now);
+        before.or(steps.last()).map(|s| s.1)
+    }
+
+    /// A press on the FLIP face's lamp: off when every hit goes to the effect, else on, for every
+    /// step.
+    pub(crate) fn press_fx(&mut self, row: usize, inst: usize, slot: usize) {
+        let on = !self.fx_steps(row, inst, slot).iter().all(|s| s.1);
+        self.panel.set_fx(row - 2, inst, slot, on);
+    }
+
+    /// Gives a step its own lamp, or takes it away; one as the panel's is not its own.
     fn put_drum_lamp(&mut self, row: usize, pattern: u8, step: usize, at: usize, on: Option<bool>) {
         let inst = self.drum_chosen(row);
         // the accent has no effects
         if inst != 0 {
+            let on = on.filter(|&on| on != self.panel_lamp(row, inst, at));
             let own = self.panel.step_own(row, pattern, step, inst);
             let own = step_own::with_lamp(own, at, on);
             self.panel.put_step_own(row, pattern, step, inst, own);
@@ -284,11 +346,7 @@ impl App {
         if heard {
             let own = step.zip(self.drum_window());
             let own = match own {
-                // the effects of a sound heard are the channel's
-                Some((s, (_, p))) => {
-                    let own = self.panel.step_own(row, p, s, inst);
-                    step_own::with_alternate(0, step_own::alternate(own))
-                }
+                Some((s, (_, p))) => self.panel.step_own(row, p, s, inst),
                 None if has_alternate(row, inst) => {
                     step_own::with_alternate(0, Some(self.drum_pen(inst)))
                 }
@@ -333,8 +391,9 @@ impl App {
     }
 
     /// A press at a place of the window, in none of its own buttons.
-    pub(crate) fn drum_press(&mut self, p: Pos2, m: Modifiers) -> Option<Grab> {
+    pub(crate) fn drum_press(&mut self, p: Pos2, m: Modifiers, now: f64) -> Option<Grab> {
         let (row, pattern) = self.drum_window()?;
+        let before = self.notes.as_mut()?.pressed.take();
         let grid = (GRID_Y..GRID_Y + 11.0 * ROW_H).contains(&p.y);
         let (inst, step) = self.drum_place(p);
         if grid && (NAME_X..NAME_X + NAME_W).contains(&p.x) {
@@ -367,9 +426,19 @@ impl App {
             return Some(Grab::Hits(value, (inst, step)));
         }
         let i = self.drum_param_at(p, row)?;
-        let on = !self.drum_param(row, pattern, i, step);
-        self.put_drum_param(row, pattern, i, step, on);
-        Some(Grab::Param(i, on))
+        let was = self.drum_param(row, pattern, i, step);
+        if slot_of(row, i).is_some() {
+            let twice = |(at, then)| at == (step, i) && now - then < DOUBLE;
+            if before.is_some_and(twice) {
+                for s in 0..16 {
+                    self.put_drum_param(row, pattern, i, s, was);
+                }
+                return Some(Grab::Param(i, was));
+            }
+            self.notes.as_mut()?.pressed = Some(((step, i), now));
+        }
+        self.put_drum_param(row, pattern, i, step, !was);
+        Some(Grab::Param(i, !was))
     }
 
     /// A right click at a place of the window: the hit's own sound or the step's own effect goes.
@@ -539,27 +608,18 @@ impl App {
         };
         pen.word(x + w / 2.0, y + 16.0, mid, "FX", 6.0, INK_DIM);
         pen.word(x + w / 2.0, y + 30.0, mid, name, 7.0, ORANGE);
-        let panel = self.panel.voice_mix(row - 2).lamps[inst];
-        let lamp = LAMPS[row - 2];
-        let pale = SLATE_DARK.lerp_to_gamma(lamp, FOLLOWS);
         for slot in 0..SLOTS {
             let y = param_y(row, params(row) + slot);
             let name = self.panel.slot_name(slot);
             pen.word(GRID_X - 6.0, y + PAR_H / 2.0, right, &name, 4.8, INK_DIM);
             for s in 0..16 {
                 let x = GRID_X + STEP_DX * s as f32 + 2.5;
-                let own = self.panel.step_own(row, pattern, s, inst);
-                let lit = panel & (1 << slot) != 0;
-                let (fill, edge, ink) = match step_own::lamp(own, slot) {
-                    Some(true) => (lamp, EDGE, Some(WHITE)),
-                    Some(false) => (SLATE_DARK, lamp, None),
-                    None if inst != 0 && lit => (pale, EDGE, Some(WHITE.gamma_multiply(0.35))),
-                    None => (SLATE_DARK, EDGE, None),
-                };
-                pen.key((x, y, PAR_W, PAR_H), fill, edge);
-                if let Some(ink) = ink {
+                let on = self.drum_lamp((row, pattern), inst, s, slot);
+                let fill = if on { LAMPS[row - 2] } else { SLATE_DARK };
+                pen.key((x, y, PAR_W, PAR_H), fill, EDGE);
+                if on {
                     let bar = (x + PAR_W / 2.0 - 4.0, y + PAR_H / 2.0 - 0.8, 8.0, 1.6);
-                    (pen.ui.painter()).rect_filled(pen.at(bar), pen.round(0.8), ink);
+                    (pen.ui.painter()).rect_filled(pen.at(bar), pen.round(0.8), WHITE);
                 }
             }
         }

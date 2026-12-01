@@ -573,6 +573,16 @@ impl ChannelDevice for Tr808 {
         Some(&mut self.step_own)
     }
 
+    fn voices_own(&mut self, f: &mut dyn FnMut(usize, &mut u16)) {
+        for (own, inst) in self
+            .voice_own
+            .iter_mut()
+            .zip([1, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 9])
+        {
+            f(inst, own);
+        }
+    }
+
     /// Slot 14 ends with an unconditional `call sub_1001E4D0` at 0x10028273 from `esp0 - 0x18`
     /// (four register pushes, `push esi` 0x100280B8, `push edi` 0x10028265), whose return
     /// address 0x10028278 stays at `esp0 - 0x1C` (the write was observed, task-069). The value

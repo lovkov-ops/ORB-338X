@@ -529,6 +529,15 @@ pub(crate) fn paint_part(ui: &Ui, name: &str, rect: Rect) {
     paint_part_rotated(ui, name, rect, None);
 }
 
+/// The row, the sound and the slot of an effects lamp of a FLIP face.
+fn fx_lamp_of(c: &Ctl) -> Option<(usize, usize, usize)> {
+    let k = crate::model::FLIP_FACES
+        .iter()
+        .position(|f| *f == c.section)?;
+    let (inst, slot) = crate::model::flip_lamp(c.name())?;
+    Some((k + 2, inst, slot))
+}
+
 /// `paint_part` multiplied by `tint` (the logo's fades, task-114).
 pub(crate) fn paint_part_tinted(ui: &Ui, name: &str, rect: Rect, tint: Color32) {
     paint_part_with(ui, name, rect, None, tint);
@@ -1105,7 +1114,9 @@ impl App {
                             // a SOLO or MUTE of a mixer channel or of a drum machine's sound
                             // with Shift held (this fork): every one of its kind off
                             let shift = ui.input(|i| i.modifiers.shift);
-                            if !(shift && self.panel.shift_press(&c.id)) {
+                            if let Some((row, inst, slot)) = fx_lamp_of(c) {
+                                self.press_fx(row, inst, slot);
+                            } else if !(shift && self.panel.shift_press(&c.id)) {
                                 self.panel.press(&c.id, now);
                                 // a 303 key with Shift held (this fork): its note is written
                                 // but not heard, as a Shift click on a drum's name; in pitch
@@ -1150,6 +1161,13 @@ impl App {
                     Some(k) if self.generate_open == Some(k) => "btn_rndm_on".to_string(),
                     _ => self.panel.part_name(c, down, now),
                 };
+                // an effects lamp of a FLIP face: as the pattern's hits have it
+                let fx = fx_lamp_of(c);
+                let lit = fx.map(|(row, inst, slot)| self.fx_lit(row, inst, slot));
+                if let Some(lit) = lit {
+                    let on = if lit == Some(true) { "on" } else { "off" };
+                    name = format!("{}{on}", c.family());
+                }
                 // the 303's keys of the chosen scale (generate.rs): lit light cyan, no glow
                 if generate::glows(&self.scale_keys, &c.id)
                     && let Some(key) = name.strip_suffix("_rest")
@@ -1157,6 +1175,10 @@ impl App {
                     name = format!("{key}_scale");
                 }
                 paint_part(ui, &name, rect);
+                if lit == Some(None) {
+                    let half = Color32::WHITE.gamma_multiply(0.45);
+                    paint_part_tinted(ui, &format!("{}on", c.family()), rect, half);
+                }
                 // an effects lamp of a FLIP face (this fork): the name of its slot's effect
                 if let Some(label) = self.panel.flip_label(c) {
                     paint_part(ui, &label, rect);

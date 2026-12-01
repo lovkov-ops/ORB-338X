@@ -14,8 +14,9 @@ use std::sync::Arc;
 
 use orb_engine::frame::export::REALTIME_FRAMES;
 use orb_engine::frame::{Activation, Devices, Engine};
+use orb_engine::frame::{MASTER, MUTE};
 use orb_engine::samples::SampleSet;
-use orb_engine::song::{Device, Song};
+use orb_engine::song::{Device, ForkTrack, Song};
 use orb_engine::tables::Tables;
 
 use crate::app::App;
@@ -25,6 +26,9 @@ use crate::model::Step303;
 pub const FRAMES: usize = 26_460;
 /// How long a heard drum hit is: long enough for a cymbal's tail.
 pub const DRUM_FRAMES: usize = 66_150;
+
+/// How much of a heard drum's end is faded out.
+const FADE: usize = 8_820;
 
 /// `engine`'s pattern-mode playback from the start, `frames` long, mono (left and right
 /// averaged).
@@ -69,6 +73,8 @@ pub fn render_drum(
     engine.activate(Activation::ReplacesCurrent {
         current_playing: false,
     });
+    // this fork's settings, the effects and the FLIP faces' lamps and pans
+    orb_engine::frame::export::apply_fork(&mut engine, song);
     engine.stop();
     engine.set_song_mode(0);
     let (dev, channel) = if is808 {
@@ -162,9 +168,15 @@ impl App {
         if inst == 0 || self.link.is_none() {
             return;
         }
-        let Some(song) = self.audition_song() else {
+        let Ok(mut song) = self.song_with_fork() else {
             return;
         };
+        // heard whatever SOLO and MUTE say
+        let lamp = |t: &ForkTrack| t.device == Device::Mixer && (MUTE..MASTER).contains(&t.ctrl);
+        song.fork_tracks.retain(|t| !lamp(t));
+        for mix in &mut song.voice_mix {
+            mix.silent = [false; 12];
+        }
         let tables = self
             .audition_tables
             .get_or_insert_with(|| Arc::new(Tables::new()))
@@ -176,7 +188,11 @@ impl App {
         };
         let dev = if is808 { Device::Tr808 } else { Device::Tr909 };
         let kit = link.kit_of(dev);
-        if let Some(audio) = render_drum(tables, kit, &song, is808, pattern, inst, own) {
+        if let Some(mut audio) = render_drum(tables, kit, &song, is808, pattern, inst, own) {
+            // an effect that goes on does not end in a click
+            for (i, s) in audio.iter_mut().rev().enumerate().take(FADE) {
+                *s = (f64::from(*s) * i as f64 / FADE as f64) as i16;
+            }
             link.preview(&audio);
         }
     }
@@ -322,6 +338,23 @@ mod tests {
         dist: bool,
         steps: &[(u8, u16)],
     ) -> Vec<[i16; 2]> {
+        hits_through(is808, inst, mix, steps, |engine, channel| {
+            // the channel's distortion switch
+            engine.mixer_channel(channel, 4, dist as u8);
+            engine.device_param(Device::Distortion, 0, dist as u8);
+            engine.device_param(Device::Distortion, 1, 127);
+            engine.device_param(Device::Distortion, 2, 127);
+        })
+    }
+
+    /// The hits' sound, the engine (and the machine's mixer channel) first given its effects.
+    fn hits_through(
+        is808: bool,
+        inst: usize,
+        mix: VoiceMix,
+        steps: &[(u8, u16)],
+        effects: impl Fn(&mut Engine, u8),
+    ) -> Vec<[i16; 2]> {
         let _one_at_a_time = drum_gain_lock();
         let tables = Arc::new(Tables::new());
         let song = song();
@@ -350,12 +383,9 @@ mod tests {
         for c in 0..4u8 {
             engine.mixer_channel(c, 0, (c == channel) as u8);
         }
-        // the channel's pan in the middle and its distortion switch
+        // the channel's pan in the middle
         engine.mixer_channel(channel, 2, 64);
-        engine.mixer_channel(channel, 4, dist as u8);
-        engine.device_param(Device::Distortion, 0, dist as u8);
-        engine.device_param(Device::Distortion, 1, 127);
-        engine.device_param(Device::Distortion, 2, 127);
+        effects(&mut engine, channel);
         engine.voice_mix(dev, mix);
         engine.locate(0);
         engine.play();
@@ -404,6 +434,184 @@ mod tests {
                 assert!(two[..until] == wet[..until], "808 {is808} {inst}");
                 let two = hits(mix(0b1111), &[(0, off), (8, 0)]);
                 assert!(two[..until] == dry[..until], "808 {is808} {inst}");
+            }
+        }
+    }
+
+    /// (this fork) A drum that is heard goes to the effects as the FLIP face's lamps and the
+    /// step's own have it.
+    #[test]
+    fn a_heard_drum_goes_through_its_effects() {
+        use orb_engine::frame::*;
+        use orb_engine::step_own::with_lamp;
+        let _one_at_a_time = drum_gain_lock();
+        let tables = Arc::new(Tables::new());
+        let kit = Some(rbm::standard::builtin_samples());
+        for (is808, c) in [(true, 2u8), (false, 3)] {
+            // a reverb, which only the fork's settings have, in the fourth slot
+            let hit = |lit: bool, own: Option<bool>| {
+                let mut song = song();
+                for (ctrl, value) in [(RVRB, 1), (RVRB_SEND + 2 * c, 100)] {
+                    song.fork_tracks.push(ForkTrack {
+                        device: Device::Mixer,
+                        ctrl,
+                        value,
+                        events: Vec::new(),
+                    });
+                }
+                if !lit {
+                    song.voice_mix[c as usize - 2].lamps[2] = 0b0111;
+                }
+                let own = with_lamp(0, 3, own);
+                render_drum(tables.clone(), kit.clone(), &song, is808, 0, 2, own).unwrap()
+            };
+            let (wet, dry) = (hit(true, None), hit(false, None));
+            assert!(wet != dry, "808 {is808}");
+            assert!(hit(true, Some(false)) == dry, "808 {is808}");
+            assert!(hit(false, Some(true)) == wet, "808 {is808}");
+        }
+    }
+
+    /// (this fork) A hit that sounds goes on through its step's own effects when the step follows
+    /// the panel again, until the FLIP face's lamp changes.
+    #[test]
+    fn a_hit_that_sounds_keeps_its_effects_until_the_lamp_changes() {
+        use orb_engine::step_own::with_lamp;
+        let _one_at_a_time = drum_gain_lock();
+        // two sounds' lamps, so that the machine is split in any case
+        let mix = |lit: bool| {
+            let mut m = VoiceMix::default();
+            m.lamps[2] = if lit { 0b1111 } else { 0b1101 };
+            m.pan[11] = 0;
+            m
+        };
+        let play = |dev: Device, own: Option<bool>, change: &dyn Fn(&mut Engine)| {
+            let c = if dev == Device::Tr808 { 2 } else { 3 };
+            let kit = Some(rbm::standard::builtin_samples());
+            let mut e = Engine::new(Arc::new(Tables::new()), Devices::implemented(kit));
+            e.load(&song()).unwrap();
+            e.activate(Activation::ReplacesCurrent {
+                current_playing: false,
+            });
+            e.stop();
+            e.set_song_mode(0);
+            for st in 0..16 {
+                let mut bytes = [0u8; 12];
+                bytes[2] = u8::from(st == 0);
+                e.step(dev, 0, st, &bytes);
+            }
+            e.step_own(dev, 0, 0, 2, with_lamp(0, 1, own));
+            e.device_param(dev, 1, 0);
+            e.mixer_channel(c, 4, 1);
+            e.device_param(Device::Distortion, 0, 1);
+            e.device_param(Device::Distortion, 1, 127);
+            e.device_param(Device::Distortion, 2, 127);
+            e.voice_mix(dev, mix(false));
+            e.locate(0);
+            e.play();
+            let mut out = Vec::new();
+            let mut buf = vec![0i16; 2 * REALTIME_FRAMES];
+            for k in 0..8 {
+                if k == 1 {
+                    change(&mut e);
+                }
+                e.render(&mut buf, REALTIME_FRAMES);
+                out.extend_from_slice(&buf);
+            }
+            out
+        };
+        for dev in [Device::Tr808, Device::Tr909] {
+            let wet = play(dev, Some(true), &|_| ());
+            let dry = play(dev, None, &|_| ());
+            assert!(wet != dry, "{dev:?}");
+            let follows = play(dev, Some(true), &|e| e.step_own(dev, 0, 0, 2, 0));
+            assert!(follows == wet, "{dev:?}");
+            // off as the panel's lamp, which goes on, then off again: at once
+            let on = |e: &mut Engine| e.voice_mix(dev, mix(true));
+            let (a, b) = (play(dev, Some(false), &on), play(dev, None, &on));
+            assert!(a == b && a != dry, "{dev:?}");
+        }
+    }
+
+    /// (this fork) Every effect, the first and the second of its kind, hears a hit with its own
+    /// lamp on as one of a sound whose lamp is on, and does not hear one with its own off.
+    #[test]
+    fn every_effect_takes_a_hits_own_lamp() {
+        use orb_engine::frame::*;
+        use orb_engine::step_own::with_lamp;
+        // the effects, each in two slots
+        let pairs = [
+            [FX_RVRB, FX_DELAY],
+            [FX_DIST, FX_PCF],
+            [FX_CHO, FX_FLA],
+            [FX_PHA, FX_RVRB],
+        ];
+        for (is808, inst) in [(true, 1), (true, 2), (false, 2), (false, 9)] {
+            for [a, b] in pairs {
+                let slots = [a, b, a, b];
+                let effects = |on: usize| {
+                    move |e: &mut Engine, c: u8| {
+                        for (s, fx) in slots.into_iter().enumerate() {
+                            e.mixer_global(SLOT + s as u8, fx);
+                        }
+                        let inst = (on / 2) as u8;
+                        match slots[on] {
+                            FX_RVRB => {
+                                e.mixer_global(RVRB + 5 * inst, 1);
+                                e.mixer_global(RVRB_SEND + 2 * c + inst, 100);
+                            }
+                            FX_DELAY if inst == 0 => {
+                                e.device_param(Device::Delay, 0, 1);
+                                e.mixer_channel(c, 3, 100);
+                            }
+                            FX_DELAY => {
+                                e.mixer_global(DELAY_B, 1);
+                                e.mixer_global(SEND_B + c, 100);
+                            }
+                            FX_DIST if inst == 0 => {
+                                e.device_param(Device::Distortion, 0, 1);
+                                e.device_param(Device::Distortion, 1, 120);
+                                e.mixer_channel(c, 4, 1);
+                            }
+                            FX_PCF if inst == 0 => {
+                                e.device_param(Device::Pcf, 0, 1);
+                                e.mixer_global(2, c + 1);
+                                e.mixer_global(MORE + 2 * c, 1);
+                            }
+                            FX_DIST => {
+                                e.mixer_global(DIST_B, 1);
+                                e.mixer_global(WET_B + 3 * c, 127);
+                            }
+                            FX_PCF => {
+                                e.mixer_global(PCF_B, 1);
+                                e.mixer_global(WET_B + 3 * c + 1, 127);
+                            }
+                            fx => {
+                                let k = fx - FX_CHO;
+                                e.mixer_global(MOD + 7 * (2 * k + inst), 1);
+                                e.mixer_global(MOD_SEND + 6 * c + 2 * k + inst, 100);
+                            }
+                        }
+                    }
+                };
+                for slot in 0..4 {
+                    let hits = |lamps: u8, own: Option<bool>| {
+                        let mut m = VoiceMix::default();
+                        m.lamps[inst] = lamps;
+                        // apart in any case
+                        m.pan[11] = 0;
+                        let own = with_lamp(0, slot, own);
+                        let steps = [(0, own), (2, own), (5, own)];
+                        hits_through(is808, inst, m, &steps, effects(slot))
+                    };
+                    let what = format!("808 {is808} {inst}, {:?} slot {slot}", slots);
+                    let (with, without) = (0b1111, 0b1111 & !(1 << slot));
+                    let wet = hits(with, None);
+                    let dry = hits(without, None);
+                    assert!(wet != dry, "{what}: not heard");
+                    assert!(hits(with, Some(false)) == dry, "{what}: off");
+                    assert!(hits(without, Some(true)) == wet, "{what}: on");
+                }
             }
         }
     }

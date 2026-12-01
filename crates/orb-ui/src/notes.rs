@@ -144,6 +144,8 @@ pub struct Notes {
     last: Pos2,
     wheel: f32,
     wheel_at: f64,
+    /// The button pressed last (its step and parameter) and when, for a double click.
+    pub(crate) pressed: Option<((usize, usize), f64)>,
     /// Opened in this frame: the click that opened it is not one on it or beside it.
     fresh: bool,
 }
@@ -300,6 +302,7 @@ impl App {
             last: Pos2::ZERO,
             wheel: 0.0,
             wheel_at: 0.0,
+            pressed: None,
             fresh: true,
         });
     }
@@ -517,7 +520,7 @@ impl App {
     }
 
     /// A press at a place of the window.
-    fn notes_press(&mut self, p: Pos2, m: Modifiers) -> Option<Grab> {
+    fn notes_press(&mut self, p: Pos2, m: Modifiers, now: f64) -> Option<Grab> {
         let row = self.notes.as_ref()?.row;
         self.undo.drawing();
         if inside(p, CLOSE_AT) {
@@ -547,7 +550,7 @@ impl App {
             return Some(Grab::End);
         }
         if row >= 2 {
-            return self.drum_press(p, m);
+            return self.drum_press(p, m, now);
         }
         let grid = (GRID_Y..GRID_Y + GRID_H).contains(&p.y);
         if grid && (KEYS_X..KEYS_X + KEYS_W).contains(&p.x) {
@@ -822,7 +825,7 @@ impl App {
                         }
                         let h = height(self.notes.as_ref().map_or(0, |n| n.row));
                         if over && inside(p, (0.0, 0.0, W, h)) {
-                            let grab = self.notes_press(p, modifiers);
+                            let grab = self.notes_press(p, modifiers, now);
                             if let Some(n) = &mut self.notes {
                                 n.grab = grab;
                                 n.last = p;

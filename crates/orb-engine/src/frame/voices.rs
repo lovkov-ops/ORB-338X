@@ -81,6 +81,8 @@ pub struct SplitBuses {
     pub parts: [[Block; 2]; ALL as usize],
     /// The sets of `parts` a voice went into (bit set).
     pub used: u16,
+    /// Those that are of hits with lamps of their own.
+    pub voices: u16,
     pub sends: [Block; 4],
 }
 
@@ -91,6 +93,7 @@ impl SplitBuses {
             wet_r: [0.0; BLOCK],
             parts: [[[0.0; BLOCK]; 2]; ALL as usize],
             used: 0,
+            voices: 0,
             sends: [[0.0; BLOCK]; 4],
         }
     }
@@ -101,6 +104,9 @@ impl SplitBuses {
         let (gl, gr) = mix.gains(inst);
         let set = mix.lamps.get(inst).copied().unwrap_or(ALL) & ALL;
         let set = crate::step_own::lamps(own, set);
+        if crate::step_own::lamps_of(own) != 0 && set != ALL {
+            self.voices |= 1 << set;
+        }
         let (l, r) = if set == ALL {
             (&mut self.wet_l, &mut self.wet_r)
         } else {

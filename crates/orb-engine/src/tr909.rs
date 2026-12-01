@@ -657,6 +657,16 @@ impl ChannelDevice for Tr909 {
         Some(&mut self.step_own)
     }
 
+    fn voices_own(&mut self, f: &mut dyn FnMut(usize, &mut u16)) {
+        for (own, inst) in self
+            .voice_own
+            .iter_mut()
+            .zip([1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+        {
+            f(inst, own);
+        }
+    }
+
     /// Slot 14 ends with an unconditional `call sub_1001E9A0` at 0x1002B8AF from `esp0 - 0x18`
     /// (four register pushes, `push esi` 0x1002B6F8, `push edi` 0x1002B8A5), whose return
     /// address 0x1002B8B4 stays at `esp0 - 0x1C` (measured, task-069). The value holds at the

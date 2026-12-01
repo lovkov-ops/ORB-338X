@@ -778,6 +778,46 @@ impl App {
             self.fail("An export is still running.");
             return;
         }
+        let song = match self.song_with_fork() {
+            Ok(s) => s,
+            Err(e) => {
+                self.fail(e);
+                return;
+            }
+        };
+        let mods = ModOpts {
+            mod_file: match &self.doc.kit {
+                Kit::Mod(p) => Some(p.clone()),
+                Kit::Standard => None,
+            },
+            ..ModOpts::default()
+        };
+        let out = path.to_path_buf();
+        let label = self.doc.name();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut r = Renderer::new(mods);
+            let result = r
+                .render_to_file(
+                    &label,
+                    &song,
+                    DEFAULT_IDLE_BLOCKS,
+                    format,
+                    DEFAULT_QUALITY,
+                    &out,
+                )
+                .map_err(|orb_cli::Fail(_, m)| m);
+            let _ = tx.send(result);
+        });
+        self.status = Some(format!("Exporting {} ...", path.display()));
+        self.export = Some(Job {
+            rx,
+            path: path.to_path_buf(),
+        });
+    }
+
+    /// The song as a save writes it, with this fork's settings the .rbs does not hold.
+    pub(crate) fn song_with_fork(&mut self) -> Result<orb_engine::song::Song, String> {
         let song = self.song_bytes().and_then(|bytes| {
             let parsed = rbs::Song::parse(&bytes).map_err(|e| e.to_string())?;
             let mut song = orb_engine::load::convert(&parsed).map_err(|e| format!("{e:?}"))?;
@@ -790,7 +830,7 @@ impl App {
         });
         // this fork: the 303s' sub-oscillators and the drum machines' FLIP faces (each sound's
         // pan and effects switch), which the .rbs bytes do not carry
-        let song = song.map(|mut song| {
+        song.map(|mut song| {
             let g = self.gen_state();
             song.sub = g.sub;
             song.sub_events = g.sub_track.clone();
@@ -837,43 +877,7 @@ impl App {
             song.voice_mix = g.voice_mix;
             song.step_own = g.step_own;
             song
-        });
-        let song = match song {
-            Ok(s) => s,
-            Err(e) => {
-                self.fail(e);
-                return;
-            }
-        };
-        let mods = ModOpts {
-            mod_file: match &self.doc.kit {
-                Kit::Mod(p) => Some(p.clone()),
-                Kit::Standard => None,
-            },
-            ..ModOpts::default()
-        };
-        let out = path.to_path_buf();
-        let label = self.doc.name();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut r = Renderer::new(mods);
-            let result = r
-                .render_to_file(
-                    &label,
-                    &song,
-                    DEFAULT_IDLE_BLOCKS,
-                    format,
-                    DEFAULT_QUALITY,
-                    &out,
-                )
-                .map_err(|orb_cli::Fail(_, m)| m);
-            let _ = tx.send(result);
-        });
-        self.status = Some(format!("Exporting {} ...", path.display()));
-        self.export = Some(Job {
-            rx,
-            path: path.to_path_buf(),
-        });
+        })
     }
 
     /// Takes the result of a running export.

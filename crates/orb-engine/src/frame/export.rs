@@ -170,6 +170,18 @@ pub fn export_song(
     engine.activate(Activation::ReplacesCurrent {
         current_playing: false,
     });
+    apply_fork(engine, song);
+    let range = ExportRange::from(&song.globals);
+    // this fork: a tempo the song moves
+    let tempo = (song.fork_tracks.iter())
+        .find(|t| (t.device, t.ctrl) == (Device::Mixer, super::TEMPO) && !t.events.is_empty())
+        .filter(|_| song.globals.song_mode != 0);
+    let chunks = tempo.map_or_else(|| chunk_sizes(range), |t| tempo_chunks(range, &t.events));
+    Ok(export_chunks(engine, range, idle_blocks, chunks))
+}
+
+/// Gives `engine`, which has `song`, what of it is this fork's and no song file's.
+pub fn apply_fork(engine: &mut Engine, song: &Song) {
     // this fork: the 303s' sub-oscillators as the app keeps them
     for (k, d) in [Device::Tb303_1, Device::Tb303_2].into_iter().enumerate() {
         if song.sub[k] != 0 || !song.sub_events[k].is_empty() {
@@ -190,13 +202,6 @@ pub fn export_song(
             engine.step_own(d, pattern as u8, step as u8, inst as u8, v);
         }
     }
-    let range = ExportRange::from(&song.globals);
-    // this fork: a tempo the song moves
-    let tempo = (song.fork_tracks.iter())
-        .find(|t| (t.device, t.ctrl) == (Device::Mixer, super::TEMPO) && !t.events.is_empty())
-        .filter(|_| song.globals.song_mode != 0);
-    let chunks = tempo.map_or_else(|| chunk_sizes(range), |t| tempo_chunks(range, &t.events));
-    Ok(export_chunks(engine, range, idle_blocks, chunks))
 }
 
 /// The 44-byte header rbhost and the app write before the samples (16-bit stereo 44100 Hz PCM).
