@@ -300,9 +300,10 @@ pub trait ChannelDevice: SongDevice {
     /// `retired`. The 303s and the placeholders have no table and do nothing.
     fn set_samples(&mut self, _samples: &Arc<SampleSet>, _retired: &mut Retired) {}
     /// Not a slot (this fork, [`voices`]): render one block voice by voice, calling `out` with
-    /// the panel's instrument index (1 BD .. 11) and the voice's own block, in slot 14's
-    /// order. `false` (nothing rendered) for a device that cannot: the 303s, the placeholders.
-    fn process_voices(&mut self, _out: &mut dyn FnMut(usize, &Block)) -> bool {
+    /// the panel's instrument index (1 BD .. 11), what the voice's last hit had of its own
+    /// ([`crate::step_own`]) and the voice's own block, in slot 14's order. `false` (nothing
+    /// rendered) for a device that cannot: the 303s, the placeholders.
+    fn process_voices(&mut self, _out: &mut dyn FnMut(usize, u16, &Block)) -> bool {
         false
     }
     /// Not a slot (this fork, [`crate::sidechain`]): whether the drum machine's BD was triggered
@@ -1383,6 +1384,12 @@ pub struct Frame {
     /// This fork's pans and effects switches of the 808's and the 909's sounds ([`voices`]);
     /// neutral (the original's sound) until the panel sets them.
     pub voice_mix: [voices::VoiceMix; 2],
+    /// This fork: the effects lamps the 808's and the 909's steps have of their own
+    /// ([`crate::step_own::lamps_of`]), each sound's different ones; the machine's voices are
+    /// rendered apart ([`voices`]) while there are any.
+    own_lamps: [Vec<(usize, u16)>; 2],
+    /// The steps' own values changed since `own_lamps` was made.
+    pub(crate) own_changed: bool,
     /// The inserts the drum machines' right wet buses go through, made when first needed.
     right: Option<Box<voices::RightInserts>>,
     /// This fork: each channel's own copies of the PCF and the compressor ([`Routing::pcf_copy`],
@@ -1491,6 +1498,8 @@ impl Frame {
             },
             shared_modes: FORK_SHARED_MODES.load(Ordering::Relaxed),
             voice_mix: [voices::VoiceMix::default(); 2],
+            own_lamps: Default::default(),
+            own_changed: false,
             right: None,
             copies: Default::default(),
             comp_right: Default::default(),
@@ -1642,6 +1651,7 @@ impl Frame {
         // dropped when it leaves. A PCF copy follows the song's PCF; a compressor copy is the
         // channel's own compressor, with the channel's settings ([`CCOMP`]), and a split drum
         // machine's right side has one more
+        let splits = self.splits();
         for (c, copies) in self.copies.iter_mut().enumerate() {
             let r = self.state.channels[c].routing;
             let src = [&self.devices.pcf, &self.devices.comp];
@@ -1683,7 +1693,7 @@ impl Frame {
             .unwrap_or(0);
             if c >= 2 {
                 let right = &mut self.comp_right[c - 2];
-                if !r.comp_copy || self.voice_mix[c - 2].neutral() {
+                if !r.comp_copy || !splits[c - 2] {
                     *right = None;
                 } else if let Some(rc) = right {
                     rc.set_params(&own);
@@ -1744,12 +1754,20 @@ impl Frame {
         // this fork: a split drum machine's sets of lamps (not all on) and the inserts of their
         // lit slots the channel hears: their own copies, made from the song's insert, given the
         // first or the second one's controllers; dropped when no sound has the set
-        for d in 0..2 {
+        for (d, split) in splits.into_iter().enumerate() {
             let c = d + 2;
             let mix = self.voice_mix[d];
             let r = self.state.channels[c].routing;
+            let own = &self.own_lamps[d];
+            let mut sets = 0u16;
+            for &l in &mix.lamps[1..] {
+                sets |= 1 << (l & voices::ALL);
+            }
+            for &(inst, v) in own {
+                sets |= 1 << crate::step_own::lamps(v, mix.lamps[inst] & voices::ALL);
+            }
             for set in 0..voices::ALL {
-                let used = !mix.neutral() && mix.lamps[1..].iter().any(|&l| l & voices::ALL == set);
+                let used = split && sets & (1 << set) != 0;
                 let slot = &mut self.chains[d][set as usize];
                 if !used {
                     *slot = None;
@@ -1849,11 +1867,35 @@ impl Frame {
         }
     }
 
+    /// Whether the 808's and the 909's voices are rendered apart ([`voices`]).
+    fn splits(&self) -> [bool; 2] {
+        [0, 1].map(|d| !self.voice_mix[d].neutral() || !self.own_lamps[d].is_empty())
+    }
+
+    /// Makes `own_lamps` from the steps' own values.
+    fn find_own_lamps(&mut self) {
+        for (d, found) in self.own_lamps.iter_mut().enumerate() {
+            found.clear();
+            let Some(own) = self.devices.channels[d + 2].step_own_mut() else {
+                continue;
+            };
+            for (i, &v) in own.iter().enumerate() {
+                let one = (i % 12, crate::step_own::lamps_of(v));
+                if one.0 != 0 && one.1 != 0 && !found.contains(&one) {
+                    found.push(one);
+                }
+            }
+        }
+    }
+
     /// The mixer block `sub_10013444`: one block into the master buses `l` and `r`. A
     /// [`Fault`] ends it where the original's exception does, right after the faulting insert:
     /// the rest of the block (later channels, the send, the master) does not run.
     pub fn block(&mut self, l: &mut Block, r: &mut Block) -> Result<(), Fault> {
         self.blocks += 1;
+        if std::mem::take(&mut self.own_changed) {
+            self.find_own_lamps();
+        }
         if self.state.counter & (UPDATE_PERIOD - 1) == 0 {
             self.mixer_update();
             // 0x10012C3A: the compressor id (the dword at the mixer data's +4) into its local at
@@ -1880,19 +1922,25 @@ impl Frame {
             tick: self.seq.tick_pos(),
             stack_word: None,
         };
+        let splits = self.splits();
         let bus = &mut self.bus;
         // this fork: the split drum machines' buses (voices.rs), kept across the channels
         let mut split = voices::SplitBuses::new();
         for (c, ch) in self.state.channels.iter_mut().enumerate() {
             let mix = match c {
-                2 | 3 if !self.voice_mix[c - 2].neutral() => Some(self.voice_mix[c - 2]),
+                2 | 3 if splits[c - 2] => Some(self.voice_mix[c - 2]),
                 _ => None,
             };
             let split_now = match mix {
                 Some(mix) => {
                     split = voices::SplitBuses::new();
                     let s = &mut split;
-                    self.devices.channels[c].process_voices(&mut |inst, v| s.add(&mix, inst, v))
+                    // the sets of the steps that do not play now too: their inserts go on
+                    for (set, chain) in self.chains[c - 2].iter().enumerate() {
+                        s.used |= u16::from(chain.is_some()) << set;
+                    }
+                    self.devices.channels[c]
+                        .process_voices(&mut |inst, own, v| s.add(&mix, inst, own, v))
                 }
                 None => false,
             };

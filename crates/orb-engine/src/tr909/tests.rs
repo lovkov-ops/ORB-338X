@@ -339,3 +339,36 @@ fn set_samples_silences_then_replaces_the_table() {
     let rs = d.simple.iter().find(|v| v.v.active).unwrap();
     assert_eq!(slot_of(&rs.v.sample), -(slot::RS as i16) - 1);
 }
+
+/// This fork: a hit keeps what its step has of its own until its voice's next hit; the two bass
+/// drums each have their own.
+#[test]
+fn a_voice_has_its_hits_own() {
+    for i in BD..=11 {
+        let mut d = device(
+            rbs_defaults(),
+            &[row(&[(i, 1)]), row(&[(i, 1)]), row(&[(i, 1)])],
+        );
+        for step in 0..3 {
+            let at = step_own::at(0, step, i).unwrap();
+            d.step_own_mut().unwrap()[at] = 4 + step as u16;
+        }
+        for step in 0..3 {
+            let tick = 48 * step;
+            d.step(tick, tick, 0);
+            let mut found = Vec::new();
+            assert!(d.process_voices(&mut |inst, own, _| {
+                assert!(inst == i || own == 0);
+                found.extend((own != 0).then_some(own));
+            }));
+            found.sort();
+            let now = 4 + step as u16;
+            let want = if i == BD && step > 0 {
+                vec![now - 1, now]
+            } else {
+                vec![now]
+            };
+            assert_eq!(found, want, "{i} {step}");
+        }
+    }
+}

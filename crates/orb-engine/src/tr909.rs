@@ -26,6 +26,7 @@ use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
 use crate::process::ProcessState;
 use crate::samples::{Retired, Sample, SampleSet};
 use crate::seq::TrackMut;
+use crate::step_own::{self, StepOwn};
 use crate::tables::data::{
     TR909_BD_ATTACK, TR909_SD_NOISE_SAMPLE, TR909_SD_NOISE_SEQ, TR909_SD_SAMPLE,
 };
@@ -215,6 +216,10 @@ pub struct Tr909 {
     /// This fork: the BD was triggered since [`ChannelDevice::take_bd_hit`] last looked (the
     /// 303s' sidechain, [`crate::sidechain`]), heard or not.
     bd_hit: bool,
+    /// This fork: what the steps have of their own.
+    step_own: StepOwn,
+    /// This fork: what each voice's last hit had of its own, in slot 14's order.
+    voice_own: [u16; 12],
 }
 
 const SIMPLE_RS: usize = 0;
@@ -256,6 +261,8 @@ impl Tr909 {
             tom_step: crate::tables::tr909_tom_step(),
             decay: crate::tables::tr909_decay(),
             bd_hit: false,
+            step_own: step_own::none(),
+            voice_own: [0; 12],
         }
     }
 
@@ -279,13 +286,17 @@ impl Tr909 {
     }
 
     /// Instrument `i` (the switches at 0x1002AD2D, 0x1002B03C and 0x1002B359, cases 1..11) at
-    /// the gain in [`Tr909::gain`].
-    fn trigger(&mut self, i: usize) {
+    /// the gain in [`Tr909::gain`]. This fork: `own` is what its step has of its own.
+    fn trigger(&mut self, i: usize, own: u16) {
         let lv = self.live;
+        if (SD..=RC).contains(&i) {
+            self.voice_own[i] = own;
+        }
         match i {
             BD => {
                 self.bd_hit = true;
-                self.bass(lv[BD_LEVEL], lv[BD_DECAY], lv[BD_TUNE], lv[BD_ATTACK])
+                let voice = self.bass(lv[BD_LEVEL], lv[BD_DECAY], lv[BD_TUNE], lv[BD_ATTACK]);
+                self.voice_own[voice] = own;
             }
             SD => self.snare(lv[SD_LEVEL], lv[SD_TONE], lv[SD_TUNE], lv[SD_SNAPPY]),
             LT => self.pitched(
@@ -368,7 +379,8 @@ impl Tr909 {
     /// `sub_1002DB24(level, decay, tune, attack)`: the bass drum on a FILTER voice. The sample
     /// is bd1..bd4 by `tune >> 5`; the global toggle picks the voice and fades the other one;
     /// `g = f32(((((L*k)*L)*k)*gain)*(1 - c))` with `c = C8[attack >> 4]`, `m = DT[decay]`.
-    fn bass(&mut self, level: u8, decay: u8, tune: u8, attack: u8) {
+    /// This fork: returns the voice.
+    fn bass(&mut self, level: u8, decay: u8, tune: u8, attack: u8) -> usize {
         // 0x1002DB3E: a signed divide by 32 of a byte
         let sample = slot::BD1 + (tune as usize >> 5);
         let voice = if self.process.bd_909() != 0 {
@@ -388,6 +400,7 @@ impl Tr909 {
         let m = self.dt(decay);
         let s = self.sample(sample);
         self.filter[voice].trigger(s, g, m, 0, c);
+        voice
     }
 
     /// `sub_1002DC54(level, tone, tune, snappy, i)`: the snare on the DUAL voice. A is
@@ -504,7 +517,8 @@ impl SongDevice for Tr909 {
                 }
             };
             self.gain = st(self.accent as f64 * k);
-            self.trigger(i);
+            let own = step_own::at(pat, step as usize, i);
+            self.trigger(i, own.map_or(0, |at| self.step_own[at]));
         }
     }
 
@@ -639,6 +653,10 @@ impl ChannelDevice for Tr909 {
         Some(&mut self.patterns[..])
     }
 
+    fn step_own_mut(&mut self) -> Option<&mut StepOwn> {
+        Some(&mut self.step_own)
+    }
+
     /// Slot 14 ends with an unconditional `call sub_1001E9A0` at 0x1002B8AF from `esp0 - 0x18`
     /// (four register pushes, `push esi` 0x1002B6F8, `push edi` 0x1002B8A5), whose return
     /// address 0x1002B8B4 stays at `esp0 - 0x1C` (measured, task-069). The value holds at the
@@ -671,12 +689,13 @@ impl ChannelDevice for Tr909 {
     /// This fork ([`crate::frame::voices`]): slot 14's voices one by one, each into a block of
     /// its own, with the panel's instrument index: BD (both voices) 1, SD 2, LT 3, MT 4, HT 5,
     /// RS 6, CP 7, CH 8, OH 9, crash 10, ride 11.
-    fn process_voices(&mut self, out: &mut dyn FnMut(usize, &Block)) -> bool {
+    fn process_voices(&mut self, out: &mut dyn FnMut(usize, u16, &Block)) -> bool {
         let mut t = [0.0f32; crate::frame::BLOCK];
+        let mut own = self.voice_own.into_iter();
         let mut one = |inst: usize, f: &mut dyn FnMut(&mut Block)| {
             t.fill(0.0);
             f(&mut t);
-            out(inst, &t);
+            out(inst, own.next().unwrap_or(0), &t);
         };
         for v in &mut self.filter {
             one(1, &mut |t| v.process(t));

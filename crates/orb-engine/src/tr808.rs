@@ -166,6 +166,8 @@ pub struct Tr808 {
     bd_hit: bool,
     /// This fork: what the steps have of their own.
     step_own: StepOwn,
+    /// This fork: what each voice's last hit had of its own, in slot 14's order.
+    voice_own: [u16; 12],
 }
 
 const SIMPLE_RS: usize = 0;
@@ -205,6 +207,7 @@ impl Tr808 {
             tom_step: crate::tables::tr808_tom_step(),
             bd_hit: false,
             step_own: step_own::none(),
+            voice_own: [0; 12],
         }
     }
 
@@ -238,11 +241,22 @@ impl Tr808 {
             None => lv[ctrl] != 0,
         };
         match i {
+            SD => self.voice_own[2] = own,
+            LT..=CB => self.voice_own[i] = own,
+            CY => self.voice_own[11] = own,
+            OH | CH => self.voice_own[i - 1] = own,
+            // BD: the voice it goes to, below
+            _ => {}
+        }
+        match i {
             BD => {
                 self.bd_hit = true;
-                self.bass_or_cymbal(true)
+                let voice = self.bass_or_cymbal(true);
+                self.voice_own[voice] = own;
             }
-            CY => self.bass_or_cymbal(false),
+            CY => {
+                self.bass_or_cymbal(false);
+            }
             SD => self.snare(),
             LT | MT | HT => self.tom(i, select(LT_LEVEL + 3 * (i - LT) + 2)),
             RS | CP | CB => {
@@ -290,8 +304,8 @@ impl Tr808 {
         }
     }
 
-    /// `sub_1002A0B4`: the bass drum (`bd`) or the cymbal on a FILTER voice.
-    fn bass_or_cymbal(&mut self, bd: bool) {
+    /// `sub_1002A0B4`: the bass drum (`bd`) or the cymbal on a FILTER voice, which one.
+    fn bass_or_cymbal(&mut self, bd: bool) -> usize {
         let lv = self.live;
         let (level, decay, tone, sample) = if bd {
             (lv[BD_LEVEL], lv[BD_DECAY], lv[BD_TONE], slot::BD)
@@ -318,6 +332,7 @@ impl Tr808 {
         let g = if bd { st((ONE - c as f64) * x) } else { st(x) };
         let s = self.sample(sample);
         self.filter[voice].trigger(s, g, m, 0, c);
+        voice
     }
 
     /// `sub_1002A1E4`: the snare on the DUAL voice; the noise sample follows SEQ808 at the
@@ -588,13 +603,14 @@ impl ChannelDevice for Tr808 {
     /// This fork ([`crate::frame::voices`]): slot 14's voices one by one, each into a block of
     /// its own, with the panel's instrument index: BD (both voices) 1, SD 2, LT/LC 3, MT/MC 4,
     /// HT/HC 5, RS/CL 6, CP/MA 7, CB 8, CY 9, OH 10, CH 11.
-    fn process_voices(&mut self, out: &mut dyn FnMut(usize, &Block)) -> bool {
+    fn process_voices(&mut self, out: &mut dyn FnMut(usize, u16, &Block)) -> bool {
         let mut t = [0.0f32; crate::frame::BLOCK];
         let [a, b, cy] = &mut self.filter;
+        let mut own = self.voice_own.into_iter();
         let mut one = |inst: usize, f: &mut dyn FnMut(&mut Block)| {
             t.fill(0.0);
             f(&mut t);
-            out(inst, &t);
+            out(inst, own.next().unwrap_or(0), &t);
         };
         one(1, &mut |t| a.process(t));
         one(1, &mut |t| b.process(t));

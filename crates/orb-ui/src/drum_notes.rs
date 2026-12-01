@@ -17,6 +17,10 @@
 //!   takes the hit away. A hit is red, one of the alternate sound orange, with its name; a pale one
 //!   is of a hit that follows the panel's switch (an old song's, a step button's), as a right click
 //!   lets a hit do again. (`orb_engine::step_own`)
+//! - Under them the four effects slots, of the chosen sound (its name in the FX box): whether the
+//!   step's hit goes to the slot's effect, as the FLIP face's lamps for all the sound's hits. Pale
+//!   is the panel's lamp; a click gives the step its own (the lamp's color on, its frame off), a
+//!   right click takes it away again. A hit's own goes with the hit.
 
 use eframe::egui::{Align2, Color32, Modifiers, Pos2, Rect, Vec2};
 
@@ -55,6 +59,18 @@ const HALF_W: f32 = 25.5;
 const PAR_Y: f32 = GRID_Y + 11.0 * ROW_H + 8.0;
 
 const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x24);
+/// The effects' rows, lower than the parameters' by this; their number; the FX box.
+const FX_GAP: f32 = 3.0;
+const SLOTS: usize = 4;
+const FX_BOX: (f32, f32, f32) = (8.0, 26.0, 46.0);
+
+/// The 808's and the 909's FLIP faces' lamps, on (`flip808lamp_on`, `flip909lamp_on`).
+const LAMPS: [Color32; 2] = [
+    Color32::from_rgb(0xff, 0x26, 0x1e),
+    Color32::from_rgb(0xff, 0x8a, 0x15),
+];
+/// How much of its color a step has that follows a lit lamp.
+const FOLLOWS: f32 = 0.38;
 const ORANGE_EDGE: Color32 = Color32::from_rgb(0xc9, 0x63, 0x2a);
 /// The names' plates and their edges.
 const PLATES: [(Color32, Color32); 2] = [
@@ -78,8 +94,19 @@ fn has_alternate(row: usize, inst: usize) -> bool {
     row == 2 && step_own::has_alternate(inst)
 }
 
+/// The top of parameter `i`'s buttons; after the machine's parameters the effects slots'.
+fn param_y(row: usize, i: usize) -> f32 {
+    let gap = if i < params(row) { 0.0 } else { FX_GAP };
+    PAR_Y + PAR_DY * i as f32 + gap
+}
+
+/// The effects slot parameter `i` is of.
+fn slot_of(row: usize, i: usize) -> Option<usize> {
+    i.checked_sub(params(row))
+}
+
 pub(crate) fn height(row: usize) -> f32 {
-    PAR_Y + PAR_DY * params(row) as f32 + 9.0
+    param_y(row, params(row) + SLOTS) + 9.0
 }
 
 impl App {
@@ -136,6 +163,9 @@ impl App {
                 self.panel.steps909[inst][step] = value;
             }
         }
+        if value == 0 {
+            self.panel.put_step_own(row, pattern, step, inst, 0);
+        }
         if row == 3 && value != 0 && (inst == 8 || inst == 9) {
             self.put_drum_step(row, pattern, 17 - inst, step, 0);
         }
@@ -166,10 +196,36 @@ impl App {
         Some((x + dx, y, HALF_W, h))
     }
 
-    /// The button of parameter `i` ([`PARAMS`]) of step `step`.
+    /// The button of parameter `i` ([`PARAMS`], then the effects slots) of step `step`.
     pub fn drum_param_rect(&self, step: usize, i: usize) -> Option<(f32, f32, f32, f32)> {
+        let (row, _) = self.drum_window()?;
         let x = GRID_X + STEP_DX * step as f32 + 2.5;
-        self.in_notes((x, PAR_Y + PAR_DY * i as f32, PAR_W, PAR_H))
+        self.in_notes((x, param_y(row, i), PAR_W, PAR_H))
+    }
+
+    /// Whether a hit of sound `inst` goes to effects slot `slot`: the step's own, else the
+    /// panel's lamp.
+    pub fn drum_lamp(
+        &self,
+        (row, pattern): (usize, u8),
+        inst: usize,
+        step: usize,
+        slot: usize,
+    ) -> bool {
+        let own = self.panel.step_own(row, pattern, step, inst);
+        let panel = || self.panel.voice_mix(row - 2).lamps[inst] & (1 << slot) != 0;
+        step_own::lamp(own, slot).unwrap_or_else(panel)
+    }
+
+    /// Gives a step its own lamp, or takes it away.
+    fn put_drum_lamp(&mut self, row: usize, pattern: u8, step: usize, at: usize, on: Option<bool>) {
+        let inst = self.drum_chosen(row);
+        // the accent has no effects
+        if inst != 0 {
+            let own = self.panel.step_own(row, pattern, step, inst);
+            let own = step_own::with_lamp(own, at, on);
+            self.panel.put_step_own(row, pattern, step, inst, own);
+        }
     }
 
     /// Whether a step of the 808 plays sound `inst`'s alternate one: its own choice, else the
@@ -189,6 +245,11 @@ impl App {
     /// alternate one's.
     pub fn drum_pen(&self, inst: usize) -> bool {
         self.notes_look.alternate[inst].unwrap_or_else(|| self.panel_alternate(inst))
+    }
+
+    /// Whether sound `inst`'s name in the window is the alternate one's.
+    fn drum_named_alternate(&self, row: usize, inst: usize) -> bool {
+        has_alternate(row, inst) && self.drum_pen(inst)
     }
 
     /// Writes a hit (or none) of the window's sound `inst`: the 808's has the chosen name's sound
@@ -223,7 +284,11 @@ impl App {
         if heard {
             let own = step.zip(self.drum_window());
             let own = match own {
-                Some((s, (_, p))) => self.panel.step_own(row, p, s, inst),
+                // the effects of a sound heard are the channel's
+                Some((s, (_, p))) => {
+                    let own = self.panel.step_own(row, p, s, inst);
+                    step_own::with_alternate(0, step_own::alternate(own))
+                }
                 None if has_alternate(row, inst) => {
                     step_own::with_alternate(0, Some(self.drum_pen(inst)))
                 }
@@ -235,7 +300,10 @@ impl App {
 
     /// Whether parameter `i` of a step is on.
     fn drum_param(&self, row: usize, pattern: u8, i: usize, step: usize) -> bool {
-        if i == 0 {
+        if let Some(slot) = slot_of(row, i) {
+            let inst = self.drum_chosen(row);
+            self.drum_lamp((row, pattern), inst, step, slot)
+        } else if i == 0 {
             self.drum_step(row, pattern, 0, step) != 0
         } else {
             self.drum_step(row, pattern, self.drum_chosen(row), step) > 2
@@ -243,6 +311,10 @@ impl App {
     }
 
     fn put_drum_param(&mut self, row: usize, pattern: u8, i: usize, step: usize, on: bool) {
+        if let Some(slot) = slot_of(row, i) {
+            self.put_drum_lamp(row, pattern, step, slot, Some(on));
+            return;
+        }
         if self.drum_param(row, pattern, i, step) == on {
             return;
         }
@@ -300,14 +372,20 @@ impl App {
         Some(Grab::Param(i, on))
     }
 
-    /// A right click at a place of the window: the hit's own choice goes.
+    /// A right click at a place of the window: the hit's own sound or the step's own effect goes.
     pub(crate) fn drum_right_press(&mut self, p: Pos2) {
         let Some((row, pattern)) = self.drum_window() else {
             return;
         };
         let len = self.notes_len().unwrap_or(16) as f32;
         let (inst, step) = self.drum_place(p);
-        if has_alternate(row, inst)
+        let slot = (self.drum_param_at(p, row)).and_then(|i| slot_of(row, i));
+        if let Some(slot) = slot {
+            if (GRID_X..GRID_X + STEP_DX * len).contains(&p.x) {
+                self.undo.drawing();
+                self.put_drum_lamp(row, pattern, step, slot, None);
+            }
+        } else if has_alternate(row, inst)
             && (GRID_Y..GRID_Y + 11.0 * ROW_H).contains(&p.y)
             && (GRID_X..GRID_X + STEP_DX * len).contains(&p.x)
             && self.drum_step(row, pattern, inst, step) != 0
@@ -319,8 +397,10 @@ impl App {
 
     /// The parameter whose row is at a place of the window.
     fn drum_param_at(&self, p: Pos2, row: usize) -> Option<usize> {
-        let i = ((p.y - PAR_Y) / PAR_DY).floor();
-        (0.0..params(row) as f32).contains(&i).then_some(i as usize)
+        (0..params(row) + SLOTS).find(|&i| {
+            let y = param_y(row, i);
+            (y..y + PAR_DY).contains(&p.y)
+        })
     }
 
     /// The pointer at a place of the window with the grab held; the grab then.
@@ -415,7 +495,7 @@ impl App {
             }
         }
         for (i, &name) in PARAMS[row - 2].iter().enumerate() {
-            let y = PAR_Y + PAR_DY * i as f32;
+            let y = param_y(row, i);
             pen.word(GRID_X - 6.0, y + PAR_H / 2.0, right, name, 4.8, INK_DIM);
             for s in 0..16 {
                 let on = self.drum_param(row, pattern, i, s);
@@ -439,6 +519,47 @@ impl App {
                         let ink = if on { BLACK } else { ink };
                         p.rect_filled(pen.at(r), pen.round(0.5), ink);
                     }
+                }
+            }
+        }
+        self.paint_effects(pen, (row, pattern));
+    }
+
+    /// The effects' rows of the chosen sound, and the box that names it.
+    fn paint_effects(&self, pen: &Pen, (row, pattern): (usize, u8)) {
+        let (mid, right) = (Align2::CENTER_CENTER, Align2::RIGHT_CENTER);
+        let inst = self.drum_chosen(row);
+        let (x, w, h) = FX_BOX;
+        let y = param_y(row, params(row));
+        pen.key((x, y, w, h), SLATE_DARK, EDGE);
+        let name = if self.drum_named_alternate(row, inst) {
+            ALTERNATES[inst - 3]
+        } else {
+            SOUNDS[row - 2][inst]
+        };
+        pen.word(x + w / 2.0, y + 16.0, mid, "FX", 6.0, INK_DIM);
+        pen.word(x + w / 2.0, y + 30.0, mid, name, 7.0, ORANGE);
+        let panel = self.panel.voice_mix(row - 2).lamps[inst];
+        let lamp = LAMPS[row - 2];
+        let pale = SLATE_DARK.lerp_to_gamma(lamp, FOLLOWS);
+        for slot in 0..SLOTS {
+            let y = param_y(row, params(row) + slot);
+            let name = self.panel.slot_name(slot);
+            pen.word(GRID_X - 6.0, y + PAR_H / 2.0, right, &name, 4.8, INK_DIM);
+            for s in 0..16 {
+                let x = GRID_X + STEP_DX * s as f32 + 2.5;
+                let own = self.panel.step_own(row, pattern, s, inst);
+                let lit = panel & (1 << slot) != 0;
+                let (fill, edge, ink) = match step_own::lamp(own, slot) {
+                    Some(true) => (lamp, EDGE, Some(WHITE)),
+                    Some(false) => (SLATE_DARK, lamp, None),
+                    None if inst != 0 && lit => (pale, EDGE, Some(WHITE.gamma_multiply(0.35))),
+                    None => (SLATE_DARK, EDGE, None),
+                };
+                pen.key((x, y, PAR_W, PAR_H), fill, edge);
+                if let Some(ink) = ink {
+                    let bar = (x + PAR_W / 2.0 - 4.0, y + PAR_H / 2.0 - 0.8, 8.0, 1.6);
+                    (pen.ui.painter()).rect_filled(pen.at(bar), pen.round(0.8), ink);
                 }
             }
         }

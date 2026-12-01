@@ -140,6 +140,8 @@ pub struct Notes {
     /// The middle octave's first note: 0, 12 or 24.
     pub octave: u8,
     pub(crate) grab: Option<Grab>,
+    /// The place of the window the grab was last at.
+    last: Pos2,
     wheel: f32,
     wheel_at: f64,
     /// Opened in this frame: the click that opened it is not one on it or beside it.
@@ -282,7 +284,8 @@ impl App {
         let y = match row {
             0 => 168.0,
             1 => PANEL_H - H - 2.0,
-            2 => 278.0 - height(2),
+            // (the transport stays in view)
+            2 => 52.0,
             _ => 393.0 - height(3),
         };
         // an open window of the same machine stays where it is
@@ -294,6 +297,7 @@ impl App {
             at,
             octave,
             grab: None,
+            last: Pos2::ZERO,
             wheel: 0.0,
             wheel_at: 0.0,
             fresh: true,
@@ -605,8 +609,25 @@ impl App {
         }
     }
 
-    /// The pointer at a place of the window with the grab held.
+    /// The pointer moved to a place of the window with the grab held: what is drawn goes to every
+    /// step on the way, however fast it is (heard only at its end).
     fn notes_move(&mut self, p: Pos2, shift: bool) {
+        let Some(n) = &mut self.notes else {
+            return;
+        };
+        let from = std::mem::replace(&mut n.last, p);
+        if let Some(Grab::Draw(..) | Grab::Hits(..) | Grab::Param(..)) = n.grab {
+            // places less than a row's height apart
+            let k = ((p - from).length() / 6.0).floor().min(200.0) as usize;
+            for i in 1..=k {
+                let q = from + (p - from) * (i as f32 / (k + 1) as f32);
+                self.notes_move_to(q, true);
+            }
+        }
+        self.notes_move_to(p, shift);
+    }
+
+    fn notes_move_to(&mut self, p: Pos2, shift: bool) {
         let Some(grab) = self.notes.as_ref().and_then(|n| n.grab) else {
             return;
         };
@@ -804,6 +825,7 @@ impl App {
                             let grab = self.notes_press(p, modifiers);
                             if let Some(n) = &mut self.notes {
                                 n.grab = grab;
+                                n.last = p;
                             }
                             ctx.request_repaint();
                         }

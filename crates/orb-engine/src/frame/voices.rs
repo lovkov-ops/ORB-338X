@@ -95,10 +95,12 @@ impl SplitBuses {
         }
     }
 
-    /// Adds instrument `inst`'s voice block `v` by `mix`.
-    pub fn add(&mut self, mix: &VoiceMix, inst: usize, v: &Block) {
+    /// Adds instrument `inst`'s voice block `v` by `mix`, its hit having `own` of its own
+    /// ([`crate::step_own`]).
+    pub fn add(&mut self, mix: &VoiceMix, inst: usize, own: u16, v: &Block) {
         let (gl, gr) = mix.gains(inst);
         let set = mix.lamps.get(inst).copied().unwrap_or(ALL) & ALL;
+        let set = crate::step_own::lamps(own, set);
         let (l, r) = if set == ALL {
             (&mut self.wet_l, &mut self.wet_r)
         } else {
@@ -247,12 +249,20 @@ mod tests {
         m.lamps[3] = 0b0110;
         let mut b = SplitBuses::new();
         let v = [0.5f32; BLOCK];
-        b.add(&m, 1, &v);
-        b.add(&m, 2, &v);
-        b.add(&m, 3, &v);
+        b.add(&m, 1, 0, &v);
+        b.add(&m, 2, 0, &v);
+        b.add(&m, 3, 0, &v);
         assert_eq!((b.wet_l[0], b.wet_r[0]), (0.5, 0.5));
         assert_eq!((b.parts[0][0][0], b.parts[0][1][0]), (0.5, 0.0));
         assert_eq!(b.parts[6][1][0], 0.5);
         assert_eq!(b.used, 1 | 1 << 6);
+        // a hit's own lamps over its sound's
+        use crate::step_own::with_lamp;
+        let own = with_lamp(with_lamp(0, 1, Some(false)), 3, Some(true));
+        b.add(&m, 3, own, &v);
+        assert_eq!(b.parts[0b1100][0][0], 0.5);
+        let own = with_lamp(with_lamp(0, 0, Some(true)), 3, Some(true));
+        b.add(&m, 3, own, &v);
+        assert_eq!(b.wet_l[0], 1.0);
     }
 }

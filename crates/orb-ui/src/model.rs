@@ -1434,6 +1434,14 @@ impl Panel {
         m
     }
 
+    /// The name of the effect slot `slot` holds (this fork), as the mixer's knobs have it.
+    pub fn slot_name(&self, slot: usize) -> String {
+        let kind = |s: usize| FX_KINDS.get(self.slots[s] as usize).copied().unwrap_or("");
+        let second = (0..slot).any(|s| self.slots[s] == self.slots[slot]);
+        let n = if second { " 2" } else { "" };
+        kind(slot).to_uppercase() + n
+    }
+
     /// The label part drawn over an effects lamp of a FLIP face (this fork): the name of the
     /// effect its slot holds (`flip808lbl_dist`).
     pub fn flip_label(&self, c: &crate::layout::Ctl) -> Option<String> {
@@ -1873,10 +1881,16 @@ impl Panel {
     pub(crate) fn put_step808(&mut self, i: usize, step: usize, on: bool) {
         if self.steps808[i][step] != on {
             self.steps808[i][step] = on;
-            // this fork: such a hit has the sound of the panel's switch
+            // this fork: such a hit has the sound of the panel's switch; what it had of its own
+            // goes with it
             let pattern = self.rows[2].pattern;
             let own = self.step_own(2, pattern, step, i);
-            self.put_step_own(2, pattern, step, i, step_own::with_alternate(own, None));
+            let own = if on {
+                step_own::with_alternate(own, None)
+            } else {
+                0
+            };
+            self.put_step_own(2, pattern, step, i, own);
             self.emit(Event::Step808 {
                 instrument: i,
                 step,
@@ -1895,6 +1909,11 @@ impl Panel {
             return;
         }
         self.steps909[i][step] = value;
+        // this fork: what a hit had of its own goes with it
+        let pattern = self.rows[3].pattern;
+        if value == 0 {
+            self.put_step_own(3, pattern, step, i, 0);
+        }
         self.emit(Event::Step909 {
             instrument: i,
             step,
@@ -1904,6 +1923,7 @@ impl Panel {
             let other = 17 - i;
             if self.steps909[other][step] != 0 {
                 self.steps909[other][step] = 0;
+                self.put_step_own(3, pattern, step, other, 0);
                 self.emit(Event::Step909 {
                     instrument: other,
                     step,

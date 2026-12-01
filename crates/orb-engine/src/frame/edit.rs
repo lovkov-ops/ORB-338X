@@ -244,6 +244,7 @@ impl Engine {
         let at = crate::step_own::at(pattern, step as usize, inst as usize);
         if let (Some(at), Some(own)) = (at, self.frame.devices.channels[c].step_own_mut()) {
             own[at] = crate::step_own::valid(value);
+            self.frame.own_changed = true;
         }
     }
 

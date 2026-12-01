@@ -236,6 +236,8 @@ fn an_rbsx_keeps_what_the_steps_have_of_their_own() {
     assert!(h.app.gen_state().step_own.iter().all(|o| o.is_empty()));
     h.app.panel.put_step_own(2, 31, 15, 7, 2);
     h.app.panel.put_step_own(2, 0, 0, 3, 1);
+    // its effects too: the first slot's off, the last one's on
+    h.app.panel.put_step_own(3, 4, 2, 11, 1 << 2 | 2 << 8);
     h.calls(2);
     assert!(h.app.doc.modified);
     let kept = h.app.gen_state();
@@ -250,6 +252,7 @@ fn an_rbsx_keeps_what_the_steps_have_of_their_own() {
     assert_eq!(h2.app.panel.step_own(2, 31, 15, 7), 2);
     assert_eq!(h2.app.panel.step_own(2, 0, 0, 3), 1);
     assert_eq!(h2.app.panel.step_own(2, 0, 1, 3), 0);
+    assert_eq!(h2.app.panel.step_own(3, 4, 2, 11), 1 << 2 | 2 << 8);
     assert!(!h2.app.doc.modified, "opening is no edit");
 }
 

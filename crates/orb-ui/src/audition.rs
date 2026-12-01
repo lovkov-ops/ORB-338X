@@ -309,6 +309,19 @@ mod tests {
     /// (this fork) One drum hit of the 808 or the 909 with the drum machine's `mix`, the
     /// distortion on (amount and shape up) and routed for it: the left and right peaks.
     fn stereo_hit(is808: bool, inst: usize, mix: VoiceMix, dist: bool) -> (i32, i32) {
+        let out = stereo_hits(is808, inst, mix, dist, &[(0, 0)]);
+        let peak = |k: usize| out.iter().map(|s| (s[k] as i32).abs()).max().unwrap();
+        (peak(0), peak(1))
+    }
+
+    /// [`stereo_hit`]'s sound, with a hit on each of `steps`, with what it has of its own.
+    fn stereo_hits(
+        is808: bool,
+        inst: usize,
+        mix: VoiceMix,
+        dist: bool,
+        steps: &[(u8, u16)],
+    ) -> Vec<[i16; 2]> {
         let _one_at_a_time = drum_gain_lock();
         let tables = Arc::new(Tables::new());
         let song = song();
@@ -327,10 +340,10 @@ mod tests {
         };
         for st in 0..16u8 {
             let mut bytes = [0u8; 12];
-            if st == 0 {
-                bytes[inst] = 1;
-            }
+            let own = steps.iter().find(|s| s.0 == st);
+            bytes[inst] = own.is_some() as u8;
             engine.step(dev, 0, st, &bytes);
+            engine.step_own(dev, 0, st, inst as u8, own.map_or(0, |s| s.1));
         }
         engine.pattern_field(dev, 0, 1, 16);
         engine.device_param(dev, 1, 0);
@@ -347,15 +360,52 @@ mod tests {
         engine.locate(0);
         engine.play();
         let mut buf = vec![0i16; 2 * REALTIME_FRAMES];
-        let (mut pl, mut pr) = (0, 0);
+        let mut out = Vec::new();
         for _ in 0..DRUM_FRAMES / REALTIME_FRAMES {
             engine.render(&mut buf, REALTIME_FRAMES);
-            for [l, r] in buf.as_chunks::<2>().0 {
-                pl = pl.max((*l as i32).abs());
-                pr = pr.max((*r as i32).abs());
+            out.extend_from_slice(buf.as_chunks::<2>().0);
+        }
+        out
+    }
+
+    /// (this fork) A hit with a lamp of its own goes to that slot's effect or around it, whatever
+    /// its sound's lamp says; the machine's other hits go as their sounds.
+    #[test]
+    fn a_hit_takes_its_own_effects_lamps() {
+        use orb_engine::step_own::with_lamp;
+        for is808 in [true, false] {
+            for inst in [1, 2, 5] {
+                let mix = |lamps: u8| {
+                    let mut m = VoiceMix::default();
+                    m.lamps[inst] = lamps;
+                    // apart in any case
+                    m.pan[11] = 0;
+                    m
+                };
+                let hits =
+                    |m: VoiceMix, steps: &[(u8, u16)]| stereo_hits(is808, inst, m, true, steps);
+                // the DIST is in the second slot
+                let off = with_lamp(0, 1, Some(false));
+                let on = with_lamp(0, 1, Some(true));
+                let wet = hits(mix(0b1111), &[(0, 0)]);
+                let dry = hits(mix(0b1101), &[(0, 0)]);
+                assert!(wet != dry, "808 {is808} {inst}");
+                assert!(hits(mix(0b1111), &[(0, off)]) == dry);
+                assert!(hits(mix(0b1101), &[(0, off)]) == dry);
+                assert!(hits(mix(0b1101), &[(0, on)]) == wet);
+                assert!(hits(mix(0b1111), &[(0, on)]) == wet);
+                // a step of its own splits the machine: as dry with the panel as it starts
+                let alone = hits(VoiceMix::default(), &[(0, off)]);
+                assert!(alone == dry, "808 {is808} {inst}");
+                // two hits, the first or the second with its own
+                let step = 44_100 * 60 / 140 / 4;
+                let two = hits(mix(0b1111), &[(0, 0), (8, off)]);
+                let until = 7 * step;
+                assert!(two[..until] == wet[..until], "808 {is808} {inst}");
+                let two = hits(mix(0b1111), &[(0, off), (8, 0)]);
+                assert!(two[..until] == dry[..until], "808 {is808} {inst}");
             }
         }
-        (pl, pr)
     }
 
     /// (this fork) A sound panned to one side is heard on that side only; in the middle both
