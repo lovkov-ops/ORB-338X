@@ -4101,6 +4101,21 @@ impl Harness {
         Pos2::new(x + w / 2.0, y + h / 2.0)
     }
 
+    /// A right click on a control.
+    fn right_press(&mut self, id: &str) {
+        let pos = Self::center(id);
+        self.move_to(pos);
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.frame(vec![]);
+    }
+
     fn item(&mut self, i: Item) {
         let r = self.app.cell_menu_rect(i).unwrap();
         self.click_at(Self::mid(r));
@@ -4543,6 +4558,43 @@ fn the_drum_machines_notes_window_writes_the_pattern() {
     }
 }
 
+/// (this fork) INSERT NOTES: a click beside the window closes it and does what it does there; a
+/// drag that leaves the window does not.
+#[test]
+fn a_click_beside_the_notes_window_closes_it() {
+    for row in 0..4 {
+        let mut h = Harness::new_song();
+        h.calls(2);
+        h.click_mode(0);
+        h.calls(2);
+        h.right_press(&format!("pattern{}.pattern2", row + 1));
+        h.item(Item::InsertNotes);
+        h.calls(2);
+        assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 1)));
+        let end = Harness::mid(h.app.notes_end_rect().unwrap());
+        // inside
+        let top = Pos2::new(end.x - 300.0, h.app.notes().unwrap().at.y + 10.0);
+        h.click_at(top);
+        h.wait();
+        assert!(h.app.notes().is_some());
+        // a drag out of it
+        h.sweep(&[end, Pos2::new(end.x - 300.0, 5.0)]);
+        h.calls(2);
+        assert!(h.app.notes().is_some());
+        // a right click on another pattern's button: its menu
+        h.right_press(&format!("pattern{}.pattern5", row + 1));
+        assert!(h.app.notes().is_none());
+        h.item(Item::InsertNotes);
+        h.calls(2);
+        assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 4)));
+        // PLAY
+        assert!(!h.app.panel.transport.playing);
+        h.click("transport.play");
+        assert!(h.app.notes().is_none());
+        assert!(h.app.panel.transport.playing);
+    }
+}
+
 /// (this fork) INSERT NOTES of a drum pattern that is not the selected one, from the arranger and
 /// in the song mode: only that pattern changes.
 #[test]
@@ -4586,4 +4638,156 @@ fn the_drum_machines_notes_window_writes_a_pattern_not_selected() {
         h.item(Item::InsertNotes);
         assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 2)));
     }
+}
+
+/// (this fork) INSERT NOTES of the 808: a hit has the sound of the name chosen at the left, LT or
+/// LC. It is heard as the one the panel's switch gives; a right click lets it follow the switch,
+/// Undo, CUT and PASTE keep it with the pattern.
+#[test]
+fn a_step_of_the_808_has_its_own_alternate_sound() {
+    fn put_switch(h: &mut Harness, to: u8) {
+        for id in [3, 7].map(|i| format!("tr808.slot{i}_switch")) {
+            for v in [0, 1] {
+                if h.app.panel.switch_position(&id) != to {
+                    h.app.panel.set_switch(&id, v);
+                }
+            }
+            assert_eq!(h.app.panel.switch_position(&id), to);
+        }
+    }
+    fn secondary(h: &mut Harness, pos: Pos2) {
+        h.move_to(pos);
+        for pressed in [true, false] {
+            h.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
+    let hit =
+        |h: &Harness, inst: usize, step: usize| Harness::mid(h.app.drum_rect(inst, step).unwrap());
+    let half = |h: &Harness, inst: usize, alternate: bool| {
+        Harness::mid(h.app.drum_half_rect(inst, alternate).unwrap())
+    };
+    let window = || {
+        let mut h = Harness::new_song();
+        h.calls(2);
+        h.click_mode(0);
+        h.calls(2);
+        let sel = h.app.panel.rows[2].pattern;
+        // LT, not LC (a new song's)
+        put_switch(&mut h, 1);
+        h.app.open_notes(2, None, sel);
+        h.frame(vec![]);
+        (h, sel)
+    };
+    let heard = |h: &mut Harness| {
+        h.calls(140);
+        h.click("transport.play");
+        h.calls(20)
+    };
+    // the panel's LT, its LC, a step's own LT and LC on the other one
+    let by_panel: Vec<_> = [1, 0]
+        .into_iter()
+        .map(|to| {
+            let (mut h, _) = window();
+            h.app.panel.select_instrument(true, 3);
+            h.app.panel.set_step808(0, true);
+            put_switch(&mut h, to);
+            heard(&mut h)
+        })
+        .collect();
+    assert!(by_panel[0] != by_panel[1], "LC is not LT");
+    for (alternate, switch) in [(false, 0), (true, 1)] {
+        let (mut h, sel) = window();
+        let at = half(&h, 3, alternate);
+        h.click_at(at);
+        assert_eq!(h.app.drum_pen(3), alternate);
+        let at = hit(&h, 3, 0);
+        h.click_at(at);
+        let own = 1 + u16::from(alternate);
+        assert_eq!(h.app.panel.step_own(2, sel, 0, 3), own);
+        put_switch(&mut h, switch);
+        assert!(heard(&mut h) == by_panel[usize::from(alternate)]);
+    }
+    let (mut h, sel) = window();
+    let own = |h: &Harness| h.app.panel.step_own(2, sel, 0, 3);
+    let on = |h: &Harness| h.app.panel.steps808[3][0];
+    // until a name is chosen it is the one of the panel's switch
+    for (to, alternate) in [(0, true), (1, false)] {
+        put_switch(&mut h, to);
+        assert_eq!(h.app.drum_pen(3), alternate);
+    }
+    let at = half(&h, 3, true);
+    h.click_at(at);
+    h.wait();
+    assert_eq!(h.app.panel.inst808, 3);
+    // the panel's switch stays, the other sounds' names too
+    assert_eq!(h.app.panel.switch_position("tr808.slot3_switch"), 1);
+    assert!(!h.app.drum_pen(7));
+    let at = hit(&h, 3, 0);
+    let steps = h.app.undo.len();
+    h.take_log();
+    h.click_at(at);
+    assert_eq!((on(&h), own(&h)), (true, 2));
+    assert_eq!(h.app.undo.len(), steps + 1);
+    let log = h.take_log();
+    assert!(log.contains(&dev(Device::Tr808, 250, &[sel, 0, 3, 2, 0])));
+    // a press with the other name: that sound takes its place; again: no hit
+    let name = half(&h, 3, false);
+    h.click_at(name);
+    for want in [(true, 1), (false, 0)] {
+        h.wait();
+        h.click_at(at);
+        h.calls(2);
+        assert_eq!((on(&h), own(&h)), want);
+    }
+    // Undo, then a right click: as the panel's switch
+    h.app.undo();
+    h.calls(2);
+    assert_eq!((on(&h), own(&h)), (true, 1));
+    h.app.undo();
+    h.calls(2);
+    assert_eq!((on(&h), own(&h)), (true, 2));
+    secondary(&mut h, at);
+    assert_eq!((on(&h), own(&h)), (true, 0));
+    h.app.undo();
+    h.calls(2);
+    assert_eq!((on(&h), own(&h)), (true, 2));
+    // a drag writes the chosen name's on all
+    let name = half(&h, 7, true);
+    h.click_at(name);
+    h.wait();
+    let row: Vec<Pos2> = (4..7).map(|s| hit(&h, 7, s)).collect();
+    h.sweep(&row);
+    let ma =
+        |h: &Harness| -> Vec<u16> { (4..7).map(|s| h.app.panel.step_own(2, sel, s, 7)).collect() };
+    assert_eq!(ma(&h), [2; 3]);
+    // a sound with no other one has nothing of its own
+    let bd = hit(&h, 1, 0);
+    h.click_at(bd);
+    assert_eq!(h.app.panel.step_own(2, sel, 0, 1), 0);
+    // the panel's step button takes a hit and its sound away; a new one follows the switch
+    h.app.panel.select_instrument(true, 7);
+    for on in [false, true] {
+        h.app.panel.set_step808(4, on);
+        h.frame(vec![]);
+        assert_eq!(ma(&h), [0, 2, 2]);
+    }
+    // with the pattern: CUT, PASTE into the same and into another one
+    for into in [sel, sel + 1] {
+        h.app.pattern_copy_at(2, sel, true);
+        h.calls(2);
+        assert_eq!(own(&h), 0);
+        h.app.pattern_paste_at(2, into, None);
+        h.calls(2);
+        assert_eq!(h.app.panel.step_own(2, into, 0, 3), 2);
+        assert_eq!(h.app.panel.step_own(2, into, 5, 7), 2);
+    }
+    // a new song has nothing of it
+    h.app.new_now();
+    h.calls(2);
+    assert!(h.app.panel.pattern_own(2, sel + 1).is_empty());
 }

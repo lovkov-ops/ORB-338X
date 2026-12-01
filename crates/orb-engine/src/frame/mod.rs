@@ -281,6 +281,11 @@ pub trait ChannelDevice: SongDevice {
     fn patterns_mut(&mut self) -> Option<&mut [u8]> {
         None
     }
+    /// Not a slot (this fork, [`crate::step_own`]): what a drum machine's steps have of their
+    /// own. `None` for the 303s and the placeholders.
+    fn step_own_mut(&mut self) -> Option<&mut crate::step_own::StepOwn> {
+        None
+    }
     /// Not a slot: the dword slot 14 leaves at its entry `esp - 0x1C` in every block, whatever
     /// the device's state (the return address of its last call, which is made from
     /// `esp0 - 0x18`), or `None` when the audio slot does not write that stack address: the

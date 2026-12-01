@@ -29,6 +29,7 @@ use crate::scale::{KEYS, SCALES, ScaleKeys};
 use orb_engine::frame::voices::{self, VoiceMix};
 use orb_engine::seq::top_value;
 use orb_engine::song::Device;
+use orb_engine::step_own;
 
 /// The drum machines' names in the chunk (this fork's FLIP faces).
 const DRUMS: [&str; 2] = ["tr808", "tr909"];
@@ -69,6 +70,9 @@ pub struct GenState {
     /// (1 BD .. 11).
     pub drum_solo: [[bool; 12]; 2],
     pub drum_mute: [[bool; 12]; 2],
+    /// What the 808's and the 909's steps have of their own (`orb_engine::step_own`), every
+    /// pattern's; empty for nothing.
+    pub step_own: [Vec<u16>; 2],
     /// Each synth's sub-oscillator (this fork): its level (0..=127, the pattern-mode value)
     /// and the song-mode track's events, `(tick, level)` in tick order. No `.rbs` controller
     /// is theirs, so only an `.rbsx` keeps them.
@@ -294,6 +298,16 @@ pub fn encode(state: &GenState) -> Vec<u8> {
             "{dev}.kit={}",
             state.kits[k].as_deref().unwrap_or("")
         ));
+        // what the steps have of their own, a line a pattern: `step:sound:value,...`
+        for (p, own) in state.step_own[k].chunks(192).enumerate() {
+            let set = own.iter().enumerate().filter(|(_, v)| **v != 0);
+            let list: Vec<String> = set
+                .map(|(i, v)| format!("{}:{}:{v}", i / 12, i % 12))
+                .collect();
+            if !list.is_empty() {
+                lines.push(format!("{dev}.own{p}={}", list.join(",")));
+            }
+        }
     }
     for ((d, ctrl), lane) in &state.lanes {
         let key = format!("{LANE}{d}.{ctrl}");
@@ -459,6 +473,23 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
         state.kits[k] = get(&format!("{dev}.kit"))
             .filter(|v| !v.is_empty())
             .map(String::from);
+    }
+    for (k, dev) in DRUMS.into_iter().enumerate() {
+        for p in 0..32 {
+            let text = get(&format!("{dev}.own{p}")).unwrap_or("");
+            for e in text.split(',') {
+                let f: Vec<usize> = e.split(':').filter_map(|v| v.trim().parse().ok()).collect();
+                if let [step, inst, v] = f[..]
+                    && inst > 0
+                    && let Some(at) = step_own::at(p, step, inst)
+                    && let Ok(v) = u16::try_from(v)
+                    && step_own::valid(v) != 0
+                {
+                    state.step_own[k].resize(step_own::LEN, 0);
+                    state.step_own[k][at] = step_own::valid(v);
+                }
+            }
+        }
     }
     for (name, text) in &values {
         let Some((d, ctrl)) = name
@@ -719,6 +750,11 @@ impl App {
             voice_mix: [self.panel.voice_mix(0), self.panel.voice_mix(1)],
             drum_solo: self.panel.drum_solo,
             drum_mute: self.panel.drum_mute,
+            step_own: std::array::from_fn(|k| {
+                let own = &self.panel.step_own[k];
+                let any = own.iter().any(|&v| v != 0);
+                if any { own.to_vec() } else { Vec::new() }
+            }),
             // the sub's level as a save keeps the 303's knobs: in song mode the pattern-mode
             // copy, else the panel's
             sub: std::array::from_fn(|k| {
@@ -912,6 +948,14 @@ impl App {
             // makes the mix
             self.panel.drum_solo[k] = state.drum_solo[k];
             self.panel.drum_mute[k] = state.drum_mute[k];
+            // what its steps have of their own; the song just loaded has nothing
+            self.panel.step_own[k] = step_own::none();
+            for (at, &v) in state.step_own[k].iter().enumerate().take(step_own::LEN) {
+                self.panel.step_own[k][at] = v;
+                if let Some(link) = &mut self.link {
+                    link.send_step_own(k, at, v);
+                }
+            }
             self.voice_mix_seen[k].silent = self.panel.voice_mix(k).silent;
             if let Some(name) = &state.kits[k] {
                 let kit = self.kit_for(name);

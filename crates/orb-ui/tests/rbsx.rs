@@ -226,6 +226,33 @@ fn every_shipped_rbs_song_still_opens_with_an_empty_menu() {
     assert!(n > 0);
 }
 
+/// (this fork) An .rbsx keeps what the drum machines' steps have of their own, and the engine
+/// gets it when the song is opened; a step without it has nothing in the file.
+#[test]
+fn an_rbsx_keeps_what_the_steps_have_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new();
+    h.open(&song());
+    assert!(h.app.gen_state().step_own.iter().all(|o| o.is_empty()));
+    h.app.panel.put_step_own(2, 31, 15, 7, 2);
+    h.app.panel.put_step_own(2, 0, 0, 3, 1);
+    h.calls(2);
+    assert!(h.app.doc.modified);
+    let kept = h.app.gen_state();
+    let out = dir.path().join("own.rbsx");
+    h.app.command(Cmd::SaveAs);
+    h.app.chosen(Mode::SaveSong, out.clone());
+    assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
+
+    let mut h2 = Harness::new();
+    h2.open(&out);
+    assert_eq!(h2.app.gen_state(), kept);
+    assert_eq!(h2.app.panel.step_own(2, 31, 15, 7), 2);
+    assert_eq!(h2.app.panel.step_own(2, 0, 0, 3), 1);
+    assert_eq!(h2.app.panel.step_own(2, 0, 1, 3), 0);
+    assert!(!h2.app.doc.modified, "opening is no edit");
+}
+
 /// (this fork) An .rbsx keeps the drum machines' FLIP faces: which shows, the sounds' pans and
 /// effects lamps and a machine's own kit; they come back with the song, and the engine
 /// takes the mix.

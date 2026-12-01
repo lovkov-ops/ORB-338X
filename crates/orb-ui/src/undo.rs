@@ -11,6 +11,7 @@
 //! only what differs, as the controls' own changes would, so a song that plays goes on.
 
 use eframe::egui::{self, Ui};
+use orb_engine::step_own::StepOwn;
 
 use crate::app::App;
 use crate::automation::{Key, Points, erase};
@@ -31,6 +32,8 @@ pub struct State {
     panel: Edits,
     /// The link's pattern arrays (every pattern of the four rows); empty without a player.
     patterns: [Vec<u8>; 4],
+    /// What the drum machines' steps have of their own (`orb_engine::step_own`).
+    step_own: [StepOwn; 2],
     /// The rows' bars (arranger.rs); empty without a player.
     cells: [Vec<u8>; 4],
     /// The automation's points (automation.rs).
@@ -181,6 +184,7 @@ impl App {
                 .as_ref()
                 .map(|l| l.patterns().clone())
                 .unwrap_or_default(),
+            step_own: self.panel.step_own.clone(),
             cells: self
                 .link
                 .as_ref()
@@ -241,7 +245,8 @@ impl App {
         let one = after
             .panel
             .one_control_from(&before.panel)
-            .filter(|_| after.patterns == before.patterns && after.cells == before.cells && !menus)
+            .filter(|_| after.patterns == before.patterns && after.step_own == before.step_own)
+            .filter(|_| after.cells == before.cells && !menus)
             .filter(|_| after.points == before.points);
         // the points a press moves are one step (the panel's knobs may move with them)
         let one = if after.cleared != before.cleared {
@@ -318,6 +323,11 @@ impl App {
         for c in crate::layout::controls() {
             if c.kind == "knob" && c.section.starts_with("tb303_") {
                 self.lfo_knob_moved(&c.id);
+            }
+        }
+        for (k, then) in s.step_own.iter().enumerate() {
+            for (i, &v) in then.iter().enumerate() {
+                (self.panel).put_step_own(k + 2, (i / 192) as u8, i / 12 % 16, i % 12, v);
             }
         }
         let Some(link) = &mut self.link else {

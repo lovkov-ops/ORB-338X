@@ -37,6 +37,7 @@ pub mod samples;
 pub mod seq;
 pub mod sidechain;
 pub mod song;
+pub mod step_own;
 pub mod tables;
 pub mod tape;
 pub mod tb303;

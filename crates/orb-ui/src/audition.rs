@@ -51,7 +51,7 @@ fn play_mono(engine: &mut Engine, frames: usize) -> Vec<i16> {
 /// Renders one hit of drum `inst` (the panel's instrument index, 1 BD .. 11; 0 the accent,
 /// which makes no sound of its own: None) of the 808 (`is808`) or the 909, as the first step of
 /// its pattern `pattern` of `song`, the other channels muted, with the drum `samples` of the
-/// kit that plays: mono, [`DRUM_FRAMES`] long.
+/// kit that plays, the step with what it has of its `own`: mono, [`DRUM_FRAMES`] long.
 pub fn render_drum(
     tables: Arc<Tables>,
     samples: Option<Arc<SampleSet>>,
@@ -59,6 +59,7 @@ pub fn render_drum(
     is808: bool,
     pattern: u8,
     inst: usize,
+    own: u16,
 ) -> Option<Vec<i16>> {
     if inst == 0 || inst >= 12 {
         return None;
@@ -82,6 +83,7 @@ pub fn render_drum(
         }
         engine.step(dev, pattern, s, &bytes);
     }
+    engine.step_own(dev, pattern, 0, inst as u8, own);
     engine.pattern_field(dev, pattern, 1, 16);
     engine.device_param(dev, 1, pattern);
     for c in 0..4u8 {
@@ -154,8 +156,9 @@ pub fn render_note(
 
 impl App {
     /// A click on a drum machine's instrument button: the drum is heard (any time, the song
-    /// playing or not). Nothing for the accent or without a player.
-    pub(crate) fn audition_drum(&mut self, is808: bool, inst: usize) {
+    /// playing or not), as a step with its `own` (0: as the panel). Nothing for the accent or
+    /// without a player.
+    pub(crate) fn audition_drum(&mut self, is808: bool, inst: usize, own: u16) {
         if inst == 0 || self.link.is_none() {
             return;
         }
@@ -172,7 +175,8 @@ impl App {
             return;
         };
         let dev = if is808 { Device::Tr808 } else { Device::Tr909 };
-        if let Some(audio) = render_drum(tables, link.kit_of(dev), &song, is808, pattern, inst) {
+        let kit = link.kit_of(dev);
+        if let Some(audio) = render_drum(tables, kit, &song, is808, pattern, inst, own) {
             link.preview(&audio);
         }
     }
@@ -248,14 +252,36 @@ mod tests {
         let song = song();
         let kit = Some(rbm::standard::builtin_samples());
         // the accent makes no sound of its own
-        assert!(render_drum(tables.clone(), kit.clone(), &song, true, 0, 0).is_none());
+        assert!(render_drum(tables.clone(), kit.clone(), &song, true, 0, 0, 0).is_none());
         for is808 in [true, false] {
-            let bd = render_drum(tables.clone(), kit.clone(), &song, is808, 0, 1).unwrap();
-            let sd = render_drum(tables.clone(), kit.clone(), &song, is808, 0, 2).unwrap();
+            let bd = render_drum(tables.clone(), kit.clone(), &song, is808, 0, 1, 0).unwrap();
+            let sd = render_drum(tables.clone(), kit.clone(), &song, is808, 0, 2, 0).unwrap();
             assert_eq!(bd.len(), DRUM_FRAMES);
             assert!(peak(&bd) > 1000, "808 {is808}: BD peak {}", peak(&bd));
             assert!(peak(&sd) > 1000, "808 {is808}: SD peak {}", peak(&sd));
             assert_ne!(bd, sd, "each button its own drum");
+        }
+    }
+
+    /// (this fork) A step's own alternate sound is the one the panel's switch gives, whatever
+    /// the switch says; a step without its own follows it.
+    #[test]
+    fn a_step_plays_its_own_alternate_sound() {
+        let _one_at_a_time = drum_gain_lock();
+        let tables = Arc::new(Tables::new());
+        let kit = Some(rbm::standard::builtin_samples());
+        for (inst, ctrl) in [(3, 11), (4, 14), (5, 17), (6, 19), (7, 21)] {
+            let hit = |switch: u8, own: u16| {
+                let mut song = song();
+                song.tr808.params[ctrl] = switch;
+                render_drum(tables.clone(), kit.clone(), &song, true, 0, inst, own).unwrap()
+            };
+            let (first, alternate) = (hit(1, 0), hit(0, 0));
+            assert_ne!(first, alternate, "{inst}");
+            for switch in [0, 1] {
+                assert!(hit(switch, 1) == first, "{inst}");
+                assert!(hit(switch, 2) == alternate, "{inst}");
+            }
         }
     }
 
@@ -270,7 +296,7 @@ mod tests {
         for (is808, gain) in [(true, 1.79), (false, 1.44)] {
             let render = |on: bool| {
                 orb_engine::frame::set_fork_drum_gain(on);
-                let a = render_drum(tables.clone(), kit.clone(), &song, is808, 0, 2).unwrap();
+                let a = render_drum(tables.clone(), kit.clone(), &song, is808, 0, 2, 0).unwrap();
                 orb_engine::frame::set_fork_drum_gain(false);
                 a
             };

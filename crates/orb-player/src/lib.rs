@@ -183,6 +183,15 @@ pub enum Command {
     /// This fork (not a message of the original): the pans and effects switches of the 808's
     /// or the 909's sounds ([`Engine::voice_mix`]).
     VoiceMix { device: Device, mix: VoiceMix },
+    /// This fork (not a message of the original): what a sound of a drum machine's step has of
+    /// its own ([`Engine::step_own`]).
+    StepOwn {
+        device: Device,
+        pattern: u8,
+        step: u8,
+        inst: u8,
+        value: u16,
+    },
     /// This fork (not a message of the original): a 303's sub-oscillator as a song keeps it
     /// ([`Engine::sub`]): its level, and its track events, 5 bytes each (the tick as an i32,
     /// little-endian, then the level; see [`Command::sub_events`]).
@@ -787,6 +796,13 @@ impl Audio {
             } => self.target().device_param(device, ctrl, value),
             Command::MixerGlobal { id, value } => self.target().mixer_global(id, value),
             Command::VoiceMix { device, mix } => self.target().voice_mix(device, mix),
+            Command::StepOwn {
+                device,
+                pattern,
+                step,
+                inst,
+                value,
+            } => self.target().step_own(device, pattern, step, inst, value),
             Command::Sub {
                 device,
                 level,

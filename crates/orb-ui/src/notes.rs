@@ -17,7 +17,8 @@
 //!   wheel moves it by an octave, after a few of its notches.
 //! - SCALE OFF / ON: on, only the notes of the scale have rows (a green dash is where a note that
 //!   is not in it would be). SCALE and KEY are the GENERATE menu's (generate.rs).
-//! - A drag of the top moves the window, CLOSE and Escape close it.
+//! - A drag of the top moves the window; CLOSE, Escape and a click anywhere else close it (the
+//!   click does what it does there).
 //!
 //! A drum machine's window has its sounds instead of the notes (drum_notes.rs).
 
@@ -99,6 +100,8 @@ pub struct Look {
     pub zoom: usize,
     /// SCALE ON (only once a scale and its key are chosen).
     pub scale_on: bool,
+    /// The 808's sounds whose name was chosen of the two: the alternate one's or not.
+    pub alternate: [Option<bool>; 12],
 }
 
 /// What a press in the window does until its release.
@@ -139,6 +142,8 @@ pub struct Notes {
     pub(crate) grab: Option<Grab>,
     wheel: f32,
     wheel_at: f64,
+    /// Opened in this frame: the click that opened it is not one on it or beside it.
+    fresh: bool,
 }
 
 /// The height of row `row`'s window, and its end line's bottom.
@@ -291,6 +296,7 @@ impl App {
             grab: None,
             wheel: 0.0,
             wheel_at: 0.0,
+            fresh: true,
         });
     }
 
@@ -722,13 +728,33 @@ impl App {
         if let Some(lr) = list {
             self.show_list(&ctx, view, lr, hover);
         }
-        if free {
+        let fresh = (self.notes.as_mut()).is_some_and(|n| std::mem::take(&mut n.fresh));
+        if free && !fresh {
+            if self.notes_left(&ctx, rect.expand(1.5 * view.scale), list) {
+                self.close_notes();
+                return;
+            }
             self.notes_input(&ctx, view, over, list, now);
         }
         // the scale and the key are the song's (an .rbsx keeps them)
         if self.scale_keys != before {
             self.doc.modified = true;
         }
+    }
+
+    /// Whether a click beside the window (`rect`) and its list closes it.
+    fn notes_left(&self, ctx: &egui::Context, rect: Rect, list: Option<Rect>) -> bool {
+        let held = self.notes.as_ref().is_some_and(|n| n.grab.is_some());
+        let beside = |pos: Pos2| !rect.contains(pos) && !list.is_some_and(|lr| lr.contains(pos));
+        !held
+            && ctx.input(|i| {
+                i.events.iter().any(|e| match *e {
+                    egui::Event::PointerButton {
+                        pos, pressed: true, ..
+                    } => beside(pos),
+                    _ => false,
+                })
+            })
     }
 
     /// The frame's events one by one, as the arranger takes them.
@@ -782,6 +808,15 @@ impl App {
                             ctx.request_repaint();
                         }
                     }
+                }
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed: true,
+                    ..
+                } if over => {
+                    let p = place(self, pos);
+                    self.drum_right_press(p);
                 }
                 egui::Event::PointerMoved(pos) => {
                     let p = place(self, pos);

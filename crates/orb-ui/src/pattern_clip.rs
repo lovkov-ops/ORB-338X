@@ -15,6 +15,8 @@
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, Ui};
 
+use orb_engine::step_own;
+
 use crate::app::App;
 use crate::model::{Event, Panel, Step303};
 
@@ -40,6 +42,8 @@ pub struct PatternClip {
     /// 1..=16.
     pub len: u8,
     pub shuffle: bool,
+    /// What a drum machine's steps have of their own ([`Panel::pattern_own`]).
+    pub own: Vec<u16>,
 }
 
 impl PatternClip {
@@ -94,6 +98,10 @@ impl PatternClip {
                 }
             }
         }
+        // what steps have of their own, a line each: the step, the sound, the value
+        for (i, v) in self.own.iter().enumerate().filter(|(_, v)| **v != 0) {
+            t += &format!("own {} {} {v}\n", i / 12, i % 12);
+        }
         t
     }
 
@@ -116,7 +124,20 @@ impl PatternClip {
             "1" => true,
             _ => return None,
         };
+        let (owns, lines): (Vec<&str>, Vec<&str>) = lines.partition(|l| l.starts_with("own "));
+        let mut own = Vec::new();
+        for l in owns {
+            let mut f = l.split_whitespace().skip(1).map(str::parse::<u16>);
+            let (Some(Ok(step)), Some(Ok(inst)), Some(Ok(v))) = (f.next(), f.next(), f.next())
+            else {
+                return None;
+            };
+            let at = step_own::at(0, step.into(), inst.into())?;
+            own.resize(192, 0);
+            own[at] = step_own::valid(v);
+        }
         let rows: Vec<Vec<u8>> = lines
+            .into_iter()
             .map(|l| l.split_whitespace().map(|v| v.parse().ok()).collect())
             .collect::<Option<_>>()?;
         let flag = |v: u8| (v <= 1).then_some(v == 1);
@@ -166,6 +187,7 @@ impl PatternClip {
             steps,
             len,
             shuffle,
+            own,
         })
     }
 }
@@ -184,12 +206,14 @@ impl Panel {
             steps,
             len: row.len[p],
             shuffle: row.shuffle[p],
+            own: self.pattern_own(r, p as u8),
         }
     }
 
     /// Copies the selected pattern of row `r`, then clears its steps.
     pub fn cut_pattern(&mut self, r: usize) -> PatternClip {
         let clip = self.copy_pattern(r);
+        self.put_pattern_own(r, self.rows[r].pattern, &[]);
         match r {
             0 | 1 => self.press(&format!("tb303_{}.clear", r + 1), 0.0),
             2 => {
@@ -233,6 +257,7 @@ impl Panel {
                 }
             }
         }
+        self.put_pattern_own(r, self.rows[r].pattern, &clip.own);
         let p = self.rows[r].pattern as usize;
         if self.rows[r].len[p] != clip.len {
             self.rows[r].len[p] = clip.len;
@@ -326,12 +351,14 @@ impl App {
             steps,
             len: row.len[n],
             shuffle: row.shuffle[n],
+            own: self.panel.pattern_own(r, p),
         })
     }
 
     /// Pattern `p` of row `r`, not the selected one, becomes `clip`, which fits the row.
     fn write_pattern(&mut self, r: usize, p: u8, clip: &PatternClip) {
         self.panel.set_pattern_len(r, p, clip.len);
+        self.panel.put_pattern_own(r, p, &clip.own);
         let shuffle = &mut self.panel.rows[r].shuffle[p as usize];
         if std::mem::replace(shuffle, clip.shuffle) != clip.shuffle {
             self.panel.events.push(Event::PatternByte {
@@ -382,6 +409,7 @@ impl App {
             };
             let empty = PatternClip {
                 steps,
+                own: Vec::new(),
                 ..clip.clone()
             };
             self.write_pattern(r, p, &empty);
@@ -456,11 +484,20 @@ mod tests {
         d[8][2] = 3;
         let mut e = [[false; 16]; 12];
         e[0][15] = true;
-        for steps in [Steps::Bass(s), Steps::Tr909(d), Steps::Tr808(e)] {
+        let mut own = vec![0; 192];
+        own[12 * 5 + 3] = 2;
+        own[12 * 15 + 7] = 1;
+        for (steps, own) in [
+            (Steps::Bass(s), vec![]),
+            (Steps::Tr909(d), vec![]),
+            (Steps::Tr808(e), vec![]),
+            (Steps::Tr808(e), own),
+        ] {
             let c = PatternClip {
                 steps,
                 len: 7,
                 shuffle: true,
+                own,
             };
             assert_eq!(PatternClip::from_text(&c.to_text()), Some(c.clone()));
             // Windows line ends
@@ -473,7 +510,10 @@ mod tests {
             steps: Steps::Tr808(e),
             len: 16,
             shuffle: false,
+            own: Vec::new(),
         };
+        let bad = c.to_text() + "own 16 3 2\n";
+        assert_eq!(PatternClip::from_text(&bad), None);
         let bad = c.to_text().replace("len 16", "len 17");
         assert_eq!(PatternClip::from_text(&bad), None);
         let short: String = c.to_text().lines().take(10).collect::<Vec<_>>().join("\n");

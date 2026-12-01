@@ -368,6 +368,7 @@ pub fn load_1x(song: &Song1x) -> Result<Loaded, LoadError> {
         sub_events: Default::default(),
         fork_tracks: Vec::new(),
         voice_mix: Default::default(),
+        step_own: Default::default(),
     };
     Ok(Loaded {
         song: out,

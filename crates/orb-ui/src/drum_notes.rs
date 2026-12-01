@@ -11,8 +11,16 @@
 //! - A press on a sound's name chooses it and plays it (Shift: only chooses).
 //! - Under the steps ACCENT, the machine's accent (AC), and the 909's FLAM, of the chosen sound: on
 //!   writes a flam, off leaves a hit. A drag over them gives them all the first's value.
+//! - The 808's LT / LC .. CP / MA have a name for each of the two sounds. The chosen one (until a
+//!   press on one, the one of the panel's switch) is what a press on a step writes, for that step
+//!   alone, whatever the switch says; on a hit of the other sound it takes its place, on its own it
+//!   takes the hit away. A hit is red, one of the alternate sound orange, with its name; a pale one
+//!   is of a hit that follows the panel's switch (an old song's, a step button's), as a right click
+//!   lets a hit do again. (`orb_engine::step_own`)
 
 use eframe::egui::{Align2, Color32, Modifiers, Pos2, Rect, Vec2};
+
+use orb_engine::step_own;
 
 use crate::app::App;
 use crate::behavior::{self, Mods};
@@ -33,19 +41,22 @@ pub const SOUNDS: [[&str; 12]; 2] = [
         "AC", "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CC", "RC",
     ],
 ];
-/// The rows under the steps; FLAM only the 909 has.
-pub const PARAMS: [&str; 2] = ["ACCENT", "FLAM"];
+/// The rows under the steps, the 808's and the 909's.
+pub const PARAMS: [&[&str]; 2] = [&["ACCENT"], &["ACCENT", "FLAM"]];
+/// The 808's alternate sounds, from LT's on.
+const ALTERNATES: [&str; 5] = ["LC", "MC", "HC", "CL", "MA"];
 
 /// A sound's row; its name's left and width; the parameters' top.
 const ROW_H: f32 = 13.5;
 const NAME_X: f32 = 22.0;
 const NAME_W: f32 = 52.0;
+/// A name of the two a sound with an alternate one has.
+const HALF_W: f32 = 25.5;
 const PAR_Y: f32 = GRID_Y + 11.0 * ROW_H + 8.0;
 
 const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x24);
 const ORANGE_EDGE: Color32 = Color32::from_rgb(0xc9, 0x63, 0x2a);
-/// The 808's steps, four by four, as its buttons; the names' plates and their edges.
-const QUARTERS: [Color32; 4] = [RED, ORANGE, Color32::from_rgb(0xf2, 0xc5, 0x31), WHITE];
+/// The names' plates and their edges.
 const PLATES: [(Color32, Color32); 2] = [
     (
         Color32::from_rgb(0xf7, 0xf0, 0xc8),
@@ -59,7 +70,12 @@ const PLATES: [(Color32, Color32); 2] = [
 
 /// The parameters of row `row`'s window, its height.
 fn params(row: usize) -> usize {
-    row - 1
+    PARAMS[row - 2].len()
+}
+
+/// Whether sound `inst` of drum machine `row` has an alternate one.
+fn has_alternate(row: usize, inst: usize) -> bool {
+    row == 2 && step_own::has_alternate(inst)
 }
 
 pub(crate) fn height(row: usize) -> f32 {
@@ -143,10 +159,53 @@ impl App {
         self.in_notes((NAME_X, y, NAME_W, ROW_H))
     }
 
+    /// The name of one of the two sounds `inst` of the 808 has.
+    pub fn drum_half_rect(&self, inst: usize, alternate: bool) -> Option<(f32, f32, f32, f32)> {
+        let (x, y, w, h) = self.drum_name_rect(inst)?;
+        let dx = if alternate { w - HALF_W } else { 0.0 };
+        Some((x + dx, y, HALF_W, h))
+    }
+
     /// The button of parameter `i` ([`PARAMS`]) of step `step`.
     pub fn drum_param_rect(&self, step: usize, i: usize) -> Option<(f32, f32, f32, f32)> {
         let x = GRID_X + STEP_DX * step as f32 + 2.5;
         self.in_notes((x, PAR_Y + PAR_DY * i as f32, PAR_W, PAR_H))
+    }
+
+    /// Whether a step of the 808 plays sound `inst`'s alternate one: its own choice, else the
+    /// panel's switch.
+    pub fn drum_alternate(&self, pattern: u8, step: usize, inst: usize) -> bool {
+        let own = self.panel.step_own(2, pattern, step, inst);
+        step_own::has_alternate(inst)
+            && step_own::alternate(own).unwrap_or_else(|| self.panel_alternate(inst))
+    }
+
+    fn panel_alternate(&self, inst: usize) -> bool {
+        let id = format!("tr808.slot{inst}_switch");
+        self.panel.switch_position(&id) == 0
+    }
+
+    /// Whether the name chosen of sound `inst`'s two, which the 808's window writes, is the
+    /// alternate one's.
+    pub fn drum_pen(&self, inst: usize) -> bool {
+        self.notes_look.alternate[inst].unwrap_or_else(|| self.panel_alternate(inst))
+    }
+
+    /// Writes a hit (or none) of the window's sound `inst`: the 808's has the chosen name's sound
+    /// for its own.
+    fn put_hit(&mut self, row: usize, pattern: u8, inst: usize, step: usize, value: u8) {
+        self.put_drum_step(row, pattern, inst, step, value);
+        if has_alternate(row, inst) {
+            let on = (value != 0).then(|| self.drum_pen(inst));
+            self.put_drum_alternate(pattern, step, inst, on);
+        }
+    }
+
+    /// Gives a step of the 808 its own choice, or takes it away.
+    fn put_drum_alternate(&mut self, pattern: u8, step: usize, inst: usize, on: Option<bool>) {
+        let own = self.panel.step_own(2, pattern, step, inst);
+        let own = step_own::with_alternate(own, on);
+        self.panel.put_step_own(2, pattern, step, inst, own);
     }
 
     /// The sound and the step at a place of the window; past the edges the ones at them.
@@ -157,11 +216,20 @@ impl App {
         (inst, step)
     }
 
-    /// Sound `inst` is the machine's chosen one, and is heard.
-    fn drum_choose(&mut self, row: usize, inst: usize, heard: bool) {
+    /// Sound `inst` is the machine's chosen one, and is heard as its name has it, or as a step of
+    /// the window's pattern has it.
+    fn drum_choose(&mut self, row: usize, inst: usize, heard: bool, step: Option<usize>) {
         self.panel.select_instrument(row == 2, inst);
         if heard {
-            self.audition_drum(row == 2, inst);
+            let own = step.zip(self.drum_window());
+            let own = match own {
+                Some((s, (_, p))) => self.panel.step_own(row, p, s, inst),
+                None if has_alternate(row, inst) => {
+                    step_own::with_alternate(0, Some(self.drum_pen(inst)))
+                }
+                None => 0,
+            };
+            self.audition_drum(row == 2, inst, own);
         }
     }
 
@@ -198,7 +266,11 @@ impl App {
         let grid = (GRID_Y..GRID_Y + 11.0 * ROW_H).contains(&p.y);
         let (inst, step) = self.drum_place(p);
         if grid && (NAME_X..NAME_X + NAME_W).contains(&p.x) {
-            self.drum_choose(row, inst, !m.shift);
+            if has_alternate(row, inst) {
+                let alternate = p.x >= NAME_X + NAME_W / 2.0;
+                self.notes_look.alternate[inst] = Some(alternate);
+            }
+            self.drum_choose(row, inst, !m.shift, None);
             return Some(Grab::Key(inst as u8));
         }
         let len = self.notes_len()? as f32;
@@ -208,7 +280,9 @@ impl App {
         if grid {
             let was = self.drum_step(row, pattern, inst, step);
             let value = if row == 2 {
-                u8::from(was == 0)
+                let other = has_alternate(row, inst)
+                    && self.drum_alternate(pattern, step, inst) != self.drum_pen(inst);
+                u8::from(was == 0 || other)
             } else {
                 let mods = Mods {
                     ctrl: m.ctrl,
@@ -216,14 +290,31 @@ impl App {
                 };
                 behavior::tr909_step_value(was, false, self.panel.flam_on(), mods)
             };
-            self.put_drum_step(row, pattern, inst, step, value);
-            self.drum_choose(row, inst, value != 0 && !m.shift);
+            self.put_hit(row, pattern, inst, step, value);
+            self.drum_choose(row, inst, value != 0 && !m.shift, Some(step));
             return Some(Grab::Hits(value, (inst, step)));
         }
         let i = self.drum_param_at(p, row)?;
         let on = !self.drum_param(row, pattern, i, step);
         self.put_drum_param(row, pattern, i, step, on);
         Some(Grab::Param(i, on))
+    }
+
+    /// A right click at a place of the window: the hit's own choice goes.
+    pub(crate) fn drum_right_press(&mut self, p: Pos2) {
+        let Some((row, pattern)) = self.drum_window() else {
+            return;
+        };
+        let len = self.notes_len().unwrap_or(16) as f32;
+        let (inst, step) = self.drum_place(p);
+        if has_alternate(row, inst)
+            && (GRID_Y..GRID_Y + 11.0 * ROW_H).contains(&p.y)
+            && (GRID_X..GRID_X + STEP_DX * len).contains(&p.x)
+            && self.drum_step(row, pattern, inst, step) != 0
+        {
+            self.undo.drawing();
+            self.put_drum_alternate(pattern, step, inst, None);
+        }
     }
 
     /// The parameter whose row is at a place of the window.
@@ -241,9 +332,9 @@ impl App {
         match grab {
             Grab::Hits(value, at) if at != place => {
                 let (inst, step) = place;
-                self.put_drum_step(row, pattern, inst, step, value);
+                self.put_hit(row, pattern, inst, step, value);
                 if inst != at.0 {
-                    self.drum_choose(row, inst, value != 0 && !shift);
+                    self.drum_choose(row, inst, value != 0 && !shift, Some(step));
                 }
                 Grab::Hits(value, place)
             }
@@ -272,21 +363,33 @@ impl App {
             } else {
                 PLATES[row - 2]
             };
-            let name = (NAME_X, y + 0.6, NAME_W, ROW_H - 1.2);
-            pen.key(name, fill, edge);
-            pen.word(
-                NAME_X + NAME_W / 2.0,
-                y + ROW_H / 2.0,
-                mid,
-                text,
-                6.0,
-                BLACK,
-            );
+            let key = |x: f32, w: f32, text: &str, (fill, edge), ink| {
+                pen.key((x, y + 0.6, w, ROW_H - 1.2), fill, edge);
+                pen.word(x + w / 2.0, y + ROW_H / 2.0, mid, text, 6.0, ink);
+            };
+            if has_alternate(row, inst) {
+                let names = [
+                    (NAME_X, *text),
+                    (NAME_X + NAME_W - HALF_W, ALTERNATES[inst - 3]),
+                ];
+                for (i, (x, text)) in names.into_iter().enumerate() {
+                    let (colors, ink) = if self.drum_pen(inst) == (i == 1) {
+                        ((fill, edge), BLACK)
+                    } else {
+                        ((SLATE_DARK, EDGE), INK_DIM)
+                    };
+                    key(x, HALF_W, text, colors, ink);
+                }
+            } else {
+                key(NAME_X, NAME_W, text, (fill, edge), BLACK);
+            }
             for s in 0..16 {
                 let fill = match self.drum_step(row, pattern, inst, s) {
                     0 if s / 4 % 2 == 0 => DARK,
                     0 => LIGHT,
-                    _ if row == 2 => QUARTERS[s / 4],
+                    // the 808's first sounds red, the alternate ones orange
+                    _ if row == 2 && self.drum_alternate(pattern, s, inst) => ORANGE,
+                    _ if row == 2 => RED,
                     1 => ORANGE,
                     2 => RED,
                     _ => GREEN,
@@ -294,9 +397,24 @@ impl App {
                 let x = GRID_X + STEP_DX * s as f32;
                 let r = pen.at((x, y + 0.6, STEP_W, ROW_H - 1.2));
                 p.rect_filled(r, pen.round(2.0), fill);
+                // which of its two sounds a hit has, its own or the panel's
+                if has_alternate(row, inst) && self.drum_step(row, pattern, inst, s) != 0 {
+                    let name = if self.drum_alternate(pattern, s, inst) {
+                        ALTERNATES[inst - 3]
+                    } else {
+                        text
+                    };
+                    let own = self.panel.step_own(row, pattern, s, inst);
+                    let ink = match step_own::alternate(own) {
+                        Some(_) => BLACK,
+                        None => BLACK.gamma_multiply(0.4),
+                    };
+                    let (x, y) = (x + STEP_W / 2.0, y + ROW_H / 2.0);
+                    pen.word(x, y, mid, name, 5.4, ink);
+                }
             }
         }
-        for (i, name) in PARAMS.into_iter().enumerate().take(params(row)) {
+        for (i, &name) in PARAMS[row - 2].iter().enumerate() {
             let y = PAR_Y + PAR_DY * i as f32;
             pen.word(GRID_X - 6.0, y + PAR_H / 2.0, right, name, 4.8, INK_DIM);
             for s in 0..16 {

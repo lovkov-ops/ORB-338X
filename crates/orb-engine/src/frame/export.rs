@@ -183,6 +183,12 @@ pub fn export_song(
     // and the drum machines' FLIP faces (a neutral mix takes the original's path)
     for (k, d) in [Device::Tr808, Device::Tr909].into_iter().enumerate() {
         engine.voice_mix(d, song.voice_mix[k]);
+        // and what their steps have of their own
+        let own = song.step_own[k].iter().enumerate();
+        for (i, &v) in own.filter(|(_, v)| **v != 0) {
+            let (pattern, step, inst) = (i / 192, i / 12 % 16, i % 12);
+            engine.step_own(d, pattern as u8, step as u8, inst as u8, v);
+        }
     }
     let range = ExportRange::from(&song.globals);
     // this fork: a tempo the song moves

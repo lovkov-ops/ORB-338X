@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use orb_engine::frame::voices::VoiceMix;
+use orb_engine::step_own::{self, StepOwn};
 
 use crate::behavior::{self, KNOB_MAX};
 
@@ -37,6 +38,14 @@ pub enum Event {
         instrument: usize,
         step: usize,
         value: u8,
+    },
+    /// This fork: what a sound of a drum machine's step has of its own (`orb_engine::step_own`).
+    StepOwn {
+        row: usize,
+        pattern: u8,
+        step: usize,
+        inst: usize,
+        value: u16,
     },
     /// A 303 step field changed (field 0 note, 1 slide, 2 accent, 3 up, 4 down, 5 rest).
     Step303 {
@@ -309,6 +318,8 @@ pub struct Panel {
     pub inst909: usize,
     pub steps808: [[bool; 16]; 12],
     pub steps909: [[u8; 16]; 12],
+    /// What the 808's and the 909's steps have of their own (this fork), all their patterns'.
+    pub step_own: [StepOwn; 2],
     /// The playing step (the running light), from the engine; `None` when stopped.
     pub playing_step808: Option<usize>,
     pub playing_step909: Option<usize>,
@@ -563,6 +574,7 @@ impl Panel {
             inst909: 1,
             steps808: [[false; 16]; 12],
             steps909: [[0; 16]; 12],
+            step_own: std::array::from_fn(|_| step_own::none()),
             playing_step808: None,
             playing_step909: None,
             playing_step303: [None; 2],
@@ -1861,6 +1873,10 @@ impl Panel {
     pub(crate) fn put_step808(&mut self, i: usize, step: usize, on: bool) {
         if self.steps808[i][step] != on {
             self.steps808[i][step] = on;
+            // this fork: such a hit has the sound of the panel's switch
+            let pattern = self.rows[2].pattern;
+            let own = self.step_own(2, pattern, step, i);
+            self.put_step_own(2, pattern, step, i, step_own::with_alternate(own, None));
             self.emit(Event::Step808 {
                 instrument: i,
                 step,
@@ -1894,6 +1910,52 @@ impl Panel {
                     value: 0,
                 });
             }
+        }
+    }
+
+    /// What sound `inst` of a step of drum machine `row` (2, 3) has of its own (this fork).
+    pub fn step_own(&self, row: usize, pattern: u8, step: usize, inst: usize) -> u16 {
+        let own = row.checked_sub(2).and_then(|k| self.step_own.get(k));
+        let at = step_own::at(pattern, step, inst);
+        own.zip(at).map_or(0, |(own, at)| own[at])
+    }
+
+    pub fn put_step_own(&mut self, row: usize, pattern: u8, step: usize, inst: usize, value: u16) {
+        let value = step_own::valid(value);
+        if row < 2 || self.step_own(row, pattern, step, inst) == value {
+            return;
+        }
+        if let Some(at) = step_own::at(pattern, step, inst) {
+            self.step_own[row - 2][at] = value;
+            self.events.push(Event::StepOwn {
+                row,
+                pattern,
+                step,
+                inst,
+                value,
+            });
+        }
+    }
+
+    /// What every step of drum machine `row`'s pattern has of its own, step by step (12 sounds
+    /// each); empty when none has anything.
+    pub fn pattern_own(&self, row: usize, pattern: u8) -> Vec<u16> {
+        let Some(at) = step_own::at(pattern, 0, 0).filter(|_| row >= 2) else {
+            return Vec::new();
+        };
+        let own = &self.step_own[row - 2][at..at + 192];
+        if own.iter().all(|&v| v == 0) {
+            Vec::new()
+        } else {
+            own.to_vec()
+        }
+    }
+
+    /// Writes what [`Panel::pattern_own`] gave.
+    pub fn put_pattern_own(&mut self, row: usize, pattern: u8, own: &[u16]) {
+        for i in 0..192 {
+            let v = own.get(i).copied().unwrap_or(0);
+            self.put_step_own(row, pattern, i / 12, i % 12, v);
         }
     }
 

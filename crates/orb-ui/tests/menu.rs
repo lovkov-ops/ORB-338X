@@ -784,6 +784,33 @@ fn export_plays_the_flip_faces() {
         "the export differs from orb render's with the mix"
     );
 
+    // a step's own sound (INSERT NOTES) is in the export too
+    let own: Vec<u16> = (0..32 * 16 * 12)
+        .map(|i| if i % 12 == 0 { 0 } else { 1 })
+        .collect();
+    let song_own = [own.clone(), Vec::new()];
+    for (i, &v) in own.iter().enumerate() {
+        let (p, step, inst) = ((i / 192) as u8, i / 12 % 16, i % 12);
+        h.app.panel.put_step_own(2, p, step, inst, v);
+    }
+    h.frame(vec![]);
+    let with_own = export(&mut h, "own.wav");
+    let mut want = load_song(&src).unwrap_or_else(|_| panic!("source"));
+    want.voice_mix = mix;
+    let without = with_own == flipped;
+    want.step_own = song_own;
+    let s = Renderer::new(ModOpts::default())
+        .render("x", &want, DEFAULT_IDLE_BLOCKS)
+        .unwrap_or_else(|orb_cli::Fail(_, m)| panic!("{m}"));
+    assert!(
+        with_own == orb_engine::frame::export::wav_bytes(&s),
+        "the export has not the steps' own sounds"
+    );
+    assert!(!without, "the steps' own sounds are not heard");
+    for p in 0..32 {
+        h.app.panel.put_pattern_own(2, p, &[]);
+    }
+
     // back to the middle and on: the export is the neutral one again
     h.app.panel.set_knob("tr808f.pan1", center);
     h.app.panel.press("tr909f.fx2_1", 0.0);

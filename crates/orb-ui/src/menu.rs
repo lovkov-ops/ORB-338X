@@ -835,6 +835,7 @@ impl App {
             }
             // and the drum machines' FLIP faces
             song.voice_mix = g.voice_mix;
+            song.step_own = g.step_own;
             song
         });
         let song = match song {

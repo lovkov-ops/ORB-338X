@@ -1531,7 +1531,7 @@ impl App {
                 // this fork: the click (not the held button) plays the drum (audition.rs); a
                 // Shift click only chooses it, so it does not get in the way of the song
                 if ui.input(|i| i.pointer.primary_pressed() && !i.modifiers.shift) {
-                    self.audition_drum(is808, i);
+                    self.audition_drum(is808, i, 0);
                 }
             }
         }

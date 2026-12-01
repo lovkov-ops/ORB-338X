@@ -21,6 +21,7 @@ use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
 use crate::process::ProcessState;
 use crate::samples::{Retired, Sample, SampleSet};
 use crate::seq::TrackMut;
+use crate::step_own::{self, StepOwn};
 use crate::tables::data::{
     TR808_DECAY, TR808_SD_NOISE_SAMPLE, TR808_SD_NOISE_SEQ, TR808_SD_SAMPLE, TR808_TONE,
 };
@@ -163,6 +164,8 @@ pub struct Tr808 {
     /// This fork: the BD was triggered since [`ChannelDevice::take_bd_hit`] last looked (the
     /// 303s' sidechain, [`crate::sidechain`]), heard or not.
     bd_hit: bool,
+    /// This fork: what the steps have of their own.
+    step_own: StepOwn,
 }
 
 const SIMPLE_RS: usize = 0;
@@ -201,6 +204,7 @@ impl Tr808 {
             process,
             tom_step: crate::tables::tr808_tom_step(),
             bd_hit: false,
+            step_own: step_own::none(),
         }
     }
 
@@ -224,9 +228,15 @@ impl Tr808 {
         (((K as f64 * l) * l) * scale as f64) * self.accent as f64
     }
 
-    /// Instrument `i` (`sub_10027894`, cases 1..11).
-    fn trigger(&mut self, i: usize) {
+    /// Instrument `i` (`sub_10027894`, cases 1..11). This fork: `own` is what its step has of
+    /// its own, 0 the original's.
+    fn trigger(&mut self, i: usize, own: u16) {
         let lv = self.live;
+        // the selector, 0 the alternate sound
+        let select = |ctrl: usize| match step_own::alternate(own) {
+            Some(alternate) => !alternate,
+            None => lv[ctrl] != 0,
+        };
         match i {
             BD => {
                 self.bd_hit = true;
@@ -234,13 +244,13 @@ impl Tr808 {
             }
             CY => self.bass_or_cymbal(false),
             SD => self.snare(),
-            LT | MT | HT => self.tom(i),
+            LT | MT | HT => self.tom(i, select(LT_LEVEL + 3 * (i - LT) + 2)),
             RS | CP | CB => {
                 let (voice, level, sample) = match i {
                     RS => (
                         SIMPLE_RS,
                         lv[RS_LEVEL],
-                        if lv[RS_SELECT] != 0 {
+                        if select(RS_SELECT) {
                             slot::RS
                         } else {
                             slot::CL
@@ -249,7 +259,7 @@ impl Tr808 {
                     CP => (
                         SIMPLE_CP,
                         lv[CP_LEVEL],
-                        if lv[CP_SELECT] != 0 {
+                        if select(CP_SELECT) {
                             slot::CP
                         } else {
                             slot::MA
@@ -326,10 +336,10 @@ impl Tr808 {
     }
 
     /// `sub_1002A004`: a tom (selector set) or conga on its PITCHED voice.
-    fn tom(&mut self, i: usize) {
+    fn tom(&mut self, i: usize, select: bool) {
         let base = LT_LEVEL + 3 * (i - LT);
-        let (level, tune, select) = (self.live[base], self.live[base + 1], self.live[base + 2]);
-        let sample = match (i, select != 0) {
+        let (level, tune) = (self.live[base], self.live[base + 1]);
+        let sample = match (i, select) {
             (LT, true) => slot::LT,
             (LT, false) => slot::LC,
             (MT, true) => slot::MT,
@@ -412,7 +422,8 @@ impl SongDevice for Tr808 {
         self.accent = st((row[AC] as f64 * self.live[ACCENT] as f64) * ACC_STEP as f64 + ACC_BASE);
         for (i, &v) in row.iter().enumerate().skip(1) {
             if v != 0 {
-                self.trigger(i);
+                let own = step_own::at(pat, step as usize, i);
+                self.trigger(i, own.map_or(0, |at| self.step_own[at]));
             }
         }
     }
@@ -541,6 +552,10 @@ impl ChannelDevice for Tr808 {
 
     fn patterns_mut(&mut self) -> Option<&mut [u8]> {
         Some(&mut self.patterns[..])
+    }
+
+    fn step_own_mut(&mut self) -> Option<&mut StepOwn> {
+        Some(&mut self.step_own)
     }
 
     /// Slot 14 ends with an unconditional `call sub_1001E4D0` at 0x10028273 from `esp0 - 0x18`

@@ -54,6 +54,10 @@ pub const ROW_DEVICES: [Device; 4] = [
     Device::Tr909,
 ];
 
+/// This fork: the message of what a drum machine's step has of its own, `{p, step, sound, lo,
+/// hi}` (no message of the original's).
+const OWN_SUB: u8 = 250;
+
 /// What the original's panel sends: a song message of the exe's `sub_423C98` family, without the
 /// song and slot bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1252,6 +1256,17 @@ impl Link {
                 };
                 vec![dev(d, sub, &data)]
             }
+            Event::StepOwn {
+                row,
+                pattern,
+                step,
+                inst,
+                value,
+            } => {
+                let [lo, hi] = value.to_le_bytes();
+                let data = [*pattern, *step as u8, *inst as u8, lo, hi];
+                vec![dev(ROW_DEVICES[*row], OWN_SUB, &data)]
+            }
             Event::Clear303 { synth, pattern } => {
                 let (_, plen, _) = layout(*synth);
                 let at = plen * *pattern as usize;
@@ -1387,6 +1402,13 @@ impl Link {
                     });
                 }
                 match (d, *sub) {
+                    (Device::Tr808 | Device::Tr909, OWN_SUB) => Some(Command::StepOwn {
+                        device: d,
+                        pattern: b(0)?,
+                        step: b(1)?,
+                        inst: b(2)?,
+                        value: u16::from_le_bytes([b(3)?, b(4)?]),
+                    }),
                     (Device::Mixer, 145) => Some(Command::MixerGlobal {
                         id: b(0)?,
                         value: b(1)?,
@@ -1499,6 +1521,21 @@ impl Link {
             events: Command::sub_events(events),
         });
         self.flush_marked();
+    }
+
+    /// What a sound of a step of the 808 (`k` 0) or the 909 has of its own, as a song that was
+    /// just loaded keeps it (`orb_engine::step_own`; 0 it has already).
+    pub fn send_step_own(&mut self, k: usize, at: usize, value: u16) {
+        if value != 0 {
+            self.backlog.push_back(Command::StepOwn {
+                device: ROW_DEVICES[k + 2],
+                pattern: (at / 192) as u8,
+                step: (at / 12 % 16) as u8,
+                inst: (at % 12) as u8,
+                value,
+            });
+            self.flush();
+        }
     }
 
     /// This fork's pans and effects switches of the 808's or the 909's sounds (the FLIP face),
