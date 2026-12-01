@@ -1265,7 +1265,9 @@ impl App {
     fn first_press(&self, ui: &Ui, c: &Ctl, r: &Response) -> bool {
         let (id, mut g) = Self::gesture(ui, c);
         let down = r.is_pointer_button_down_on();
-        let first = down && !g.down;
+        // a quick click (a trackpad's tap) is over in the press's frame
+        let tap = r.clicked() && ui.input(|i| i.pointer.primary_pressed());
+        let first = (down || tap) && !g.down;
         g.down = down;
         ui.data_mut(|d| d.insert_temp(id, g));
         first

@@ -4389,6 +4389,90 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
     assert!(h.app.notes().is_none());
 }
 
+/// (this fork) The scale and the key are one choice, the RNDM menu's and the notes' window's: each
+/// shows what the other chose, also with clicks that are over in one frame (a trackpad's taps).
+#[test]
+fn the_scale_is_the_same_in_the_rndm_menu_and_the_notes_window() {
+    for (mode, tap) in [(0, false), (1, true), (2, true)] {
+        let mut h = Harness::new_song();
+        h.click_mode(mode);
+        h.calls(2);
+        let click = |h: &mut Harness, p: Pos2| {
+            h.move_to(p);
+            if tap {
+                let events = [true, false].map(|pressed| Event::PointerButton {
+                    pos: p,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                h.frame(events.to_vec());
+            } else {
+                h.down(Modifiers::NONE);
+                h.up();
+            }
+            h.frame(vec![]);
+        };
+        let chosen = |h: &Harness, k: usize| {
+            let c = h.app.scale_keys().get(k);
+            (c.scale, c.key)
+        };
+        let rndm = |k: usize| Harness::center(&format!("tb303_{}.generate", k + 1));
+        for k in 0..2 {
+            // the second synth's waits for the first's, in both
+            assert_eq!(chosen(&h, k), (None, None));
+            // chosen in the RNDM menu
+            click(&mut h, rndm(k));
+            assert_eq!(h.app.generate_open(), Some(k), "mode {mode}");
+            for (field, row) in [(Field::Scale, 2), (Field::Key, 0)] {
+                let f = Harness::mid(h.app.field_rect(k, field).unwrap());
+                click(&mut h, f);
+                assert_eq!(h.app.generate_list(), Some((k, field)));
+                let (x, y, _, _) = h.app.list_rect(k, field).unwrap();
+                click(&mut h, Pos2::new(x + 10.0, y + 14.0 * (row as f32 + 0.5)));
+                assert_eq!(h.app.generate_list(), None);
+            }
+            let first = chosen(&h, k);
+            assert!(first.0.is_some() && first.1.is_some(), "{first:?}");
+            // the notes' window has it: its keys are lit, all rows there until SCALE ON
+            h.app.open_notes(k, None, 0);
+            h.frame(vec![]);
+            h.frame(vec![]);
+            assert_eq!((h.app.generate_open(), chosen(&h, k)), (None, first));
+            assert_eq!(h.app.notes_rows().len(), 13);
+            let on = Harness::mid(h.app.notes_scale_rect().unwrap());
+            click(&mut h, on);
+            let mask = h.app.scale_keys().get(k).mask().unwrap();
+            let rows = h.app.notes_rows();
+            assert!(rows.iter().all(|&q| mask & (1 << (q % 12)) != 0));
+            assert!(rows.len() < 13);
+            // another scale and key chosen there, in the lists' places as they are
+            for field in [Field::Scale, Field::Key] {
+                let f = Harness::mid(h.app.notes_field_rect(field).unwrap());
+                click(&mut h, f);
+                assert_eq!(h.app.generate_list(), Some((k, field)));
+                let (x, y, _, hh) = h.app.notes_list_rect().unwrap();
+                click(&mut h, Pos2::new(x + 10.0, y + hh - 7.0));
+                assert_eq!(h.app.generate_list(), None);
+            }
+            let second = chosen(&h, k);
+            assert!(second.0.is_some() && second.1.is_some(), "{second:?}");
+            assert_ne!(second, first);
+            click(&mut h, on);
+            assert_eq!(h.app.notes_rows().len(), 13);
+            // the RNDM menu has it
+            let close = Harness::mid(h.app.notes_close_rect().unwrap());
+            click(&mut h, close);
+            assert!(h.app.notes().is_none());
+            click(&mut h, rndm(k));
+            assert_eq!((h.app.generate_open(), chosen(&h, k)), (Some(k), second));
+            assert!(h.app.row_done(k, 0));
+            click(&mut h, rndm(k));
+            assert_eq!(h.app.generate_open(), None);
+        }
+    }
+}
+
 /// (this fork) A pattern button's menu copies, cuts and pastes drum patterns that are not
 /// selected, as the engine has them; Undo takes it back. In the song mode INSERT NOTES opens the
 /// pattern and selects nothing.

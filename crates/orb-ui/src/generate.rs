@@ -518,10 +518,16 @@ impl App {
 
         let (pressed, down, hover, wheel) = ctx.input(|i| {
             (
-                i.pointer
-                    .button_pressed(PointerButton::Primary)
-                    .then(|| i.pointer.press_origin())
-                    .flatten(),
+                // (a quick click, a trackpad's tap, is over in the press's frame)
+                i.events.iter().find_map(|e| match *e {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } => Some(pos),
+                    _ => None,
+                }),
                 i.pointer.primary_down(),
                 i.pointer.hover_pos(),
                 i.smooth_scroll_delta.y,
