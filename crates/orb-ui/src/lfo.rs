@@ -16,7 +16,7 @@
 //! tempo it picks one cycle's length from `SYNC_BEATS`, and while the song plays the cycle is
 //! locked to the song position, so it starts on the bar.
 
-use eframe::egui::{self, Context, PointerButton, Rect, Sense, Ui};
+use eframe::egui::{self, Context, Rect, Sense, Ui};
 
 use crate::app::{self, App};
 use crate::behavior;
@@ -346,10 +346,8 @@ impl App {
             return;
         };
         let resp = ui.interact(r, egui::Id::unique(("lfo_mode", &c.id)), Sense::click());
-        let pressed = ui.input(|i| i.pointer.button_pressed(PointerButton::Primary));
-        if pressed
-            && resp.contains_pointer()
-            && let Some(at) = ui.input(|i| i.pointer.press_origin())
+        if resp.contains_pointer()
+            && let Some(at) = ui.input(app::primary_press)
         {
             let half = ((at.x - r.min.x) / r.width() * 2.0).floor().clamp(0.0, 1.0) as usize;
             self.press_lfo_mode(k, p, half);

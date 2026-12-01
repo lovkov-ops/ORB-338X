@@ -524,6 +524,25 @@ mod frame_stats_tests {
     }
 }
 
+/// Where the primary button went down in this frame, also when it is up again: a quick click (a
+/// trackpad's tap) is over in the press's frame, and egui has no press origin then.
+pub(crate) fn primary_press(i: &egui::InputState) -> Option<Pos2> {
+    i.events.iter().find_map(|e| match *e {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            ..
+        } => Some(pos),
+        _ => None,
+    })
+}
+
+/// Whether a quick click, over in the press's frame, was on `r`.
+fn tapped(ui: &Ui, r: &Response) -> bool {
+    r.clicked() && ui.input(|i| i.pointer.primary_pressed())
+}
+
 /// An image of the part `name` painted into `rect`.
 pub(crate) fn paint_part(ui: &Ui, name: &str, rect: Rect) {
     paint_part_rotated(ui, name, rect, None);
@@ -985,13 +1004,7 @@ impl App {
 
     /// A click anywhere inside a row gives the row the focus (`sub_42ADBB`).
     fn focus_click(&mut self, ui: &Ui, view: &View) {
-        let pressed = ui.input(|i| {
-            i.pointer
-                .button_pressed(egui::PointerButton::Primary)
-                .then(|| i.pointer.press_origin())
-                .flatten()
-        });
-        if let Some(p) = pressed {
+        if let Some(p) = ui.input(primary_press) {
             let p = view.to_panel(p);
             if self.on_arranger(p) {
                 return;
@@ -1265,9 +1278,7 @@ impl App {
     fn first_press(&self, ui: &Ui, c: &Ctl, r: &Response) -> bool {
         let (id, mut g) = Self::gesture(ui, c);
         let down = r.is_pointer_button_down_on();
-        // a quick click (a trackpad's tap) is over in the press's frame
-        let tap = r.clicked() && ui.input(|i| i.pointer.primary_pressed());
-        let first = (down || tap) && !g.down;
+        let first = (down || tapped(ui, r)) && !g.down;
         g.down = down;
         ui.data_mut(|d| d.insert_temp(id, g));
         first
@@ -1278,7 +1289,8 @@ impl App {
         let (id, mut g) = Self::gesture(ui, c);
         let down = r.is_pointer_button_down_on();
         let time = ui.input(|i| i.time);
-        if down && !g.down {
+        let was = g.down;
+        if down && !was {
             g.t0 = time;
             g.taken = 0;
         }
@@ -1291,6 +1303,8 @@ impl App {
                 g.taken += 1;
             }
             ui.ctx().request_repaint_after(Duration::from_millis(16));
+        } else if tapped(ui, r) && !was {
+            self.panel.arrow(&c.id);
         }
         ui.data_mut(|d| d.insert_temp(id, g));
     }
@@ -1403,7 +1417,7 @@ impl App {
         let r = self.hit(ui, c, rect);
         let (id, mut g) = Self::gesture(ui, c);
         let down = r.is_pointer_button_down_on();
-        if down {
+        if down || (tapped(ui, &r) && !g.down) {
             self.panel.held = Some(c.id.clone());
             if !g.down {
                 let y = Self::press_origin(ui, view).map_or(0.0, |p| p.y) - c.y;
@@ -1455,7 +1469,7 @@ impl App {
             let gid = egui::Id::unique(("gesture", name));
             let mut g: Gesture = ui.data(|d| d.get_temp(gid)).unwrap_or_default();
             let down = r.is_pointer_button_down_on();
-            if down {
+            if down || (tapped(ui, &r) && !g.down) {
                 let Some(p) = (if g.down {
                     Self::pointer(ui, view)
                 } else {
@@ -1535,7 +1549,7 @@ impl App {
                 egui::Id::unique(("hit", name)),
                 Sense::click_and_drag(),
             );
-            if !r.is_pointer_button_down_on() {
+            if !r.is_pointer_button_down_on() && !tapped(ui, &r) {
                 continue;
             }
             let Some(p) = Self::pointer(ui, view) else {

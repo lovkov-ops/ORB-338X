@@ -29,11 +29,11 @@
 //! makes it white again.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Sense,
-    Stroke, Ui, Vec2,
+    self, Align2, Color32, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui,
+    Vec2,
 };
 
-use crate::app::{App, View};
+use crate::app::{App, View, primary_press};
 use crate::palette::{INK, INK_DIM, SLATE_DARK};
 use crate::random::{self, Rng};
 use crate::scale::{self, KEYS, SCALES, ScaleKeys};
@@ -518,16 +518,7 @@ impl App {
 
         let (pressed, down, hover, wheel) = ctx.input(|i| {
             (
-                // (a quick click, a trackpad's tap, is over in the press's frame)
-                i.events.iter().find_map(|e| match *e {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: true,
-                        ..
-                    } => Some(pos),
-                    _ => None,
-                }),
+                primary_press(i),
                 i.pointer.primary_down(),
                 i.pointer.hover_pos(),
                 i.smooth_scroll_delta.y,

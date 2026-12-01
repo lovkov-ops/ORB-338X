@@ -168,6 +168,18 @@ impl Harness {
         }]);
     }
 
+    /// A click that is over in one frame (a trackpad's tap).
+    fn tap(&mut self) {
+        let pos = self.pos;
+        let events = [true, false].map(|pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        self.frame(events.to_vec());
+    }
+
     fn click_at(&mut self, p: Pos2) {
         self.move_to(p);
         self.down(Modifiers::NONE);
@@ -4389,6 +4401,116 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
     assert!(h.app.notes().is_none());
 }
 
+/// (this fork) A click that is over in one frame (a trackpad's tap) does what a longer one does:
+/// one step of an arrow, one press of an LFO's button, the focus of its row. An arrow held
+/// repeats as ever.
+#[test]
+fn a_quick_click_is_a_click() {
+    let click = |h: &mut Harness, p: Pos2, tap: bool| {
+        h.move_to(p);
+        if tap {
+            h.tap();
+        } else {
+            h.down(Modifiers::NONE);
+            h.up();
+        }
+        h.frame(vec![]);
+    };
+    for tap in [false, true] {
+        let mut h = Harness::new_song();
+        h.click_mode(1);
+        // the arrows that show a number, of every section
+        let arrows = [
+            ("transport.tempo", 1),
+            ("transport.loop_start", 1),
+            ("transport.loop_length", 1),
+            ("pattern2.steps", -1),
+            ("delay.steps", 1),
+        ];
+        for (id, d) in arrows {
+            let name = |d: i32| format!("{id}_{}", if d > 0 { "up" } else { "down" });
+            let before = h.app.panel.display(id).unwrap();
+            for n in 1..=3 {
+                click(&mut h, Harness::center(&name(d)), tap);
+                let now = h.app.panel.display(id).unwrap();
+                assert_eq!(now, before + n * d, "{id}, tap {tap}");
+            }
+            click(&mut h, Harness::center(&name(-d)), tap);
+            let now = h.app.panel.display(id).unwrap();
+            assert_eq!(now, before + 2 * d, "{id} back, tap {tap}");
+        }
+        // SYN and WF, each with its half
+        for k in 0..2 {
+            for (p, name) in ["cutoff", "reso", "envmod", "decay", "accent"]
+                .iter()
+                .enumerate()
+            {
+                let c = Harness::center(&format!("tb303_{}.{name}_lfo_mode", k + 1));
+                for half in [-6.0, 6.0] {
+                    let before = h.app.lfo_mode(k, p);
+                    click(&mut h, c + Vec2::new(half, 0.0), tap);
+                    let now = h.app.lfo_mode(k, p);
+                    let (syn, wf) = (now.sync != before.sync, now.shape != before.shape);
+                    assert_eq!((syn, wf), (half < 0.0, half > 0.0), "{name}, tap {tap}");
+                }
+            }
+        }
+        assert_eq!(h.app.panel.focus, 1);
+        // a drum's name chooses it, a step key puts and takes a hit, two taps running too
+        let o = layout::TR808_ORIGIN;
+        click(&mut h, Pos2::new(o.0 + 6.0 + 29.5 * 2.5, o.1 + 80.0), tap);
+        assert_eq!(h.app.panel.inst808, 2, "tap {tap}");
+        let o9 = layout::TR909_ORIGIN;
+        let key808 = |s: usize| Pos2::new(o.0 + 18.0 + 22.0 * s as f32, o.1 + 100.0);
+        let key909 = |s: usize| Pos2::new(o9.0 + 36.5 + 21.0 * s as f32, o9.1 + 100.0);
+        for s in [0, 4, 5, 15] {
+            for on in [true, false, true] {
+                click(&mut h, key808(s), tap);
+                assert_eq!(h.app.panel.steps808[2][s], on, "step {s}, tap {tap}");
+            }
+            let i = h.app.panel.inst909;
+            let before = h.app.panel.steps909[i][s];
+            click(&mut h, key909(s), tap);
+            assert_ne!(h.app.panel.steps909[i][s], before, "step {s}, tap {tap}");
+        }
+        assert_eq!(h.app.panel.steps808[2].iter().filter(|s| **s).count(), 4);
+        // each is a step of Undo
+        let was = h.app.undo.len();
+        click(&mut h, key808(8), tap);
+        assert_eq!(
+            (h.app.panel.steps808[2][8], h.app.undo.len()),
+            (true, was + 1)
+        );
+        h.app.undo();
+        h.calls(1);
+        assert!(!h.app.panel.steps808[2][8], "tap {tap}");
+        // a fader jumps to the click
+        let fader = h.app.panel.fader("mixer1.level");
+        let c = Harness::center("mixer1.level");
+        click(&mut h, c + Vec2::new(0.0, 25.0), tap);
+        assert_ne!(h.app.panel.fader("mixer1.level"), fader, "tap {tap}");
+        // the focus goes to the row
+        click(&mut h, Harness::center("pattern4.steps_down"), tap);
+        assert_eq!(h.app.panel.focus, 3, "tap {tap}");
+    }
+    // held: one step at once, the next after 400 ms, then one in 100 ms
+    let mut h = Harness::new_song();
+    let tempo = |h: &Harness| h.app.panel.display("transport.tempo").unwrap();
+    let before = tempo(&h);
+    h.move_to(Harness::center("transport.tempo_up"));
+    h.down(Modifiers::NONE);
+    h.time += 0.3;
+    h.frame(vec![]);
+    assert_eq!(tempo(&h), before + 1);
+    h.time += 0.3;
+    h.frame(vec![]);
+    let held = tempo(&h);
+    assert_eq!(held, before + 3);
+    h.up();
+    h.frame(vec![]);
+    assert_eq!(tempo(&h), held, "the release adds none");
+}
+
 /// (this fork) The scale and the key are one choice, the RNDM menu's and the notes' window's: each
 /// shows what the other chose, also with clicks that are over in one frame (a trackpad's taps).
 #[test]
@@ -4400,13 +4522,7 @@ fn the_scale_is_the_same_in_the_rndm_menu_and_the_notes_window() {
         let click = |h: &mut Harness, p: Pos2| {
             h.move_to(p);
             if tap {
-                let events = [true, false].map(|pressed| Event::PointerButton {
-                    pos: p,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                });
-                h.frame(events.to_vec());
+                h.tap();
             } else {
                 h.down(Modifiers::NONE);
                 h.up();
