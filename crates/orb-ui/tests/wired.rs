@@ -4622,18 +4622,44 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
     assert_eq!(range(&h), (12, 24));
     let p = h.note(0, 18);
     h.move_to(p);
-    h.wheel(1.0);
-    h.wheel(1.0);
-    assert_eq!(range(&h), (12, 24), "two notches do nothing");
-    h.wheel(1.0);
-    assert_eq!(range(&h), (24, 36));
-    for _ in 0..9 {
-        h.wheel(-4.0);
+    let wheel = |h: &mut Harness, n: i32| {
+        for _ in 0..n.abs() {
+            h.wheel(n.signum() as f32);
+        }
+    };
+    // a notch moves it a key, a fast one (4 lines) too
+    for (d, want) in [(1.0, 13), (1.0, 14), (4.0, 15), (-1.0, 14), (-7.0, 13)] {
+        h.wheel(d);
+        assert_eq!(range(&h), (want, want + 12));
     }
+    wheel(&mut h, 30);
+    assert_eq!(range(&h), (24, 36), "to the highest, not past it");
+    wheel(&mut h, -24);
+    assert_eq!(range(&h), (0, 12));
+    wheel(&mut h, -1);
     assert_eq!(range(&h), (0, 12), "to the lowest, not past it");
-    for _ in 0..3 {
-        h.wheel(1.0);
+    // a trackpad: a key in 16 points, however they come
+    let points = |h: &mut Harness, y: f32| {
+        h.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }]);
+    };
+    for (y, want) in [
+        (8.0, 0),
+        (8.0, 1),
+        (40.0, 3),
+        (8.0, 4),
+        (-8.0, 4),
+        (-72.0, 0),
+    ] {
+        points(&mut h, y);
+        assert_eq!(range(&h).0, want, "{y}");
     }
+    wheel(&mut h, 12);
     for want in [(6, 30), (0, 36), (12, 24)] {
         let p = Harness::mid(h.app.notes_zoom_rect().unwrap());
         h.click_at(p);
@@ -4647,9 +4673,7 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
         }
         h.frame(vec![]);
     };
-    for _ in 0..9 {
-        h.wheel(-4.0);
-    }
+    wheel(&mut h, -12);
     for octave in [0, 12, 24] {
         let (grid_top, grid_h) = {
             zoom(&mut h, "1X");
@@ -4677,15 +4701,31 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
             let step = h.app.panel.synth[row].patterns[pattern][5];
             assert!(!step.rest && pitch(&step) == p as u8, "{p}");
         }
-        for _ in 0..3 {
-            h.wheel(1.0);
+        // the wheel moves its rows a key, as many as there are, to the keyboard's ends
+        let (a, b) = (lo as u8, hi as u8);
+        if b < 36 {
+            wheel(&mut h, 1);
+            assert_eq!(range(&h), (a + 1, b + 1));
+            wheel(&mut h, -1);
         }
+        assert_eq!(range(&h), (a, b));
+        wheel(&mut h, 40);
+        assert_eq!(range(&h), (36 - (b - a), 36));
+        wheel(&mut h, -40);
+        assert_eq!(range(&h), (0, b - a));
+        // 3X has all of them; 1X is an octave again
+        zoom(&mut h, "3X");
+        wheel(&mut h, 1);
+        assert_eq!(range(&h), (0, 36));
+        zoom(&mut h, "1X");
+        wheel(&mut h, -40);
+        wheel(&mut h, octave as i32 + 12);
+        assert_eq!(range(&h), ((octave + 12).min(24), (octave + 24).min(36)));
     }
-    zoom(&mut h, "1X");
-    for _ in 0..3 {
-        h.wheel(-1.0);
-    }
+    wheel(&mut h, -12);
     assert_eq!(range(&h), (12, 24));
+    // (the wheel's rest would scroll the list)
+    h.wait();
     // SCALE OFF without a scale opens SCALE's list; the list is the GENERATE menu's
     let scale = Harness::mid(h.app.notes_scale_rect().unwrap());
     h.click_at(scale);
@@ -4708,16 +4748,35 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
         h.app.notes_rows(),
         [29, 28, 26, 24, 23, 21, 19, 17, 16, 14, 12, 11, 9, 7]
     );
-    for _ in 0..3 {
-        h.wheel(-1.0);
-    }
-    h.frame(vec![]);
-    assert_eq!(h.app.notes_rows(), [17, 16, 14, 12, 11, 9, 7, 5, 4, 2, 0]);
-    for _ in 0..3 {
-        h.wheel(1.0);
-    }
+    // a key of the scale at a time, as many rows
+    wheel(&mut h, 1);
+    assert_eq!(
+        h.app.notes_rows(),
+        [31, 29, 28, 26, 24, 23, 21, 19, 17, 16, 14, 12, 11, 9]
+    );
+    wheel(&mut h, 40);
+    assert_eq!(
+        h.app.notes_rows(),
+        [36, 35, 33, 31, 29, 28, 26, 24, 23, 21, 19, 17, 16, 14]
+    );
+    wheel(&mut h, -40);
+    assert_eq!(
+        h.app.notes_rows(),
+        [23, 21, 19, 17, 16, 14, 12, 11, 9, 7, 5, 4, 2, 0]
+    );
     zoom(&mut h, "1X");
+    wheel(&mut h, -40);
+    assert_eq!(h.app.notes_rows(), [12, 11, 9, 7, 5, 4, 2, 0]);
+    for n in 1..=14 {
+        wheel(&mut h, 1);
+        assert_eq!(h.app.notes_rows().len(), 8, "{n}");
+    }
+    assert_eq!(range(&h), (24, 36));
+    wheel(&mut h, -8);
+    assert_eq!(h.app.notes_rows(), [23, 21, 19, 17, 16, 14, 12, 11]);
+    // without the scale the octave from its lowest key
     h.click_at(scale);
+    assert_eq!(range(&h), (11, 23));
     assert_eq!(h.app.notes_rows().len(), 13);
     // the top moves the window, CLOSE closes it
     let n = h.app.notes().unwrap().at;

@@ -14,8 +14,7 @@
 //! - The line at the pattern's end is dragged: the pattern's STEPS. Steps after it are dim and take
 //!   no clicks.
 //! - ZOOM: an octave (1X), that octave and half of one above and below it, where there are notes
-//!   (2X), three octaves (3X); the rows share the whole height. The wheel moves it by an octave,
-//!   after a few of its notches.
+//!   (2X), three octaves (3X); the rows share the whole height. The wheel moves them by a key.
 //! - SCALE OFF / ON: on, only the notes of the scale have rows (a green dash is where a note that
 //!   is not in it would be). SCALE and KEY are the GENERATE menu's (generate.rs).
 //! - At the top the machine, and its patterns: A to D the bank, 1 to 8 the pattern, as the
@@ -77,11 +76,10 @@ const PICK_W: f32 = 14.0;
 const PICK_H: f32 = 15.0;
 /// The middle of the machine's name: the window's.
 const MACHINE_X: f32 = W / 2.0;
-/// The notches of the wheel (and a trackpad's points for one) that move the keyboard an octave;
-/// a wheel that rests this long (seconds) starts again.
-const NOTCHES: f32 = 3.0;
-const NOTCH: f32 = 30.0;
-const WHEEL_REST: f64 = 1.5;
+/// A trackpad's points for a notch of the wheel, which moves the keyboard a key; one that rests
+/// this long (seconds) starts again.
+const NOTCH: f32 = 16.0;
+const WHEEL_REST: f64 = 0.5;
 /// The highest note: three octaves and the C over them.
 const TOP_NOTE: u8 = 36;
 
@@ -159,8 +157,10 @@ pub struct Notes {
     pub(crate) bank_seen: u8,
     /// Whether the song said what plays in the last frame.
     song: bool,
-    /// The middle octave's first note: 0, 12 or 24.
+    /// The lowest note of 1X (0 to 24).
     pub octave: u8,
+    /// Where the wheel moved the rows.
+    moved: Option<Moved>,
     pub(crate) grab: Option<Grab>,
     /// The place of the window the grab was last at.
     last: Pos2,
@@ -170,6 +170,14 @@ pub struct Notes {
     pub(crate) pressed: Option<((usize, usize), f64)>,
     /// Opened in this frame: the click that opened it is not one on it or beside it.
     fresh: bool,
+}
+
+/// The lowest and the highest row after the wheel, for the ZOOM and the scale it was moved in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Moved {
+    zoom: usize,
+    mask: Option<u16>,
+    range: (u8, u8),
 }
 
 /// The place of the window's button of bank `i`, of its pattern button `i`.
@@ -332,6 +340,7 @@ impl App {
             bank_seen: self.panel.rows[row].bank,
             song: self.panel.transport.song_mode,
             octave,
+            moved: None,
             grab: None,
             last: Pos2::ZERO,
             wheel: 0.0,
@@ -371,6 +380,7 @@ impl App {
             n.pattern = pattern;
             n.bank = pattern / 8;
             n.octave = octave;
+            n.moved = None;
             n.grab = None;
             n.pressed = None;
         }
@@ -479,8 +489,13 @@ impl App {
 
     /// The lowest and the highest note shown.
     fn notes_range(&self) -> (u8, u8) {
+        let (zoom, mask) = (self.notes_look.zoom, self.notes_mask());
+        let moved = self.notes.as_ref().and_then(|n| n.moved);
+        if let Some(m) = moved.filter(|m| m.zoom == zoom && m.mask == mask) {
+            return m.range;
+        }
         let octave = self.notes.as_ref().map_or(12, |n| n.octave);
-        match self.notes_look.zoom {
+        match zoom {
             0 => (octave, octave + 12),
             1 => (octave.saturating_sub(6), (octave + 18).min(TOP_NOTE)),
             _ => (0, TOP_NOTE),
@@ -625,29 +640,47 @@ impl App {
     /// A press on ZOOM: its next place.
     pub fn press_notes_zoom(&mut self) {
         self.notes_look.zoom = (self.notes_look.zoom + 1) % ZOOMS.len();
+        if let Some(n) = &mut self.notes {
+            n.moved = None;
+        }
     }
 
-    /// The keyboard an octave up (1) or down (-1).
-    fn notes_octave(&mut self, d: i32) {
+    /// The keyboard a key up or down: as many rows, one that comes at one end and one that goes
+    /// at the other. With SCALE on a key is one of the scale.
+    fn notes_key_on(&mut self, up: bool) {
+        let mask = self.notes_mask();
+        let on = |q: &u8| mask.is_none_or(|m| key_in(m, *q as usize));
+        let keys: Vec<u8> = (0..=TOP_NOTE).filter(on).collect();
+        let (lo, hi) = self.notes_range();
+        let rows = keys.iter().filter(|&&q| (lo..=hi).contains(&q)).count();
+        let first = keys.iter().filter(|&&q| q < lo).count();
+        let to = if up { first + 1 } else { first.wrapping_sub(1) };
+        if rows == 0 || to > keys.len() - rows {
+            return;
+        }
+        let zoom = self.notes_look.zoom;
         if let Some(n) = &mut self.notes {
-            n.octave = (i32::from(n.octave) + 12 * d).clamp(0, 24) as u8;
+            let by = i32::from(keys[to]) - i32::from(keys[first]);
+            n.octave = (i32::from(n.octave) + by).clamp(0, 24) as u8;
+            let range = (keys[to], keys[to + rows - 1]);
+            n.moved = Some(Moved { zoom, mask, range });
         }
     }
 
     /// The wheel over the window: `d` notches (up more than 0).
     fn notes_wheel(&mut self, d: f32, now: f64) {
-        let Some(n) = &mut self.notes else {
+        let Some(n) = self.notes.as_mut().filter(|n| n.row < 2) else {
             return;
         };
         if d * n.wheel < 0.0 || now - n.wheel_at > WHEEL_REST {
             n.wheel = 0.0;
         }
-        n.wheel += d;
+        let sum = n.wheel + d;
+        let keys = (sum + 0.01 * d.signum()).trunc();
+        n.wheel = sum - keys;
         n.wheel_at = now;
-        if n.wheel.abs() >= NOTCHES - 0.01 {
-            let up = n.wheel.signum() as i32;
-            n.wheel = 0.0;
-            self.notes_octave(up);
+        for _ in 0..keys.abs().min(f32::from(TOP_NOTE)) as usize {
+            self.notes_key_on(keys > 0.0);
         }
     }
 
