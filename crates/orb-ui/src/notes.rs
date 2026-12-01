@@ -21,7 +21,8 @@
 //!   machine's own PATTERN buttons (a press on those does not close the window). In the pattern
 //!   mode they are the same choice, wherever it is made. While the song says what plays (SNG and
 //!   ARR) the window's choose only what is edited, and it stays when the song goes on to another
-//!   pattern; a press of a machine's own button there is the window's pattern too.
+//!   pattern; a press of a machine's own button there is the window's pattern too. A right click on
+//!   a pattern's opens its menu: CUT, COPY, PASTE and DELETE (cell_menu.rs).
 //! - A drag of the top moves the window; CLOSE, Escape and a click anywhere else close it (the
 //!   click does what it does there).
 //!
@@ -33,7 +34,7 @@ use eframe::egui::{
 };
 
 use crate::app::{App, View};
-use crate::cell_menu::paint_spaced;
+use crate::cell_menu::{paint_button_outline, paint_spaced};
 use crate::drum_notes;
 use crate::generate::{self, Field, GREEN};
 use crate::layout::{PANEL_H, PANEL_W};
@@ -881,8 +882,9 @@ impl App {
         }
     }
 
-    /// Draws the open window and takes its input.
-    pub(crate) fn notes_ui(&mut self, ui: &Ui, view: &View, now: f64) {
+    /// Draws the open window and takes its input. `menu` is where its menu was as the frame began
+    /// (cell_menu.rs): a press on it, or on the window beside it, is not the window's.
+    pub(crate) fn notes_ui(&mut self, ui: &Ui, view: &View, now: f64, menu: Option<Rect>) {
         // an open GENERATE menu closes it (and keeps its list)
         if self.generate_open.is_some() {
             self.notes = None;
@@ -928,11 +930,11 @@ impl App {
         }
         let fresh = (self.notes.as_mut()).is_some_and(|n| std::mem::take(&mut n.fresh));
         if free && !fresh {
-            if self.notes_left(&ctx, view, rect.expand(1.5 * view.scale), list) {
+            if self.notes_left(&ctx, view, rect.expand(1.5 * view.scale), list.or(menu)) {
                 self.close_notes();
                 return;
             }
-            self.notes_input(&ctx, view, over, list, now);
+            self.notes_input(&ctx, view, over, (list, menu.is_some()), now);
         }
         // the scale and the key are the song's (an .rbsx keeps them)
         if self.scale_keys != before {
@@ -976,13 +978,31 @@ impl App {
             })
     }
 
+    /// A right press at a place of the window: on a pattern's button it opens its menu.
+    fn notes_pattern_menu(&mut self, p: Pos2) -> bool {
+        let Some(n) = self.notes.as_ref().filter(|n| n.grab.is_none()) else {
+            return false;
+        };
+        let Some(i) = (0..8).find(|&i| inside(p, pattern_at(i))) else {
+            return false;
+        };
+        // under the buttons, which stay in view
+        let (row, at) = (n.row, n.at + Vec2::new(p.x, TOP + 1.0));
+        let pattern = 8 * self.notes_bank().unwrap_or(0) + i as u8;
+        if let Some(button) = self.in_notes(pattern_at(i)) {
+            self.generate_list = None;
+            self.open_notes_menu(row, pattern, button, at);
+        }
+        true
+    }
+
     /// The frame's events one by one, as the arranger takes them.
     fn notes_input(
         &mut self,
         ctx: &egui::Context,
         view: &View,
         over: bool,
-        list: Option<Rect>,
+        (list, menu): (Option<Rect>, bool),
         now: f64,
     ) {
         let (events, down, latest, shift) = ctx.input(|i| {
@@ -1010,6 +1030,8 @@ impl App {
                     if !pressed {
                         self.notes_move(p, modifiers.shift);
                         self.notes_release();
+                    } else if menu {
+                        // only the menu's
                     } else if let Some(lr) = list.filter(|lr| lr.contains(pos)) {
                         self.press_list(lr, pos, view);
                     } else {
@@ -1036,7 +1058,9 @@ impl App {
                     ..
                 } if over => {
                     let p = place(self, pos);
-                    self.drum_right_press(p);
+                    if !self.notes_pattern_menu(p) && !menu {
+                        self.drum_right_press(p);
+                    }
                 }
                 egui::Event::PointerMoved(pos) => {
                     let p = place(self, pos);
@@ -1107,6 +1131,11 @@ impl App {
             };
             let part = format!("pat_btn_{}_{state}", i + 1);
             crate::app::paint_part(ui, &part, at(pattern_at(i)));
+            let menu = self.cell_menu().filter(|m| m.in_notes);
+            if menu.is_some_and(|m| m.pattern.is_some_and(|(p, _)| p == q)) {
+                let (x, y, w, h) = pattern_at(i);
+                paint_button_outline(ui, view, (n.at.x + x, n.at.y + y, w, h));
+            }
         }
         word(W - 10.0, 13.0, right, "CLOSE", 7.0, INK);
 

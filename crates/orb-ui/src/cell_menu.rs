@@ -8,7 +8,8 @@
 //!
 //! On a pattern button (of the shown bank, lit or not, in any mode) it is the pattern's: CUT, COPY,
 //! PASTE and DELETE are of what is in it (pattern_clip.rs), and it stays as it is which one is
-//! selected; PATTERN EDIT selects it in the pattern mode.
+//! selected; PATTERN EDIT selects it in the pattern mode. The pattern buttons of PATTERN EDIT's
+//! window have it too, without that item; a press on the window beside it only closes it.
 //!
 //! On cells CUT and COPY take the bars' patterns, not what is in the patterns: from the first of
 //! the cells to the last, the ones between that are not chosen left out. PASTE puts them from the
@@ -35,6 +36,8 @@ const ITEM_Y: f32 = 4.0;
 const ITEM_DY: f32 = 17.0;
 const LINE_Y: f32 = 75.0;
 const LAST_Y: f32 = 79.0;
+/// Its height without PATTERN EDIT.
+const SHORT_H: f32 = 2.0 * ITEM_Y + 4.0 * ITEM_DY;
 const CORNER: f32 = 5.0;
 const TEXT: f32 = 7.4;
 const GRAY: Color32 = Color32::from_gray(0x56);
@@ -71,6 +74,21 @@ pub struct CellMenu {
     pub bars: Vec<usize>,
     pub bar: usize,
     pub pattern: Option<(u8, (f32, f32, f32, f32))>,
+    /// It is of PATTERN EDIT's window.
+    pub(crate) in_notes: bool,
+}
+
+impl CellMenu {
+    /// Its items.
+    pub fn items(&self) -> &'static [Item] {
+        &Item::ALL[..if self.in_notes { 4 } else { 5 }]
+    }
+
+    /// Where it is (panel pixels).
+    pub(crate) fn rect(&self) -> Rect {
+        let h = if self.in_notes { SHORT_H } else { H };
+        Rect::from_min_size(self.at.into(), Vec2::new(W, h))
+    }
 }
 
 /// Copied cells: the machine's row and the bars' patterns (`None` a bar left out).
@@ -124,11 +142,12 @@ impl App {
             _ => vec![bar],
         };
         self.cell_menu = Some(CellMenu {
-            at: menu_at(at),
+            at: menu_at(at, H),
             row,
             bars,
             bar,
             pattern: None,
+            in_notes: false,
         });
     }
 
@@ -141,17 +160,34 @@ impl App {
         at: Pos2,
     ) {
         self.cell_menu = Some(CellMenu {
-            at: menu_at(at),
+            at: menu_at(at, H),
             row,
             bars: Vec::new(),
             bar: 0,
             pattern: Some((pattern, button)),
+            in_notes: false,
         });
+    }
+
+    /// Opens the menu of pattern `pattern` of row `row` on its button in PATTERN EDIT's window.
+    pub(crate) fn open_notes_menu(
+        &mut self,
+        row: usize,
+        pattern: u8,
+        button: (f32, f32, f32, f32),
+        at: Pos2,
+    ) {
+        self.open_pattern_menu(row, pattern, button, at);
+        if let Some(m) = &mut self.cell_menu {
+            m.at = menu_at(at, SHORT_H);
+            m.in_notes = true;
+        }
     }
 
     /// Where an item of the open menu is (panel pixels).
     pub fn cell_menu_rect(&self, item: Item) -> Option<(f32, f32, f32, f32)> {
-        let (x, y) = self.cell_menu.as_ref()?.at;
+        let m = (self.cell_menu.as_ref()).filter(|m| m.items().contains(&item))?;
+        let (x, y) = m.at;
         let dy = match item {
             Item::PatternEdit => LAST_Y,
             i => ITEM_Y + ITEM_DY * i as usize as f32,
@@ -161,7 +197,7 @@ impl App {
 
     /// Whether an item of the open menu does something.
     pub fn cell_menu_usable(&self, item: Item) -> bool {
-        let Some(m) = &self.cell_menu else {
+        let Some(m) = (self.cell_menu.as_ref()).filter(|m| m.items().contains(&item)) else {
             return false;
         };
         if m.pattern.is_some() {
@@ -310,13 +346,18 @@ impl App {
     pub(crate) fn on_cell_menu(&self, p: Pos2) -> bool {
         self.cell_menu
             .as_ref()
-            .is_some_and(|m| Rect::from_min_size(m.at.into(), Vec2::new(W, H)).contains(p))
+            .is_some_and(|m| m.rect().contains(p))
     }
 
     /// Draws the open menu and takes its input.
     pub(crate) fn cell_menu_ui(&mut self, ui: &Ui, view: &View) {
         let cells = (self.cell_menu.as_ref()).is_some_and(|m| m.pattern.is_none());
         if cells && !self.arranging() || self.browsing() || self.prompting() || self.error_open() {
+            self.cell_menu = None;
+        }
+        // the window's goes with it
+        let gone = |m: &CellMenu| m.in_notes && self.notes().is_none_or(|n| n.row != m.row);
+        if self.cell_menu.as_ref().is_some_and(gone) {
             self.cell_menu = None;
         }
         let Some(m) = self.cell_menu.clone() else {
@@ -328,18 +369,15 @@ impl App {
             return;
         }
         let k = view.scale;
-        let rect = view.rect(m.at.0, m.at.1, W, H);
+        let r = m.rect();
+        let rect = view.rect(r.min.x, r.min.y, r.width(), r.height());
         let item = |i: Item| {
             let r = self.cell_menu_rect(i);
             r.map_or(Rect::NOTHING, |(x, y, w, h)| view.rect(x, y, w, h))
         };
-        // its pattern's button is outlined, as its cells are
-        if let Some((_, (x, y, w, h))) = m.pattern {
-            let r = view.rect(x, y, w, h).expand(0.4 * k);
-            let stroke = Stroke::new((0.8 * k).max(1.0), GREEN);
-            let round = CornerRadius::same((2.2 * k).round() as u8);
-            let outside = egui::StrokeKind::Outside;
-            ui.painter().rect_stroke(r, round, stroke, outside);
+        // its pattern's button is outlined, as its cells are (the window's by the window)
+        if let Some((_, button)) = m.pattern.filter(|_| !m.in_notes) {
+            paint_button_outline(ui, view, button);
         }
         let (pressed, hover) = ctx.input(|i| {
             let press = i.events.iter().find_map(|e| match *e {
@@ -365,8 +403,13 @@ impl App {
                 p.rect_filled(rect, round(CORNER), Color32::BLACK);
                 let line = |x: f32| view.rect(m.at.0 + x, m.at.1 + LINE_Y, 0.0, 0.0).min;
                 let stroke = Stroke::new((0.8 * k).max(1.0), GRAY);
-                p.line_segment([line(4.0), line(W - 4.0)], stroke);
-                for i in Item::ALL {
+                if m.in_notes {
+                    // on the window, which is black too
+                    p.rect_stroke(rect, round(CORNER), stroke, egui::StrokeKind::Inside);
+                } else {
+                    p.line_segment([line(4.0), line(W - 4.0)], stroke);
+                }
+                for &i in m.items() {
                     let r = item(i);
                     let on = self.cell_menu_usable(i);
                     if on && hover.is_some_and(|h| r.contains(h)) {
@@ -394,7 +437,7 @@ impl App {
                 }
             });
         if let Some((p, button)) = pressed {
-            match Item::ALL.into_iter().find(|&i| item(i).contains(p)) {
+            match m.items().iter().copied().find(|&i| item(i).contains(p)) {
                 Some(_) if button != PointerButton::Primary => {}
                 Some(i) => {
                     self.choose_cell_item(i);
@@ -407,9 +450,19 @@ impl App {
     }
 }
 
-/// The menu's place for a click at `at`: inside the panel.
-fn menu_at(at: Pos2) -> (f32, f32) {
-    (at.x.min(PANEL_W - W - 2.0), at.y.min(PANEL_H - H - 2.0))
+/// The place of a menu `h` high for a click at `at`: inside the panel.
+fn menu_at(at: Pos2, h: f32) -> (f32, f32) {
+    (at.x.min(PANEL_W - W - 2.0), at.y.min(PANEL_H - h - 2.0))
+}
+
+/// The outline of the button the open menu is of.
+pub(crate) fn paint_button_outline(ui: &Ui, view: &View, (x, y, w, h): (f32, f32, f32, f32)) {
+    let k = view.scale;
+    let r = view.rect(x, y, w, h).expand(0.4 * k);
+    let stroke = Stroke::new((0.8 * k).max(1.0), GREEN);
+    let round = CornerRadius::same((2.2 * k).round() as u8);
+    let outside = egui::StrokeKind::Outside;
+    ui.painter().rect_stroke(r, round, stroke, outside);
 }
 
 /// A word of the arranger's windows, its letters spaced, drawn twice a hair apart (bold as the

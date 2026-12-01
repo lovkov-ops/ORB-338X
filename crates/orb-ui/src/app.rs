@@ -842,8 +842,12 @@ impl App {
         self.instrument_selection(ui, &view);
         self.arranger_ui(ui, &view, now);
         self.generate_ui(ui, &view);
+        // (the window's menu takes the frame's press before the window)
+        let menu = self.cell_menu.as_ref().filter(|m| m.in_notes);
+        let menu = menu.map(|m| m.rect());
+        let menu = menu.map(|r| view.rect(r.min.x, r.min.y, r.width(), r.height()));
         self.cell_menu_ui(ui, &view);
-        self.notes_ui(ui, &view, now);
+        self.notes_ui(ui, &view, now, menu);
 
         // a key pressed in pitch mode is heard while the song is stopped (audition.rs)
         self.audition_step();

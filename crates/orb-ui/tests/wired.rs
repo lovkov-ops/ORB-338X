@@ -4352,6 +4352,144 @@ fn delete_clears_a_pattern_and_keeps_what_was_copied() {
     }
 }
 
+/// (this fork) A right click on a pattern's button in PATTERN EDIT: CUT, COPY, PASTE and DELETE of
+/// that pattern, edited or not. The window stays as it is, also when an item is beside it.
+#[test]
+fn the_notes_window_has_the_patterns_menu() {
+    for row in 0..4 {
+        for mode in [0, 2] {
+            let mut h = Harness::new_song();
+            h.click_mode(mode);
+            h.calls(2);
+            let all = |h: &Harness| h.app.link.as_ref().unwrap().patterns()[row].clone();
+            let size = all(&h).len() / 32;
+            let of = |h: &Harness, q: u8| all(h)[size * q as usize..][..size].to_vec();
+            let sel = h.app.panel.rows[row].pattern;
+            for q in [sel, sel + 7] {
+                if row < 2 {
+                    let mut steps = [orb_ui::model::Step303::default(); 16];
+                    for (i, s) in steps.iter_mut().enumerate() {
+                        (s.note, s.accent, s.rest) = ((i as u8 + q) % 12, i % 3 == 0, i % 4 == 1);
+                    }
+                    h.app.panel.set_pattern_303_at(row, q, steps);
+                } else {
+                    for s in [0, 5, 15 - q as usize % 8] {
+                        h.app.put_drum_step(row, q, 2, s, 1);
+                        h.app.panel.put_step_own(row, q, s, 2, 5);
+                    }
+                }
+            }
+            h.app.open_notes(row, None, sel);
+            h.calls(3);
+            let blank = of(&h, sel + 4);
+            let (first, last) = (of(&h, sel), of(&h, sel + 7));
+            assert_ne!(first, blank);
+            assert_ne!(last, blank);
+            let button = |h: &Harness, q: u8| {
+                Harness::mid(h.app.notes_pattern_rect(q as usize % 8).unwrap())
+            };
+            let menu = |h: &mut Harness, q: u8| {
+                let at = button(h, q);
+                h.secondary_at(at);
+                h.frame(vec![]);
+                let m = h.app.cell_menu().unwrap();
+                assert_eq!((m.row, m.pattern.unwrap().0), (row, q));
+                assert_eq!(
+                    m.items(),
+                    [Item::Cut, Item::Copy, Item::Paste, Item::Delete]
+                );
+                assert!(h.app.cell_menu_rect(Item::PatternEdit).is_none());
+            };
+            let open = |h: &Harness| {
+                assert!(h.app.cell_menu().is_none());
+                let n = h.app.notes().unwrap();
+                assert_eq!((n.row, n.pattern), (row, sel), "the window stays");
+                assert_eq!(h.app.panel.rows[row].pattern, sel);
+            };
+            // COPY of the edited one, PASTE into an empty one
+            menu(&mut h, sel);
+            assert!(!h.app.cell_menu_usable(Item::Paste));
+            h.item(Item::Copy);
+            h.calls(2);
+            open(&h);
+            menu(&mut h, sel + 4);
+            assert!(h.app.cell_menu_usable(Item::Paste));
+            h.item(Item::Paste);
+            h.calls(2);
+            open(&h);
+            assert_eq!(of(&h, sel + 4), first);
+            assert_eq!(of(&h, sel), first);
+            h.app.undo();
+            h.calls(2);
+            assert_eq!(of(&h, sel + 4), blank);
+            // CUT of the last, whose menu's items go past the window's edge; PASTE into the edited
+            menu(&mut h, sel + 7);
+            let (x, y, w, hh) = h.app.cell_menu_rect(Item::Cut).unwrap();
+            let edge = h.app.notes().unwrap().at.x + orb_ui::notes::W + 3.0;
+            assert!(x + w > edge, "past the window");
+            h.click_at(Pos2::new(x + w - 2.0, y + hh / 2.0));
+            h.calls(2);
+            open(&h);
+            assert_eq!(of(&h, sel + 7), blank);
+            menu(&mut h, sel);
+            h.item(Item::Paste);
+            h.calls(2);
+            open(&h);
+            assert_eq!(of(&h, sel), last);
+            // DELETE of the edited one and of another
+            menu(&mut h, sel);
+            h.item(Item::Delete);
+            h.calls(2);
+            open(&h);
+            assert_eq!(of(&h, sel)[2..], blank[2..]);
+            h.app.undo();
+            h.calls(2);
+            assert_eq!(of(&h, sel), last);
+            h.app.undo();
+            h.app.undo();
+            h.calls(2);
+            assert_eq!((of(&h, sel), of(&h, sel + 7)), (first, last.clone()));
+            menu(&mut h, sel + 7);
+            h.item(Item::Delete);
+            h.calls(2);
+            open(&h);
+            assert_eq!(of(&h, sel + 7)[2..], blank[2..]);
+            h.app.undo();
+            h.calls(2);
+            assert_eq!(of(&h, sel + 7), last);
+            // of a bank's that only is shown
+            let at = Harness::mid(h.app.notes_bank_rect(2).unwrap());
+            h.click_at(at);
+            h.calls(2);
+            menu(&mut h, 8 * 2 + 3);
+            // another button's takes its place, Escape closes only it, a press on the window
+            // only it too
+            menu(&mut h, 8 * 2 + 5);
+            h.key(egui::Key::Escape);
+            open(&h);
+            let before = all(&h);
+            let n = h.app.notes().unwrap().at;
+            for at in [
+                n + Vec2::new(150.0, 100.0),
+                button(&h, 1),
+                Harness::mid(h.app.notes_bank_rect(0).unwrap()),
+                Harness::mid(h.app.notes_close_rect().unwrap()),
+            ] {
+                menu(&mut h, 8 * 2 + 4);
+                h.click_at(at);
+                h.calls(2);
+                open(&h);
+                assert_eq!(all(&h), before);
+            }
+            // beside the window both close
+            menu(&mut h, 8 * 2);
+            h.click_at(Pos2::new(n.x + 100.0, n.y - 4.0));
+            h.calls(2);
+            assert!(h.app.cell_menu().is_none() && h.app.notes().is_none());
+        }
+    }
+}
+
 /// (this fork) PATTERN EDIT's buttons and the machine's are one choice in the pattern mode, and a
 /// press of the machine's does not close the window.
 #[test]
