@@ -11,7 +11,8 @@
 //! here). The effects' and the master's rows have no patterns; they are the automation's.
 //!
 //! - A click on a cell opens the picker under the grid: the 32 patterns, the ones with something in
-//!   them white, the others gray, the cell's green. A press on one puts it into the cell. It stays
+//!   them white, the others gray, the cell's green. A press on one puts it into the cell and
+//!   chooses the next bar's (the picker stays where it is, its keys under the pointer). It stays
 //!   open, whatever is done beside it, until its CLOSE (or Escape).
 //! - The machine with the focus is the chosen one. A click on one of its cells chooses it; an open
 //!   picker is always the chosen machine's, also when it is chosen elsewhere on the panel.
@@ -20,7 +21,8 @@
 //!   to the song's start, as ever.
 //! - More cells of a row: a Cmd click (Ctrl) chooses one more, or one less, a Shift click all from
 //!   the first chosen to it (the chosen ones are outlined in green). The picker's keys, and its key
-//!   with the square, which empties, are for all of them.
+//!   with the square, which empties, are for all of them; after a key the one after the last of
+//!   them is chosen.
 //! - The brackets are the loop, amber while LOOP is on. A drag of one moves it to another bar's
 //!   edge, at least a bar from the other. The zoomed view only shows them.
 //! - A click on a machine's name chooses the machine.
@@ -239,6 +241,8 @@ pub struct Arranger {
     /// The cell whose picker is open, the first chosen one of its row, and the others' bars.
     pub pick: Option<(usize, usize)>,
     more: BTreeSet<usize>,
+    /// The picker's left where it stays while its keys go on from bar to bar.
+    pick_x: Option<f32>,
     grab: Option<Grab>,
     /// The end of a pattern the pointer is at, or drags: its row and bar.
     pub arrow: Option<(usize, usize, End)>,
@@ -382,6 +386,7 @@ impl App {
     pub fn picker_rect(&self) -> Option<(f32, f32, f32, f32)> {
         let (_, bar) = self.arranger.pick.filter(|_| self.arranging())?;
         let x = CELL_X + CELL_DX * (bar as f32 - self.arranger.left as f32) - PICK_DX;
+        let x = self.arranger.pick_x.unwrap_or(x);
         let (l, w) = (AREA.0, AREA.2);
         Some((x.clamp(l, l + w - PICK_W), PICK_Y, PICK_W, PICK_H))
     }
@@ -412,7 +417,22 @@ impl App {
     fn choose_cell(&mut self, row: usize, bar: usize) {
         self.panel.focus = row;
         self.arranger.pick = Some((row, bar));
+        self.arranger.pick_x = None;
         self.arranger.more.clear();
+    }
+
+    /// A key of the picker: its pattern in the chosen cells, the next bar's cell chosen.
+    fn pick_key(&mut self, pattern: u8) {
+        let (Some((row, bars)), Some((x, ..))) = (self.chosen_cells(), self.picker_rect()) else {
+            return;
+        };
+        self.put_cells(row, &bars, pattern);
+        let next = bars.last().map_or(0, |b| b + 1).min(ARRANGE_BARS - 1);
+        self.choose_cell(row, next);
+        self.arranger.pick_x = Some(x);
+        // in view
+        let most = next.saturating_sub(SHOWN_BARS - 1);
+        self.arranger.left = self.arranger.left.clamp(most, next);
     }
 
     /// A Cmd click: the cell is one more of the chosen ones, or no more one of them (the last
@@ -1813,7 +1833,7 @@ impl App {
                 self.put_chosen(EMPTY);
                 ctx.request_repaint();
             } else if let Some(k) = (0..32).find(|&k| hit(p, self.picker_key_rect(k))) {
-                self.put_chosen(k);
+                self.pick_key(k);
                 ctx.request_repaint();
             }
         }

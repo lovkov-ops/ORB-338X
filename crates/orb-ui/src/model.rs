@@ -1891,6 +1891,23 @@ impl Panel {
         self.set_event(&disp, value);
     }
 
+    /// An arrow of display `id`, up or down.
+    pub fn arrow_step(&mut self, id: &str, up: bool) {
+        self.arrow(&format!("{id}{}", if up { "_up" } else { "_down" }));
+    }
+
+    /// This fork: display `id` goes to `value` with its arrows' steps, as near as they go.
+    pub fn set_display(&mut self, id: &str, value: i32) {
+        while let Some(now) = self.display(id).filter(|&v| v != value) {
+            self.arrow_step(id, value > now);
+            // at an end, or (the stages) past it
+            match self.display(id) {
+                Some(v) if (value - v).abs() < (value - now).abs() => {}
+                _ => break,
+            }
+        }
+    }
+
     // ---- the drum machines --------------------------------------------------------------
 
     /// Sets a TR-808 step of the selected instrument.

@@ -1094,9 +1094,7 @@ impl App {
             }
             "fader" => self.fader(ui, view, c, rect),
             "display" => {
-                if c.id == "transport.tempo" {
-                    self.tempo_drag(ui, view, c, rect);
-                }
+                self.display_drag(ui, view, c, rect);
                 let n = (c.w / 9.0) as usize;
                 let frames = behavior::display_frames(&c.id, self.panel.display(&c.id), n);
                 // the display's digit parts: `seg_*`, or the fork's lighter `segb_*`
@@ -1395,26 +1393,45 @@ impl App {
         );
     }
 
-    /// This fork: a drag up or down on the tempo's display moves it.
-    fn tempo_drag(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
+    /// This fork: a drag up or down on a display moves it, the tempo in BPM, the others in their
+    /// arrows' steps. One that shows nothing (the song's in the pattern mode) takes none.
+    fn display_drag(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
+        let Some(shown) = self.panel.display(&c.id) else {
+            return;
+        };
         let r = self.hit(ui, c, rect);
         let (id, mut g) = Self::gesture(ui, c);
         let down = r.is_pointer_button_down_on();
         if r.hovered() || down {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
-        if down {
+        // the release too: a quick drag's last move comes with it
+        if down || g.down {
             self.panel.held = Some(c.id.clone());
+            let tempo = c.id == "transport.tempo";
             if !g.down {
-                g.p0 = self.panel.transport.tempo;
+                // each drag is a step of Undo
+                self.undo.drawing();
+                g.p0 = if tempo {
+                    self.panel.transport.tempo
+                } else {
+                    shown
+                };
                 g.y0 = Self::press_origin(ui, view).map_or(0.0, |p| p.y);
                 g.last_step = 0;
             }
             if let Some(p) = Self::pointer(ui, view) {
-                let steps = ((g.y0 - p.y) / behavior::TEMPO_DRAG).round() as i32;
-                if steps != g.last_step {
-                    g.last_step = steps;
+                let steps = ((g.y0 - p.y) / behavior::display_drag(&c.id)).round() as i32;
+                let was = std::mem::replace(&mut g.last_step, steps);
+                if steps != was && tempo {
                     self.panel.set_tempo(g.p0 + steps * 1000);
+                } else if steps != was {
+                    if c.id == "transport.bar" {
+                        // from where the song is by now
+                        g.p0 += shown - (g.p0 + was).clamp(1, 999);
+                    }
+                    let one = if c.name() == "stages" { 2 } else { 1 };
+                    self.panel.set_display(&c.id, g.p0 + steps * one);
                 }
             }
         }

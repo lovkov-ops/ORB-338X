@@ -3262,11 +3262,12 @@ fn a_click_in_the_arranger_chooses_the_machine_and_its_picker() {
     h.calls(2);
     assert_eq!(h.engine_cells(0, 6)[3..], [EMPTY, 7, EMPTY]);
     assert_eq!(h.cells(3, 6), [EMPTY; 6]);
-    // an icon: the open picker's bar is the middle one
+    // an icon: the open picker's bar (the one after it) is the middle one
+    assert_eq!(at(&h).1, Some((0, 5)));
     icon(&mut h, 2);
-    assert_eq!((at(&h), zoom(&h)), ((2, None), (Some(3), 2)));
+    assert_eq!((at(&h), zoom(&h)), ((2, None), (Some(4), 2)));
     icon(&mut h, 1);
-    assert_eq!((at(&h), zoom(&h)), ((1, None), (Some(3), 1)));
+    assert_eq!((at(&h), zoom(&h)), ((1, None), (Some(4), 1)));
     icon(&mut h, 1);
     assert_eq!((at(&h), zoom(&h).0), ((1, None), None));
     // at the position, if it shows
@@ -3409,7 +3410,11 @@ fn the_picker_is_for_all_the_chosen_cells() {
     let e = EMPTY;
     assert_eq!(h.engine_cells(1, 11), [e, e, 6, e, 6, e, e, e, 6, 6, e]);
     assert_eq!(h.app.undo.len(), steps + 1);
-    assert_eq!(chosen(&h), Some((1, vec![2, 4, 8, 9])), "they stay chosen");
+    assert_eq!(chosen(&h), Some((1, vec![10])), "the one after the last");
+    for (bar, mods) in [(2, none), (4, cmd), (8, cmd), (9, cmd)] {
+        h.press_cell(1, bar, mods);
+        h.wait();
+    }
     // the first one is no more: the next one is
     h.press_cell(1, 2, cmd);
     assert_eq!(h.app.arranger_view().pick, Some((1, 4)));
@@ -3430,6 +3435,9 @@ fn the_picker_is_for_all_the_chosen_cells() {
     key(&mut h, 31);
     assert_eq!(h.engine_cells(2, 9)[4..], [e, 31, 31, 31, e]);
     // down and up in one frame, as a tap can be
+    h.wait();
+    h.press_cell(2, 5, none);
+    h.press_cell(2, 7, shift);
     h.wait();
     let (x, y, w, hh) = h.app.picker_key_rect(9).unwrap();
     let pos = Pos2::new(x + w / 2.0, y + hh / 2.0);
@@ -3511,6 +3519,159 @@ fn a_drag_moves_the_tempo() {
     h.drag("transport.tempo", -600.0);
     h.calls(2);
     assert_eq!(tempo(&mut h).0, 20_000);
+}
+
+/// (this fork) A key of the picker chooses the next bar's cell, the picker stays under the
+/// pointer, the bars go on with it.
+#[test]
+fn the_picker_goes_on_to_the_next_bar() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.press_cell(1, 13, Modifiers::NONE);
+    h.frame(vec![]);
+    let at = h.app.picker_rect();
+    let click = |h: &mut Harness, p: u8| {
+        let (x, y, w, hh) = h.app.picker_key_rect(p).unwrap();
+        h.click_at(Pos2::new(x + w / 2.0, y + hh / 2.0));
+        h.calls(2);
+    };
+    let start = h.app.panel.transport.start;
+    for (i, p) in [4, 5, 5, 6].into_iter().enumerate() {
+        click(&mut h, p);
+        assert_eq!(h.app.chosen_cells(), Some((1, vec![14 + i])));
+        assert_eq!(h.app.picker_rect(), at, "it stays");
+        assert_eq!(h.app.undo.len(), i + 1);
+        h.wait();
+    }
+    let e = EMPTY;
+    assert_eq!(h.engine_cells(1, 18)[12..], [e, 4, 5, 5, 6, e]);
+    assert_eq!(
+        h.app.arranger_view().left,
+        2,
+        "bar 18 is the last one shown"
+    );
+    assert_eq!(h.app.panel.transport.start, start);
+    // the delete key stays
+    h.delete();
+    h.calls(2);
+    assert_eq!(h.app.chosen_cells(), Some((1, vec![17])));
+    // a clicked cell has it under it again
+    h.press_cell(1, 3, Modifiers::NONE);
+    h.frame(vec![]);
+    assert_ne!(h.app.picker_rect(), at);
+}
+
+/// (this fork) A drag on any display moves it, one step of Undo; the song's show nothing in the
+/// pattern mode and take none.
+#[test]
+fn a_drag_moves_every_display() {
+    let mut h = Harness::new_song();
+    h.calls(2);
+    let drag = |h: &mut Harness, id: &str, dy: f32| {
+        h.wait();
+        let p = Harness::center(id);
+        h.move_to(p);
+        h.down(Modifiers::NONE);
+        for k in [0.5, 1.5, 1.0] {
+            h.move_to(p + Vec2::new(0.0, k * dy));
+            h.calls(1);
+        }
+        h.up();
+        h.calls(2);
+    };
+    let of = |h: &Harness, id: &str| h.app.panel.display(id);
+    for id in ["bar", "loop_start", "loop_length"] {
+        let id = format!("transport.{id}");
+        drag(&mut h, &id, -12.0);
+        assert_eq!(of(&h, &id), None);
+    }
+    assert_eq!(h.app.undo.len(), 0);
+    let (was, p) = (of(&h, "pattern1.steps").unwrap(), "pattern1.steps");
+    assert_eq!(was, 16);
+    drag(&mut h, p, 20.0);
+    assert_eq!((of(&h, p), h.app.undo.len()), (Some(11), 1));
+    drag(&mut h, p, -8.0);
+    assert_eq!((of(&h, p), h.app.undo.len()), (Some(13), 2));
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(of(&h, p), Some(11));
+    drag(&mut h, p, 400.0);
+    assert_eq!(of(&h, p), Some(1));
+    for (row, id) in ["pattern2", "pattern3", "pattern4"].iter().enumerate() {
+        let id = format!("{id}.steps");
+        drag(&mut h, &id, 16.0);
+        assert_eq!(of(&h, &id), Some(12), "row {}", row + 1);
+    }
+    // a quick one, whose moves come with the release
+    h.wait();
+    let at = Harness::center("pattern2.steps");
+    h.move_to(at);
+    h.down(Modifiers::NONE);
+    let pos = at - Vec2::new(0.0, 8.0);
+    h.frame(vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    h.calls(2);
+    assert_eq!(of(&h, "pattern2.steps"), Some(14));
+    // the effects', each in the last slot
+    for (fx, id, per, one) in [
+        ("delay", "delay.steps", 4.0, 1),
+        ("pcf", "pcf.pattern", 4.0, 1),
+        ("cho", "cho.type", 6.0, 1),
+        ("fla", "fla.type", 6.0, 1),
+        ("pha", "pha.stages", 6.0, 2),
+        ("rvrb", "rvrb.type", 6.0, 1),
+    ] {
+        let k = orb_ui::model::FX_KINDS.iter().position(|&f| f == fx);
+        let k = k.unwrap() as u8;
+        match h.app.panel.slot_of(k, 0) {
+            Some(3) => {}
+            Some(s) => h.app.panel.swap_slots(s, 3),
+            None => h.app.panel.put_slot(3, k),
+        }
+        h.calls(2);
+        h.wait();
+        let was = of(&h, id).unwrap();
+        let n = h.app.undo.len();
+        // up, where it can
+        let c = layout::controls().into_iter().find(|c| c.id == id).unwrap();
+        let y = c.y + h.app.panel.slot_dy(&c.section, c.name());
+        let p = Pos2::new(c.x + c.w / 2.0, y + c.h / 2.0);
+        h.move_to(p);
+        h.down(Modifiers::NONE);
+        h.move_to(p - Vec2::new(0.0, per));
+        h.calls(1);
+        let up = of(&h, id) != Some(was);
+        let way = if up { 1 } else { -1 };
+        h.move_to(p - Vec2::new(0.0, 2.0 * per * way as f32));
+        h.up();
+        h.calls(2);
+        assert_eq!(of(&h, id), Some(was + way * 2 * one), "{id}");
+        assert_eq!(h.app.undo.len(), n + 1, "{id}");
+        h.app.undo();
+        h.calls(2);
+        assert_eq!(of(&h, id), Some(was), "{id}");
+    }
+    // the song's
+    h.click_mode(1);
+    h.calls(2);
+    drag(&mut h, "transport.loop_start", -12.0);
+    assert_eq!(of(&h, "transport.loop_start"), Some(4));
+    assert_eq!(h.snap().loop_start, 3 * 768);
+    let was = of(&h, "transport.loop_length").unwrap();
+    drag(&mut h, "transport.loop_length", -8.0);
+    assert_eq!(of(&h, "transport.loop_length"), Some(was + 2));
+    drag(&mut h, "transport.bar", -40.0);
+    assert_eq!(of(&h, "transport.bar"), Some(11));
+    drag(&mut h, "transport.bar", 400.0);
+    assert_eq!(of(&h, "transport.bar"), Some(1));
 }
 
 /// (this fork) Near the middle of a line between two points its square bends it, a double click
@@ -3719,9 +3880,10 @@ fn quick_clicks_in_the_arranger() {
     let mut h = Harness::new_song();
     h.click_mode(2);
     h.calls(2);
-    for (row, bar) in [(2, 0), (2, 5), (2, 15), (1, 3)] {
+    for (row, bar) in [(2, 0), (2, 5), (1, 3)] {
         h.put(row, bar, 4);
     }
+    h.app.arrange(2, 15, &[4]);
     h.calls(2);
     for c in 1..=2 {
         h.app.panel.press(&format!("mixer{c}.solo"), 0.0);

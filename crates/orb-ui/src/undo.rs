@@ -6,9 +6,9 @@
 //! history).
 //!
 //! A frame with input keeps the state from before it ([`State`]); at the frame's end a state
-//! that differs is one step of the history, but a knob's or a fader's drag (or a held
-//! arrow of the tempo or the loop) is one step however long it takes. Undo and Redo send the engine
-//! only what differs, as the controls' own changes would, so a song that plays goes on.
+//! that differs is one step of the history, but a knob's, a fader's or a display's drag (or a
+//! held arrow of the tempo or the loop) is one step however long it takes. Undo and Redo send the
+//! engine only what differs, as the controls' own changes would, so a song that plays goes on.
 
 use eframe::egui::{self, Ui};
 use orb_engine::step_own::StepOwn;
@@ -139,7 +139,7 @@ impl History {
         }
     }
 
-    /// A press on the automation's lines: what it changes is a step of its own.
+    /// A press on the automation's lines, or on a display: what it changes is a step of its own.
     pub(crate) fn drawing(&mut self) {
         self.group = None;
     }
@@ -256,6 +256,11 @@ impl App {
         } else if self.notes_drag() {
             // a drag in the notes' window (notes.rs)
             Some(NOTES.to_string())
+        } else if let Some(id) = self.panel.held.as_ref()
+            && self.panel.display(id).is_some()
+        {
+            // a drag on a display
+            Some(id.clone())
         } else {
             one
         };
