@@ -3,18 +3,18 @@
 //! the logo.
 //!
 //! A row per machine (the 303s, the 808, the 909), then the four effects slots and the master,
-//! four rows at a time, each with its icon and its name; a column per bar, sixteen at a time. A
-//! run of cells with the same pattern is joined, the first shown has the name. A machine's cell
-//! holds the pattern its bar plays; an empty one is silent: the machine is off there (its track's
-//! ENABLED is 0, the PATTERN sections' on lights follow the bars and take no clicks here). The
-//! effects' and the master's rows have no patterns; they are the automation's.
+//! four rows at a time, each with its icon (automation's button, green while its row is zoomed), a
+//! green lamp when the song moves something of the row's, and its name; a column per bar, sixteen
+//! at a time. A run of cells with the same pattern is joined, the first shown has the name. A
+//! machine's cell holds the pattern its bar plays; an empty one is silent: the machine is off there
+//! (its track's ENABLED is 0, the PATTERN sections' on lights follow the bars and take no clicks
+//! here). The effects' and the master's rows have no patterns; they are the automation's.
 //!
 //! - A click on a cell opens the picker under the grid: the 32 patterns, the ones with something in
 //!   them white, the others gray, the cell's green. A press on one puts it into the cell. It stays
 //!   open, whatever is done beside it, until its CLOSE (or Escape).
-//! - The machine with the focus is the chosen one: its icon is green. A click on one of its cells
-//!   chooses it; an open picker is always the chosen machine's, also when it is chosen elsewhere on
-//!   the panel.
+//! - The machine with the focus is the chosen one. A click on one of its cells chooses it; an open
+//!   picker is always the chosen machine's, also when it is chosen elsewhere on the panel.
 //! - A click on a cell is also where the song starts to play ([`crate::model::Transport::start`]):
 //!   stopped, the position goes there; playing, it plays on, and Stop goes there. Stop again goes
 //!   to the song's start, as ever.
@@ -24,8 +24,9 @@
 //! - The brackets are the loop, amber while LOOP is on. A drag of one moves it to another bar's
 //!   edge, at least a bar from the other. The zoomed view only shows them.
 //! - A click on a machine's name chooses the machine.
-//! - A drag from a cell with a pattern repeats it over the cells it crosses, a Shift drag empties
-//!   them.
+//! - Near the left and the right end of a pattern (of a run of it) an arrow shows: a drag from
+//!   there repeats it over the cells it crosses, that way, until the release. A drag from its
+//!   middle is a click. A Shift drag, from anywhere, empties the cells.
 //! - A click on a row's icon, or a double click on one of its cells (on an effect's lane), zooms:
 //!   three bars, that one in the middle (the song's first bar at the left), their sixteen steps
 //!   each, and the row's parameters a song can move (`automation.rs`) in a list at the left. A
@@ -81,11 +82,18 @@ const ROW_DY: f32 = 11.0;
 const CELL_H: f32 = 10.0;
 const HEAD_X: f32 = 284.0;
 const HEAD_W: f32 = 12.0;
+/// A row's lamp: its middle, its radius.
+const LAMP_X: f32 = 299.0;
+const LAMP_R: f32 = 1.0;
 /// The names' middle.
 const NAME_X: f32 = 312.5;
 const CELL_X: f32 = 330.0;
 const CELL_DX: f32 = 17.0;
 const CELL_W: f32 = 16.0;
+/// How far from a pattern's end a drag repeats it, and the arrow there: how far its tip is from
+/// the end, how long and how high it is.
+const END_HIT: f32 = 4.0;
+const ARROW: (f32, f32, f32) = (1.0, 2.4, 5.0);
 /// The bars' scrollbar (its thumb's smallest width) and the rows'.
 const HBAR: (f32, f32, f32, f32) = (330.0, 47.0, 271.0, 2.0);
 const HTHUMB: f32 = 24.0;
@@ -169,6 +177,13 @@ pub fn name(p: u8) -> String {
     format!("{}{}", char::from(b'A' + p / 8), p % 8 + 1)
 }
 
+/// A pattern's left or right end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Left,
+    Right,
+}
+
 /// What a press on the grid does until its release.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grab {
@@ -178,8 +193,10 @@ enum Grab {
         from: usize,
         to: usize,
         value: u8,
-        /// A press without Shift on an empty cell: its drag does nothing.
+        /// A press without Shift on an empty cell or a pattern's middle: its drag does nothing.
         click: bool,
+        /// The pattern's end it is from: the way the drag goes.
+        end: Option<End>,
         /// With Shift, with Cmd (Ctrl): without a drag it chooses more cells.
         shift: bool,
         command: bool,
@@ -223,6 +240,8 @@ pub struct Arranger {
     pub pick: Option<(usize, usize)>,
     more: BTreeSet<usize>,
     grab: Option<Grab>,
+    /// The end of a pattern the pointer is at, or drags: its row and bar.
+    pub arrow: Option<(usize, usize, End)>,
     /// The cell (or a lane's bar) clicked last and when, for a double click.
     clicked: Option<(usize, usize, f64)>,
     /// The wheel's movement not shown yet: bars, rows.
@@ -500,10 +519,14 @@ impl App {
         self.arranger.lane_focus = self.panel.focus;
     }
 
+    /// The parameters of row `row`.
+    pub fn row_params(&self, row: usize) -> Vec<Param> {
+        params(row, &self.panel.slots, self.panel.comp_id)
+    }
+
     /// The zoomed row's parameters.
     pub fn lane_params(&self) -> Vec<Param> {
-        let p = &self.panel;
-        params(self.arranger.lane, &p.slots, p.comp_id)
+        self.row_params(self.arranger.lane)
     }
 
     /// The zoomed row's chosen parameter.
@@ -914,6 +937,10 @@ impl App {
         if over.is_some() || matches!(self.arranger.grab, Some(Grab::Loop { .. })) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
+        // a pattern's end: the arrow
+        let m = ui.input(|i| i.modifiers);
+        let at = r.hover_pos().map(|p| view.to_panel(p));
+        self.arranger.arrow = self.arrow_at(at, m.shift, m.command || m.ctrl);
         self.paint_arranger(ui, view);
         self.picker(ui, view);
     }
@@ -1002,17 +1029,25 @@ impl App {
                 from,
                 value,
                 click,
+                end,
                 shift,
                 command,
                 ..
             }) => {
-                let to = if click { from } else { self.cell_at(p).1 };
+                let at = self.cell_at(p).1;
+                let to = match end {
+                    _ if click => from,
+                    Some(End::Left) => at.min(from),
+                    Some(End::Right) => at.max(from),
+                    None => at,
+                };
                 self.arranger.grab = Some(Grab::Cells {
                     row,
                     from,
                     to,
                     value,
                     click,
+                    end,
                     shift,
                     command,
                 });
@@ -1093,6 +1128,7 @@ impl App {
                 click,
                 shift,
                 command,
+                ..
             }) => {
                 if command {
                     self.arranger.clicked = None;
@@ -1210,14 +1246,71 @@ impl App {
         }
         let held = *self.cells(row).get(bar)?;
         let value = if shift { EMPTY } else { held };
+        let end = (!shift && !command).then(|| self.end_at(p)).flatten();
         Some(Grab::Cells {
             row,
             from: bar,
             to: bar,
             value,
-            click: command || (!shift && held == EMPTY),
+            click: command || (!shift && end.is_none()),
+            end,
             shift,
             command,
+        })
+    }
+
+    /// The end of a pattern that is at `p` of the grid, of a run's cells the first's left and the
+    /// last's right one.
+    fn end_at(&self, p: Pos2) -> Option<End> {
+        let (row, bar) = self.cell_at(p);
+        let cells = self.cells(row);
+        let held = *cells.get(bar).filter(|c| **c != EMPTY)?;
+        let same = |b: Option<usize>| b.and_then(|b| cells.get(b)) == Some(&held);
+        let x = p.x - CELL_X - CELL_DX * (bar - self.arranger.left) as f32;
+        if x < END_HIT && !same(bar.checked_sub(1)) {
+            return Some(End::Left);
+        }
+        (x >= CELL_W - END_HIT && !same(Some(bar + 1))).then_some(End::Right)
+    }
+
+    /// The end of a pattern the pointer is at (`p`, over the grid), or drags.
+    fn arrow_at(&self, p: Option<Pos2>, shift: bool, command: bool) -> Option<(usize, usize, End)> {
+        let (row, bar, end) = match self.arranger.grab {
+            Some(Grab::Cells { row, to, end, .. }) => (row, to, end?),
+            Some(_) => return None,
+            None => {
+                let at = p.filter(|_| self.arranger.zoom.is_none())?;
+                match self.grab_at(at, shift, command)? {
+                    Grab::Cells { row, to, end, .. } => (row, to, end?),
+                    _ => return None,
+                }
+            }
+        };
+        Some((row, bar, end))
+    }
+
+    /// Whether the song moves something of row `row`'s (its lamp): a parameter of its list has
+    /// points, or changes that were recorded.
+    pub fn row_moves(&self, row: usize) -> bool {
+        let Some(link) = &self.link else {
+            return false;
+        };
+        let keys: Vec<(usize, LaneKey)> = self
+            .row_params(row)
+            .iter()
+            .map(|p| (p.device as usize, (p.device.id(), p.ctrl)))
+            .collect();
+        let pointed = |k: &LaneKey| link.lanes().get(k).is_some_and(|l| !l.points.is_empty());
+        if keys.iter().any(|(_, k)| pointed(k)) {
+            return true;
+        }
+        let mut tracks = link.loaded_tracks().iter().enumerate();
+        tracks.any(|(d, events)| {
+            let mut own = [false; 256];
+            for (_, k) in keys.iter().filter(|(i, _)| *i == d) {
+                own[k.1 as usize] = true;
+            }
+            events.iter().any(|e| e.tick > 0 && own[e.ctrl as usize])
         })
     }
 
@@ -1346,16 +1439,16 @@ impl App {
             let fade = |c: Color32| if on { c } else { c.lerp_to_gamma(BG, 0.65) };
             let head = view.rect(HEAD_X, y, HEAD_W, CELL_H);
             let zoomed = self.arranger.zoom.is_some();
-            let chosen = if zoomed {
-                row == self.arranger.lane
-            } else {
-                row < 4 && row == self.panel.focus
-            };
+            let chosen = zoomed && row == self.arranger.lane;
             let fill = if chosen { CHOSEN } else { fade(color(row)) };
             p.rect_filled(head, round(2.0), fill);
             paint_icon(ui, view, y, if chosen { WHITE } else { ICON });
             if zoomed {
                 continue;
+            }
+            if self.row_moves(row) {
+                let at = view.rect(LAMP_X, y, 0.0, CELL_H).center();
+                p.circle_filled(at, LAMP_R * k, CHOSEN);
             }
             let at = view.rect(NAME_X, y, 0.0, CELL_H).center();
             let name_of = match row {
@@ -1410,6 +1503,23 @@ impl App {
                         let n = name(cell);
                         paint_word(ui, rect.center(), Align2::CENTER_CENTER, &n, 5.4, LABEL, k);
                     }
+                }
+                if let Some((_, _, end)) =
+                    (self.arranger.arrow).filter(|a| (a.0, a.1) == (row, bar))
+                {
+                    let (tip, long, high) = ARROW;
+                    let (tip, base) = match end {
+                        End::Left => (x + tip, x + tip + long),
+                        End::Right => (x + CELL_W - tip, x + CELL_W - tip - long),
+                    };
+                    let mid = y + CELL_H / 2.0;
+                    let t = [
+                        (tip, mid),
+                        (base, mid - high / 2.0),
+                        (base, mid + high / 2.0),
+                    ];
+                    let t = t.map(|(x, y)| view.rect(x, y, 0.0, 0.0).min).to_vec();
+                    p.add(egui::Shape::convex_polygon(t, LABEL, Stroke::NONE));
                 }
                 let pick = self.arranger.pick;
                 let menu = self.cell_menu();
@@ -1710,12 +1820,12 @@ impl App {
     }
 }
 
-/// The curve sign on a row's header, the row at `y`.
+/// The curve sign on a row's header, the row at `y` (`SVG FILES/ARRANGER/arranger automation
+/// buttons.svg`).
 fn paint_icon(ui: &Ui, view: &View, y: f32, color: Color32) {
     let p = ui.painter();
-    let at = |x: f32, dy: f32| view.rect(HEAD_X + x, y + dy, 0.0, 0.0).min;
-    let dots = [at(2.5, 5.5), at(3.5, 2.5), at(6.5, 5.5), at(7.5, 2.5)];
-    let dots = dots.map(|d| d + Vec2::new(1.0, 1.0) * view.scale);
+    let dots = [(3.5, 6.5), (5.5, 3.5), (8.5, 5.5)];
+    let dots = dots.map(|(x, dy)| view.rect(HEAD_X + x, y + dy, 0.0, 0.0).min);
     p.line(dots.to_vec(), Stroke::new(0.6 * view.scale, color));
     for d in dots {
         p.circle_filled(d, view.scale, color);

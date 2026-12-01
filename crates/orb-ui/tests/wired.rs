@@ -2243,6 +2243,12 @@ impl Harness {
         Pos2::new(x + w / 2.0, y + hh / 2.0)
     }
 
+    /// The place of the left or the right end of a cell.
+    fn cell_end(&self, row: usize, bar: usize, right: bool) -> Pos2 {
+        let (x, y, w, hh) = self.app.cell_rect(row, bar).unwrap();
+        Pos2::new(x + if right { w - 1.5 } else { 1.5 }, y + hh / 2.0)
+    }
+
     fn press_cell(&mut self, row: usize, bar: usize, mods: Modifiers) {
         let p = self.cell(row, bar);
         self.move_to(p);
@@ -2335,7 +2341,7 @@ fn the_arranger_sets_repeats_and_empties_cells() {
     assert!(!on.contains(h.cell(3, 1)));
     // a drag repeats, one step
     h.wait();
-    let (a, b) = (h.cell(2, 1), h.cell(2, 5));
+    let (a, b) = (h.cell_end(2, 1, true), h.cell(2, 5));
     h.move_to(a);
     h.down(Modifiers::NONE);
     h.move_to(h.cell(2, 3));
@@ -2952,6 +2958,207 @@ fn an_lfo_moves_around_the_points() {
     assert!(engine_knob(&mut h, "tb303_1.cutoff").abs_diff(line) <= 3);
 }
 
+/// (this fork) An arrow shows near the ends of a pattern, of a run its first's left and its last's
+/// right one, and only a drag from there repeats it, that way. The middle takes clicks.
+#[test]
+fn a_pattern_is_repeated_from_its_ends() {
+    use orb_ui::arranger::End;
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    for (bar, p) in [(4, 3), (5, 3), (6, 3), (9, 8)] {
+        h.put(1, bar, p);
+    }
+    h.key(egui::Key::Escape);
+    let arrow = |h: &mut Harness, p: Pos2| {
+        h.move_to(p);
+        h.frame(vec![]);
+        h.app.arranger_view().arrow
+    };
+    for bar in 3..=10 {
+        for x in 0..32 {
+            let (cx, cy, w, hh) = h.app.cell_rect(1, bar).unwrap();
+            let dx = x as f32 * w / 32.0;
+            let left = dx < 4.0 && [4, 9].contains(&bar);
+            let right = dx >= 12.0 && [6, 9].contains(&bar);
+            // (a loop's bracket is before them)
+            let p = Pos2::new(cx + dx, cy + hh / 2.0);
+            let near = |x: Option<f32>| x.is_some_and(|x| (x - p.x).abs() <= 2.0);
+            let want = match (left, right) {
+                _ if near(h.app.bracket_x(false)) || near(h.app.bracket_x(true)) => None,
+                (true, _) => Some((1, bar, End::Left)),
+                (_, true) => Some((1, bar, End::Right)),
+                _ => None,
+            };
+            assert_eq!(arrow(&mut h, p), want, "bar {bar}, {dx}");
+        }
+    }
+    // not with Shift or Cmd, which do something else, nor in the zoomed view
+    let p = h.cell_end(1, 9, true);
+    for mods in [Modifiers::SHIFT, Modifiers::COMMAND] {
+        h.move_to(p);
+        h.frame_mods(vec![], mods);
+        assert_eq!(h.app.arranger_view().arrow, None);
+    }
+    h.app.zoom(1, 9);
+    assert_eq!(arrow(&mut h, p), None);
+    h.app.unzoom();
+    assert!(arrow(&mut h, p).is_some());
+    let away = h.cell(1, 2);
+    assert_eq!(arrow(&mut h, away), None);
+    h.calls(2);
+    let before = h.cells(1, 12);
+    let drag = |h: &mut Harness, from: Pos2, to: &[usize]| {
+        h.wait();
+        let steps = h.app.undo.len();
+        h.move_to(from);
+        h.down(Modifiers::NONE);
+        for &b in to {
+            let p = h.cell(1, b);
+            h.move_to(p);
+        }
+        let arrow = h.app.arranger_view().arrow;
+        assert_eq!(h.engine_cells(1, 12), before, "only at the release");
+        h.up();
+        h.calls(2);
+        let now = h.cells(1, 12);
+        assert_eq!(h.engine_cells(1, 12), now);
+        if now != before {
+            assert_eq!(h.app.undo.len(), steps + 1, "one step");
+            h.app.undo();
+            h.calls(2);
+            assert_eq!(h.cells(1, 12), before);
+        }
+        h.key(egui::Key::Escape);
+        (now, arrow)
+    };
+    let with = |bars: std::ops::RangeInclusive<usize>, p: u8| {
+        let mut c = before.clone();
+        c[bars].fill(p);
+        c
+    };
+    let (l, r) = (h.cell_end(1, 9, false), h.cell_end(1, 9, true));
+    let (first, last) = (h.cell_end(1, 4, false), h.cell_end(1, 6, true));
+    // to the right, to the left, over others; back before the release
+    let got = drag(&mut h, r, &[10, 11]);
+    assert_eq!(got, (with(9..=11, 8), Some((1, 11, End::Right))));
+    let got = drag(&mut h, l, &[8, 6, 5]);
+    assert_eq!(got, (with(5..=9, 8), Some((1, 5, End::Left))));
+    assert_eq!(drag(&mut h, last, &[7, 8, 10]).0, with(6..=10, 3));
+    assert_eq!(drag(&mut h, first, &[3, 0]).0, with(0..=4, 3));
+    assert_eq!(drag(&mut h, r, &[11, 10]).0, with(9..=10, 8));
+    assert_eq!(drag(&mut h, r, &[11, 9]).0, before);
+    // the other way it does nothing
+    assert_eq!(drag(&mut h, r, &[7, 5]).0, before);
+    assert_eq!(drag(&mut h, l, &[10, 11]).0, before);
+    // from the middle, and from inside the run, neither
+    for p in [
+        h.cell(1, 9),
+        h.cell(1, 5),
+        h.cell_end(1, 5, true),
+        h.cell_end(1, 4, true),
+    ] {
+        assert_eq!(drag(&mut h, p, &[10, 11]), (before.clone(), None));
+    }
+    // a click on an end is a click on the cell, a double one zooms
+    h.wait();
+    h.click_at(r);
+    h.calls(2);
+    assert_eq!(h.app.arranger_view().pick, Some((1, 9)));
+    assert_eq!(h.cells(1, 12), before);
+    h.wait();
+    for _ in 0..2 {
+        h.click_at(r);
+    }
+    assert!(h.app.arranger_view().zoom.is_some());
+}
+
+/// (this fork) A row's lamp: a parameter of its list has points or recorded changes; patterns are
+/// none. Undo, the double click that clears them and a saved song have it so.
+#[test]
+fn a_lamp_shows_the_rows_the_song_moves() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    const NONE: [usize; 0] = [];
+    let rows = |h: &Harness| (0..9).filter(|&r| h.app.row_moves(r)).collect::<Vec<_>>();
+    assert_eq!(rows(&h), NONE);
+    for row in 0..4 {
+        h.put(row, 0, 0);
+        h.put(row, 3, 9);
+    }
+    h.key(egui::Key::Escape);
+    h.click("transport.stop");
+    h.calls(2);
+    assert_eq!(rows(&h), NONE, "patterns are none");
+    // a point of every row's parameters, one by one, also one at the song's start
+    for row in 0..9 {
+        for i in 0..h.app.row_params(row).len() {
+            for tick in [768, 0].into_iter().take(if i == 0 { 2 } else { 1 }) {
+                h.app.zoom(row, 0);
+                h.app.choose_param(i);
+                let value = h.app.lane_param().unwrap().max;
+                let point = orb_ui::automation::Point {
+                    tick,
+                    value,
+                    shape: orb_ui::automation::Shape::Line(0),
+                };
+                h.frame(vec![]);
+                h.app.set_points(&[point]);
+                h.calls(1);
+                if h.app.points().is_empty() {
+                    continue;
+                }
+                assert_eq!(rows(&h), [row], "row {row}, {i}");
+                h.app.clear_param();
+                h.calls(1);
+                assert_eq!(rows(&h), NONE, "row {row}, {i}");
+            }
+        }
+    }
+    h.app.unzoom();
+    h.calls(2);
+    // recorded
+    h.click("transport.record");
+    h.click("transport.play");
+    h.calls(20);
+    h.drag("tb303_2.cutoff", 20.0);
+    h.calls(20);
+    h.click("transport.stop");
+    h.calls(3);
+    assert_eq!(rows(&h), [1]);
+    // taken away in the list, and back with Undo
+    h.app.zoom(1, 0);
+    h.app.choose_param(1);
+    h.frame(vec![]);
+    h.app.clear_param();
+    h.calls(3);
+    assert_eq!(rows(&h), NONE);
+    h.app.unzoom();
+    h.frame(vec![]);
+    h.app.undo();
+    h.calls(3);
+    assert_eq!(rows(&h), [1]);
+    h.app.redo();
+    h.calls(3);
+    assert_eq!(rows(&h), NONE);
+    h.app.undo();
+    h.calls(3);
+    // the song kept in a file has it
+    let bytes = h.app.song_bytes().unwrap();
+    let dir = std::env::temp_dir().join(format!("orb-lamp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.rbs");
+    std::fs::write(&file, bytes).unwrap();
+    let song = orb_ui::session::load_song(&file).unwrap();
+    let mut h = Harness::new();
+    let link = h.app.link.as_mut().unwrap();
+    link.load(&song, Some(samples()), &mut h.app.panel).unwrap();
+    h.calls(2);
+    assert_eq!(rows(&h), [1]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// (this fork) The picker stays open until its CLOSE: after a drag (then it is the dragged
 /// cell's, which a key sets), a Shift drag, the wheel and a press elsewhere on the panel. A drag
 /// with no picker opens none, nor does a double click on a cell.
@@ -2963,7 +3170,7 @@ fn the_picker_stays_open_until_close() {
     h.put(1, 2, 5);
     let drag = |h: &mut Harness, row: usize, from: usize, to: usize, mods: Modifiers| {
         h.wait();
-        let (a, b) = (h.cell(row, from), h.cell(row, to));
+        let (a, b) = (h.cell_end(row, from, true), h.cell(row, to));
         h.move_to(a);
         h.down(mods);
         h.move_to(b);
@@ -2976,11 +3183,11 @@ fn the_picker_stays_open_until_close() {
     assert_eq!(h.cells(1, 8), [EMPTY, EMPTY, 5, 5, 5, 5, 5, EMPTY]);
     assert_eq!(pick(&h), Some((1, 2)));
     // a drag from another cell: the picker is that one's
-    drag(&mut h, 1, 5, 9, Modifiers::NONE);
-    assert_eq!(pick(&h), Some((1, 5)));
+    drag(&mut h, 1, 6, 9, Modifiers::NONE);
+    assert_eq!(pick(&h), Some((1, 6)));
     let (x, y, w, hh) = h.app.picker_key_rect(9).unwrap();
     h.click_at(Pos2::new(x + w / 2.0, y + hh / 2.0));
-    assert_eq!(h.cells(1, 7), [EMPTY, EMPTY, 5, 5, 5, 9, 5]);
+    assert_eq!(h.cells(1, 8), [EMPTY, EMPTY, 5, 5, 5, 5, 9, 5]);
     drag(&mut h, 1, 8, 9, Modifiers::SHIFT);
     assert_eq!(h.cells(1, 10)[7..], [5, EMPTY, EMPTY]);
     assert!(pick(&h).is_some());
@@ -3014,7 +3221,7 @@ fn the_picker_stays_open_until_close() {
         modifiers: Modifiers::NONE,
     }]);
     h.wait();
-    drag(&mut h, 1, 2, 11, Modifiers::NONE);
+    drag(&mut h, 1, 5, 11, Modifiers::NONE);
     assert_eq!(h.cells(1, 12)[2..], [5; 10]);
     assert_eq!(pick(&h), None);
     h.press_cell(1, 3, Modifiers::NONE);
@@ -3785,7 +3992,7 @@ fn the_song_plays_from_the_cell_clicked() {
     h.press_cell(0, 2, Modifiers::SHIFT);
     h.calls(2);
     h.press_cell(0, 2, Modifiers::SHIFT);
-    let (a, b) = (h.cell(0, 3), h.cell(0, 4));
+    let (a, b) = (h.cell_end(0, 3, true), h.cell(0, 4));
     h.click_mode(1);
     h.click_mode(2);
     h.move_to(a);
