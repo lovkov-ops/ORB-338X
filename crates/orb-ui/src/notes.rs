@@ -1,4 +1,4 @@
-//! This fork: INSERT NOTES, the window of a bass synth's pattern (a right click on an arranger's
+//! This fork: PATTERN EDIT, the window of a bass synth's pattern (a right click on an arranger's
 //! cell or on a pattern button, cell_menu.rs), drawn after the user's mockups (`SVG FILES/INSERT
 //! NOTES`).
 //!
@@ -17,6 +17,11 @@
 //!   wheel moves it by an octave, after a few of its notches.
 //! - SCALE OFF / ON: on, only the notes of the scale have rows (a green dash is where a note that
 //!   is not in it would be). SCALE and KEY are the GENERATE menu's (generate.rs).
+//! - At the top the machine, and its patterns: A to D the bank, 1 to 8 the pattern, as the
+//!   machine's own PATTERN buttons (a press on those does not close the window). In the pattern
+//!   mode they are the same choice, wherever it is made. While the song says what plays (SNG and
+//!   ARR) the window's choose only what is edited, and it stays when the song goes on to another
+//!   pattern; a press of a machine's own button there is the window's pattern too.
 //! - A drag of the top moves the window; CLOSE, Escape and a click anywhere else close it (the
 //!   click does what it does there).
 //!
@@ -61,6 +66,16 @@ const SCALE_AT: (f32, f32, f32, f32) = (8.0, 5.0, 58.0, 16.0);
 const FIELD_AT: [(f32, f32, f32, f32); 2] = [(73.0, 4.0, 85.0, 18.0), (159.0, 4.0, 35.0, 18.0)];
 const ZOOM_AT: (f32, f32, f32, f32) = (8.0, 210.0, 28.0, 46.0);
 const CLOSE_AT: (f32, f32, f32, f32) = (482.0, 3.0, 42.0, 20.0);
+/// The patterns' buttons, the panel's: where the banks' and the patterns' start, how far apart they
+/// are, their top, width and height.
+const BANK_X: f32 = 290.0;
+const PATTERN_X: f32 = 356.0;
+const PICK_DX: f32 = 15.0;
+const PICK_Y: f32 = 4.5;
+const PICK_W: f32 = 14.0;
+const PICK_H: f32 = 15.0;
+/// The middle of the machine's name: the window's.
+const MACHINE_X: f32 = W / 2.0;
 /// The notches of the wheel (and a trackpad's points for one) that move the keyboard an octave;
 /// a wheel that rests this long (seconds) starts again.
 const NOTCHES: f32 = 3.0;
@@ -137,6 +152,12 @@ pub struct Notes {
     pub pattern: u8,
     /// The window's place (panel pixels).
     pub at: Pos2,
+    /// The bank the window's buttons show while the song says what plays, and the one the
+    /// machine's showed at the end of the last frame.
+    bank: u8,
+    pub(crate) bank_seen: u8,
+    /// Whether the song said what plays in the last frame.
+    song: bool,
     /// The middle octave's first note: 0, 12 or 24.
     pub octave: u8,
     pub(crate) grab: Option<Grab>,
@@ -148,6 +169,15 @@ pub struct Notes {
     pub(crate) pressed: Option<((usize, usize), f64)>,
     /// Opened in this frame: the click that opened it is not one on it or beside it.
     fresh: bool,
+}
+
+/// The place of the window's button of bank `i`, of its pattern button `i`.
+fn bank_at(i: usize) -> (f32, f32, f32, f32) {
+    (BANK_X + PICK_DX * i as f32, PICK_Y, PICK_W, PICK_H)
+}
+
+fn pattern_at(i: usize) -> (f32, f32, f32, f32) {
+    (PATTERN_X + PICK_DX * i as f32, PICK_Y, PICK_W, PICK_H)
 }
 
 /// The height of row `row`'s window, and its end line's bottom.
@@ -297,6 +327,9 @@ impl App {
             row,
             pattern,
             at,
+            bank: pattern / 8,
+            bank_seen: self.panel.rows[row].bank,
+            song: self.panel.transport.song_mode,
             octave,
             grab: None,
             last: Pos2::ZERO,
@@ -321,6 +354,97 @@ impl App {
             }
         }
         octave
+    }
+
+    /// The window's pattern is `pattern`.
+    fn turn_notes(&mut self, pattern: u8) {
+        let Some(row) = self.notes.as_ref().map(|n| n.row) else {
+            return;
+        };
+        let octave = if row < 2 {
+            self.notes_octave_of(row, pattern)
+        } else {
+            12
+        };
+        if let Some(n) = &mut self.notes {
+            n.pattern = pattern;
+            n.bank = pattern / 8;
+            n.octave = octave;
+            n.grab = None;
+            n.pressed = None;
+        }
+    }
+
+    /// The window goes to the pattern chosen on the panel: in the pattern mode the machine's,
+    /// while the song says what plays only one that was pressed now.
+    fn follow_pattern(&mut self) {
+        let song = self.panel.transport.song_mode;
+        let Some(n) = &mut self.notes else {
+            return;
+        };
+        let row = n.row;
+        let bank = self.panel.rows[row].bank;
+        if bank != std::mem::replace(&mut n.bank_seen, bank) {
+            n.bank = bank;
+        }
+        let to = if !song {
+            Some(self.panel.rows[row].pattern)
+        } else {
+            // (a panel without an engine keeps its events)
+            let events = self.link.as_ref().map(|_| self.panel.events.iter().rev());
+            events.and_then(|mut e| {
+                e.find_map(|e| match *e {
+                    crate::model::Event::Pattern { row: r, pattern } if r == row => Some(pattern),
+                    _ => None,
+                })
+            })
+        };
+        // a bank shown in the song mode is the machine's again
+        if std::mem::replace(&mut n.song, song) && !song {
+            n.bank = bank;
+        }
+        if let Some(p) = to.filter(|p| *p != n.pattern) {
+            self.turn_notes(p);
+        }
+    }
+
+    /// The bank the window's buttons show.
+    pub fn notes_bank(&self) -> Option<u8> {
+        let n = self.notes.as_ref()?;
+        Some(if self.panel.transport.song_mode {
+            n.bank
+        } else {
+            self.panel.rows[n.row].bank
+        })
+    }
+
+    /// A press on the window's bank `bank`.
+    fn press_notes_bank(&mut self, bank: u8, now: f64) {
+        let Some(n) = &mut self.notes else {
+            return;
+        };
+        if self.panel.transport.song_mode {
+            n.bank = bank;
+        } else {
+            let letter = char::from(b'A' + bank);
+            let id = format!("pattern{}.bank{letter}", n.row + 1);
+            self.panel.press(&id, now);
+        }
+    }
+
+    /// A press on the window's pattern button `i` (0 to 7).
+    fn press_notes_pattern(&mut self, i: u8) {
+        let (Some(bank), Some(row)) = (self.notes_bank(), self.notes.as_ref().map(|n| n.row))
+        else {
+            return;
+        };
+        let pattern = 8 * bank + i;
+        if !self.panel.transport.song_mode {
+            self.panel.choose_pattern(row, pattern);
+        }
+        if self.notes.as_ref().is_some_and(|n| n.pattern != pattern) {
+            self.turn_notes(pattern);
+        }
     }
 
     pub fn close_notes(&mut self) {
@@ -412,6 +536,16 @@ impl App {
 
     pub fn notes_close_rect(&self) -> Option<(f32, f32, f32, f32)> {
         self.in_notes(CLOSE_AT)
+    }
+
+    /// The window's button of bank `i` (0 to 3).
+    pub fn notes_bank_rect(&self, i: usize) -> Option<(f32, f32, f32, f32)> {
+        self.in_notes(bank_at(i))
+    }
+
+    /// The window's pattern button `i` (0 to 7).
+    pub fn notes_pattern_rect(&self, i: usize) -> Option<(f32, f32, f32, f32)> {
+        self.in_notes(pattern_at(i))
     }
 
     pub fn notes_zoom_rect(&self) -> Option<(f32, f32, f32, f32)> {
@@ -536,6 +670,14 @@ impl App {
                 self.press_field(row, field);
                 return None;
             }
+        }
+        if let Some(i) = (0..4).find(|&i| inside(p, bank_at(i))) {
+            self.press_notes_bank(i as u8, now);
+            return None;
+        }
+        if let Some(i) = (0..8).find(|&i| inside(p, pattern_at(i))) {
+            self.press_notes_pattern(i as u8);
+            return None;
         }
         if p.y < TOP {
             return Some(Grab::Window(p.to_vec2()));
@@ -717,6 +859,7 @@ impl App {
         if self.notes.is_none() {
             return;
         }
+        self.follow_pattern();
         let ctx = ui.ctx().clone();
         let free = !self.browsing() && !self.prompting() && !self.error_open();
         if free && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -754,7 +897,7 @@ impl App {
         }
         let fresh = (self.notes.as_mut()).is_some_and(|n| std::mem::take(&mut n.fresh));
         if free && !fresh {
-            if self.notes_left(&ctx, rect.expand(1.5 * view.scale), list) {
+            if self.notes_left(&ctx, view, rect.expand(1.5 * view.scale), list) {
                 self.close_notes();
                 return;
             }
@@ -766,16 +909,37 @@ impl App {
         }
     }
 
+    /// Whether a point of the screen is on the PATTERN buttons of the window's machine.
+    fn on_own_patterns(&self, view: &View, pos: Pos2) -> bool {
+        let Some(n) = &self.notes else {
+            return false;
+        };
+        let section = format!("pattern{}", n.row + 1);
+        let p = view.to_panel(pos);
+        self.ctls.iter().any(|c| {
+            c.section == section
+                && (c.name().starts_with("pattern") || c.name().starts_with("bank"))
+                && inside(p, (c.x, c.y, c.w, c.h))
+        })
+    }
+
     /// Whether a click beside the window (`rect`) and its list closes it.
-    fn notes_left(&self, ctx: &egui::Context, rect: Rect, list: Option<Rect>) -> bool {
+    fn notes_left(&self, ctx: &egui::Context, view: &View, rect: Rect, list: Option<Rect>) -> bool {
         let held = self.notes.as_ref().is_some_and(|n| n.grab.is_some());
+        // its machine's patterns are the window's too
+        let own = |pos: Pos2, b: PointerButton| {
+            b == PointerButton::Primary && self.on_own_patterns(view, pos)
+        };
         let beside = |pos: Pos2| !rect.contains(pos) && !list.is_some_and(|lr| lr.contains(pos));
         !held
             && ctx.input(|i| {
                 i.events.iter().any(|e| match *e {
                     egui::Event::PointerButton {
-                        pos, pressed: true, ..
-                    } => beside(pos),
+                        pos,
+                        button,
+                        pressed: true,
+                        ..
+                    } => beside(pos) && !own(pos, button),
                     _ => false,
                 })
             })
@@ -895,11 +1059,24 @@ impl App {
         p.rect_filled(at((0.0, 0.0, W, h)), round(5.0), Color32::BLACK);
         p.line_segment([pt(4.0, TOP), pt(W - 4.0, TOP)], line(0.6, LINE));
 
-        // the top: the pattern, CLOSE
-        let name = crate::arranger::name(n.pattern);
-        word(W - 56.0, 13.0, right, &name, 7.0, INK);
+        // the top: the machine, its patterns, CLOSE
         let machine = ["303 1", "303 2", "808", "909"][n.row.min(3)];
-        word(W - 84.0, 13.0, right, machine, 7.0, INK);
+        word(MACHINE_X, 13.0, mid, machine, 7.0, INK);
+        let bank = self.notes_bank().unwrap_or(0);
+        for (i, letter) in ["A", "B", "C", "D"].into_iter().enumerate() {
+            let state = if i as u8 == bank { "on" } else { "off" };
+            crate::app::paint_part(ui, &format!("bank_btn_{letter}_{state}"), at(bank_at(i)));
+        }
+        for i in 0..8 {
+            let q = 8 * bank + i as u8;
+            let state = match q == n.pattern {
+                true => "on",
+                false if self.panel.filled[n.row][q as usize] => "off",
+                false => "empty",
+            };
+            let part = format!("pat_btn_{}_{state}", i + 1);
+            crate::app::paint_part(ui, &part, at(pattern_at(i)));
+        }
         word(W - 10.0, 13.0, right, "CLOSE", 7.0, INK);
 
         // the steps' numbers, the one that plays white
@@ -925,7 +1102,7 @@ impl App {
             self.paint_keys(ui, view, &self.notes_rows(), self.notes_mask().is_some());
         } else {
             let left = Align2::LEFT_CENTER;
-            word(10.0, 13.0, left, "INSERT NOTES", 7.0, INK_DIM);
+            word(10.0, 13.0, left, "PATTERN EDIT", 7.0, INK_DIM);
             self.paint_drums(pen);
         }
 

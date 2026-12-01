@@ -4184,7 +4184,7 @@ impl Harness {
         h.put(0, 1, 2);
         h.calls(2);
         h.right_click(0, 1);
-        h.item(Item::InsertNotes);
+        h.item(Item::PatternEdit);
         h.calls(2);
         assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((0, 2)));
         h
@@ -4242,6 +4242,278 @@ fn the_arrangers_menu_cuts_copies_and_pastes_cells() {
     h.app.undo();
     h.calls(2);
     assert_eq!(h.engine_cells(0, 4), [EMPTY, 4, EMPTY, 6]);
+    // DELETE empties the chosen cells, what was copied stays copied
+    h.right_click(0, 2);
+    assert!(!h.app.cell_menu_usable(Item::Delete), "an empty cell");
+    h.key(egui::Key::Escape);
+    h.right_click(0, 1);
+    h.item(Item::Copy);
+    h.key(egui::Key::Escape);
+    h.wait();
+    h.press_cell(0, 1, Modifiers::NONE);
+    h.press_cell(0, 3, Modifiers::COMMAND);
+    h.right_click(0, 3);
+    let steps = h.app.undo.len();
+    h.item(Item::Delete);
+    assert!(h.app.cell_menu().is_none());
+    h.calls(2);
+    let left = [EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, 4, 9, 6];
+    assert_eq!(h.engine_cells(0, 9), left);
+    assert_eq!(h.app.undo.len(), steps + 1);
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(
+        h.engine_cells(0, 9),
+        [EMPTY, 4, EMPTY, 6, EMPTY, EMPTY, 4, 9, 6]
+    );
+    h.right_click(0, 2);
+    h.item(Item::Paste);
+    h.calls(2);
+    assert_eq!(h.engine_cells(0, 4), [EMPTY, 4, 4, 6]);
+}
+
+/// (this fork) DELETE of a pattern, from its button's menu and from the Edit menu: its steps and
+/// what they have of their own, in the engine too; its length and its SHUFFLE stay, as do the other
+/// patterns and what was copied. Undo takes it back.
+#[test]
+fn delete_clears_a_pattern_and_keeps_what_was_copied() {
+    for row in 0..4 {
+        for selected in [true, false] {
+            for edit in [false, true] {
+                if edit && !selected {
+                    continue;
+                }
+                let mut h = Harness::new_song();
+                h.click_mode(0);
+                h.calls(2);
+                let sel = h.app.panel.rows[row].pattern;
+                let p = if selected { sel } else { sel + 2 };
+                let all = |h: &Harness| h.app.link.as_ref().unwrap().patterns()[row].clone();
+                // two patterns with something in them, one with 12 steps and SHUFFLE
+                for q in [p, sel + 4] {
+                    if row < 2 {
+                        let mut steps = [orb_ui::model::Step303::default(); 16];
+                        for (i, s) in steps.iter_mut().enumerate() {
+                            (s.note, s.accent, s.rest) = (i as u8 % 12, i % 3 == 0, i % 4 == 1);
+                        }
+                        h.app.panel.set_pattern_303_at(row, q, steps);
+                    } else {
+                        for s in [0, 5, 15] {
+                            h.app.put_drum_step(row, q, 2, s, 1);
+                            h.app.panel.put_step_own(row, q, s, 2, 5);
+                        }
+                    }
+                }
+                h.app.panel.set_pattern_len(row, p, 12);
+                h.calls(2);
+                let before = all(&h);
+                let own = h.app.panel.pattern_own(row, p);
+                // something copied
+                h.app.pattern_copy_at(row, sel + 4, false);
+                h.frame(vec![]);
+                let steps = h.app.undo.len();
+                if edit {
+                    h.app.panel.focus = row;
+                    let delete = orb_ui::pattern_clip::ClipCmd::Delete;
+                    h.app.command(orb_ui::menu::Cmd::Pattern(delete));
+                } else {
+                    h.right_press(&format!("pattern{}.pattern{}", row + 1, p % 8 + 1));
+                    assert!(h.app.cell_menu_usable(Item::Delete));
+                    h.item(Item::Delete);
+                    assert!(h.app.cell_menu().is_none());
+                }
+                h.calls(2);
+                let size = before.len() / 32;
+                let of = |b: &[u8], q: u8| b[size * q as usize..][..size].to_vec();
+                let now = all(&h);
+                assert_eq!(of(&now, p)[..2], of(&before, p)[..2], "STEPS and SHUFFLE");
+                assert!(of(&now, p)[..2].contains(&12));
+                assert_ne!(of(&now, p), of(&before, p));
+                let blank = of(&before, sel + 6);
+                assert_eq!(of(&now, p)[2..], blank[2..], "row {row}");
+                assert!(h.app.panel.pattern_own(row, p).iter().all(|&o| o == 0));
+                for q in (0..32).filter(|&q| q != p) {
+                    assert_eq!(of(&now, q), of(&before, q), "pattern {q}");
+                }
+                assert_eq!(h.app.panel.rows[row].pattern, sel);
+                if !edit {
+                    assert_eq!(h.app.undo.len(), steps + 1);
+                    h.app.undo();
+                    h.calls(2);
+                    assert_eq!(all(&h), before);
+                    assert_eq!(h.app.panel.pattern_own(row, p), own);
+                }
+                h.app.pattern_paste_at(row, sel + 6, None);
+                h.calls(2);
+                let now = all(&h);
+                assert_eq!(of(&now, sel + 6), of(&now, sel + 4), "what was copied");
+            }
+        }
+    }
+}
+
+/// (this fork) PATTERN EDIT's buttons and the machine's are one choice in the pattern mode, and a
+/// press of the machine's does not close the window.
+#[test]
+fn the_notes_window_and_the_machine_choose_the_same_pattern() {
+    for row in 0..4 {
+        let mut h = Harness::new_song();
+        h.click_mode(0);
+        h.calls(2);
+        let first = h.app.panel.rows[row].pattern;
+        h.right_press(&format!("pattern{}.pattern{}", row + 1, first % 8 + 1));
+        h.item(Item::PatternEdit);
+        h.calls(2);
+        let state = |h: &Harness| {
+            let r = &h.app.panel.rows[row];
+            (
+                h.app.notes().unwrap().pattern,
+                r.pattern,
+                h.app.notes_bank().unwrap(),
+                r.bank,
+            )
+        };
+        assert_eq!(state(&h), (first, first, first / 8, first / 8));
+        // a bank of the window's: shown on both, nothing is chosen yet
+        let bank = |h: &Harness, i: usize| Harness::mid(h.app.notes_bank_rect(i).unwrap());
+        let number = |h: &Harness, i: usize| Harness::mid(h.app.notes_pattern_rect(i).unwrap());
+        let at = bank(&h, 2);
+        h.click_at(at);
+        h.calls(2);
+        assert_eq!(state(&h), (first, first, 2, 2));
+        let at = number(&h, 4);
+        h.click_at(at);
+        h.calls(2);
+        assert_eq!(state(&h), (20, 20, 2, 2));
+        assert_eq!(h.app.panel.focus, row);
+        // what is written goes there
+        let place = if row < 2 {
+            h.note(3, 17)
+        } else {
+            Harness::mid(h.app.drum_rect(2, 3).unwrap())
+        };
+        let all = |h: &Harness| h.app.link.as_ref().unwrap().patterns()[row].clone();
+        let before = all(&h);
+        h.click_at(place);
+        h.calls(2);
+        let now = all(&h);
+        let size = now.len() / 32;
+        let changed: Vec<_> = (0..32)
+            .filter(|q| now[size * q..][..size] != before[size * q..][..size])
+            .collect();
+        assert_eq!(changed, [20], "row {row}");
+        // the machine's own, with the mouse: the window stays and follows
+        h.click(&format!("pattern{}.bankB", row + 1));
+        h.calls(2);
+        assert_eq!(state(&h), (20, 20, 1, 1));
+        h.click(&format!("pattern{}.pattern1", row + 1));
+        h.calls(2);
+        assert_eq!(state(&h), (8, 8, 1, 1));
+        h.move_to(Harness::center(&format!("pattern{}.pattern7", row + 1)));
+        h.tap();
+        h.calls(2);
+        assert_eq!(state(&h), (14, 14, 1, 1));
+        // and as the keys press them
+        h.app
+            .panel
+            .press(&format!("pattern{}.pattern2", row + 1), 0.0);
+        h.calls(2);
+        assert_eq!(state(&h), (9, 9, 1, 1));
+        // the same while it plays
+        h.app.panel.press("transport.play", 0.0);
+        h.calls(20);
+        assert!(h.app.panel.transport.playing && h.app.notes().is_some());
+        let at = number(&h, 7);
+        h.click_at(at);
+        h.calls(20);
+        assert_eq!(state(&h), (15, 15, 1, 1));
+        // another machine's closes it
+        let other = (row + 1) % 4;
+        h.app.close_notes();
+        h.app.open_notes(row, None, 15);
+        h.calls(2);
+        h.app
+            .panel
+            .press(&format!("pattern{}.pattern3", other + 1), 0.0);
+        h.calls(2);
+        assert_eq!(state(&h), (15, 15, 1, 1), "another machine's pattern");
+    }
+}
+
+/// (this fork) While the song says what plays, PATTERN EDIT's buttons choose only what is edited:
+/// nothing is sent, the machine's choice stays. The window stays at its pattern when the song goes
+/// on to another, and goes to one that is pressed on the machine.
+#[test]
+fn the_notes_window_leaves_the_song_its_patterns() {
+    for mode in [1, 2] {
+        for row in 0..4 {
+            let mut h = Harness::new_song();
+            h.click_mode(2);
+            h.calls(2);
+            for (bar, p) in [(0, 1), (1, 10), (2, 1), (3, 10)] {
+                h.put(row, bar, p);
+            }
+            h.key(egui::Key::Escape);
+            h.click_mode(mode);
+            // back to the first bar
+            h.app.panel.press("transport.stop", 0.0);
+            h.calls(4);
+            h.app.open_notes(row, None, 1);
+            h.calls(2);
+            let sel = h.app.panel.rows[row].pattern;
+            let panel_bank = h.app.panel.rows[row].bank;
+            h.take_log();
+            let tracks = h.app.link.as_ref().unwrap().loaded_tracks().to_vec();
+            let at = Harness::mid(h.app.notes_bank_rect(3).unwrap());
+            h.click_at(at);
+            let at = Harness::mid(h.app.notes_pattern_rect(5).unwrap());
+            h.click_at(at);
+            h.calls(2);
+            let edited = |h: &Harness| h.app.notes().map(|n| n.pattern);
+            assert_eq!(edited(&h), Some(29), "mode {mode}, row {row}");
+            assert_eq!(h.app.notes_bank(), Some(3));
+            let r = &h.app.panel.rows[row];
+            assert_eq!((r.pattern, r.bank), (sel, panel_bank));
+            assert_eq!(h.take_log(), [], "nothing is sent");
+            // the song goes through its bars, the window stays, also with REC
+            for id in ["transport.record", "transport.play"] {
+                h.app.panel.press(id, 0.0);
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..400 {
+                h.calls(1);
+                seen.insert(h.app.panel.rows[row].pattern);
+                assert_eq!(edited(&h), Some(29));
+                assert_eq!(h.app.notes_bank(), Some(3));
+                if seen.len() > 1 {
+                    break;
+                }
+            }
+            assert!(seen.contains(&1) && seen.contains(&10), "{seen:?}");
+            // a press in the window while it records
+            let at = Harness::mid(h.app.notes_pattern_rect(0).unwrap());
+            h.click_at(at);
+            h.calls(4);
+            assert_eq!(edited(&h), Some(24));
+            for id in ["transport.stop", "transport.stop"] {
+                h.app.panel.press(id, 0.0);
+                h.calls(4);
+            }
+            let cells = h.engine_cells(row, 4);
+            assert_eq!(cells, [1, 10, 1, 10], "mode {mode}, row {row}");
+            let now = h.app.link.as_ref().unwrap().loaded_tracks().to_vec();
+            assert!(now == tracks, "the song stays as it is");
+            // a bank and a pattern pressed on the machine
+            h.app.panel.press(&format!("pattern{}.bankC", row + 1), 0.0);
+            h.frame(vec![]);
+            assert_eq!((edited(&h), h.app.notes_bank()), (Some(24), Some(2)));
+            h.app
+                .panel
+                .press(&format!("pattern{}.pattern4", row + 1), 0.0);
+            h.frame(vec![]);
+            assert_eq!((edited(&h), h.app.notes_bank()), (Some(19), Some(2)));
+        }
+    }
 }
 
 /// (this fork) The notes' window writes the pattern the cell plays: a press writes a note, a
@@ -4388,7 +4660,7 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
     assert_eq!(h.app.notes_rows().len(), 13);
     // the top moves the window, CLOSE closes it
     let n = h.app.notes().unwrap().at;
-    let top = n + Vec2::new(300.0, 12.0);
+    let top = n + Vec2::new(215.0, 12.0);
     h.sweep(&[
         top,
         top + Vec2::new(0.0, -20.0),
@@ -4590,7 +4862,7 @@ fn the_scale_is_the_same_in_the_rndm_menu_and_the_notes_window() {
 }
 
 /// (this fork) A pattern button's menu copies, cuts and pastes drum patterns that are not
-/// selected, as the engine has them; Undo takes it back. In the song mode INSERT NOTES opens the
+/// selected, as the engine has them; Undo takes it back. In the song mode PATTERN EDIT opens the
 /// pattern and selects nothing.
 #[test]
 fn a_pattern_buttons_menu_takes_patterns_not_selected() {
@@ -4636,7 +4908,7 @@ fn a_pattern_buttons_menu_takes_patterns_not_selected() {
     }
     h.frame(vec![]);
     let steps = h.app.undo.len();
-    h.item(Item::InsertNotes);
+    h.item(Item::PatternEdit);
     h.calls(2);
     let n = h.app.notes().map(|n| n.pattern).unwrap();
     assert_eq!(n, sel + 1);
@@ -4651,7 +4923,7 @@ fn a_pattern_buttons_menu_takes_patterns_not_selected() {
     assert_eq!(h.engine_notes(0, n)[2], None);
 }
 
-/// (this fork) INSERT NOTES of the drum machines: hits, accents, flams and the length go into the
+/// (this fork) PATTERN EDIT of the drum machines: hits, accents, flams and the length go into the
 /// pattern the window is of, as the engine has it; one drag is one step of Undo.
 #[test]
 fn the_drum_machines_notes_window_writes_the_pattern() {
@@ -4675,7 +4947,7 @@ fn the_drum_machines_notes_window_writes_the_pattern() {
             }]);
         }
         h.frame(vec![]);
-        h.item(Item::InsertNotes);
+        h.item(Item::PatternEdit);
         h.calls(2);
         assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 4)));
         let hit = |h: &Harness, inst: usize, step: usize| {
@@ -4762,7 +5034,7 @@ fn the_drum_machines_notes_window_writes_the_pattern() {
     }
 }
 
-/// (this fork) INSERT NOTES of the drum machines: a step's own effects. The rows are the slots'
+/// (this fork) PATTERN EDIT of the drum machines: a step's own effects. The rows are the slots'
 /// effects, for the chosen sound; a click gives the step its own, a drag all of them the same, a
 /// right click takes it away; it goes with the hit. It is heard as the FLIP face's lamp.
 #[test]
@@ -4973,9 +5245,12 @@ fn the_flip_lamps_show_what_the_steps_have() {
         param(&mut h, 5, true);
         assert_eq!(lit(&h), Some(false));
         // another pattern's window: that one's steps
+        h.app.panel.choose_pattern(row, sel + 1);
         open(&mut h, sel + 1);
         assert_eq!(lit(&h), Some(true));
         h.app.close_notes();
+        h.app.panel.choose_pattern(row, sel);
+        h.calls(2);
         assert_eq!(lit(&h), Some(false));
         // a press on the lamp, which is not lit, lights it for every step
         let fx = format!("{dev}f.fx2_1");
@@ -5146,7 +5421,7 @@ fn a_steps_own_goes_with_its_pattern() {
     }
 }
 
-/// (this fork) INSERT NOTES: a click beside the window closes it and does what it does there; a
+/// (this fork) PATTERN EDIT: a click beside the window closes it and does what it does there; a
 /// drag that leaves the window does not.
 #[test]
 fn a_click_beside_the_notes_window_closes_it() {
@@ -5156,7 +5431,7 @@ fn a_click_beside_the_notes_window_closes_it() {
         h.click_mode(0);
         h.calls(2);
         h.right_press(&format!("pattern{}.pattern2", row + 1));
-        h.item(Item::InsertNotes);
+        h.item(Item::PatternEdit);
         h.calls(2);
         assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 1)));
         let end = Harness::mid(h.app.notes_end_rect().unwrap());
@@ -5172,7 +5447,7 @@ fn a_click_beside_the_notes_window_closes_it() {
         // a right click on another pattern's button: its menu
         h.right_press(&format!("pattern{}.pattern5", row + 1));
         assert!(h.app.notes().is_none());
-        h.item(Item::InsertNotes);
+        h.item(Item::PatternEdit);
         h.calls(2);
         assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 4)));
         // PLAY
@@ -5183,7 +5458,7 @@ fn a_click_beside_the_notes_window_closes_it() {
     }
 }
 
-/// (this fork) INSERT NOTES of a drum pattern that is not the selected one, from the arranger and
+/// (this fork) PATTERN EDIT of a drum pattern that is not the selected one, from the arranger and
 /// in the song mode: only that pattern changes.
 #[test]
 fn the_drum_machines_notes_window_writes_a_pattern_not_selected() {
@@ -5206,7 +5481,7 @@ fn the_drum_machines_notes_window_writes_a_pattern_not_selected() {
             }]);
         }
         h.frame(vec![]);
-        h.item(Item::InsertNotes);
+        h.item(Item::PatternEdit);
         h.calls(2);
         assert_eq!(h.app.panel.rows[row].pattern, sel);
         let before = all(&h);
@@ -5223,12 +5498,12 @@ fn the_drum_machines_notes_window_writes_a_pattern_not_selected() {
         h.put(row, 1, 2);
         h.calls(2);
         h.right_click(row, 1);
-        h.item(Item::InsertNotes);
+        h.item(Item::PatternEdit);
         assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 2)));
     }
 }
 
-/// (this fork) INSERT NOTES of the 808: a hit has the sound of the name chosen at the left, LT or
+/// (this fork) PATTERN EDIT of the 808: a hit has the sound of the name chosen at the left, LT or
 /// LC. It is heard as the one the panel's switch gives; a right click lets it follow the switch,
 /// Undo, CUT and PASTE keep it with the pattern.
 #[test]

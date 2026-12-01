@@ -863,6 +863,10 @@ impl App {
             }
             let before = link.recorded_revision();
             link.sync(&mut self.panel);
+            // a bank the song went to is not a press (notes.rs)
+            if let Some(n) = &mut self.notes {
+                n.bank_seen = self.panel.rows[n.row].bank;
+            }
             // a merge of the recording changed the song's tracks: an edit
             self.doc.modified |= link.recorded_revision() != before;
             // The repaint rule (task-153, docs/ui_spec.md section 16): at the meter rate while
@@ -1160,7 +1164,8 @@ impl App {
                     }
                     _ => {}
                 }
-                // a pattern button's menu: CUT, COPY, PASTE, INSERT NOTES (cell_menu.rs)
+                // a pattern button's menu: CUT, COPY, PASTE, DELETE, PATTERN EDIT
+                // (cell_menu.rs)
                 if let Some((row, button)) = pattern_button(&c.id)
                     && r.secondary_clicked()
                     && let Some(p) = r.interact_pointer_pos()

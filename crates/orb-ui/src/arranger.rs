@@ -40,7 +40,7 @@
 //!   line through the pointer's height, a double click on it straightens it. So does an Option drag
 //!   up or down, and an Option double click, anywhere on the line. A switch's values do not move in
 //!   between.
-//! - A right click on a machine's cell opens its menu: CUT, COPY, PASTE and INSERT NOTES
+//! - A right click on a machine's cell opens its menu: CUT, COPY, PASTE, DELETE and PATTERN EDIT
 //!   (cell_menu.rs, notes.rs).
 //! - A row that is off (its channel muted, its effect off) is dim.
 //! - The wheel moves the rows up and down, and the bars with Shift or sideways; the bar under the

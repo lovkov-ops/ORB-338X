@@ -1,4 +1,4 @@
-//! This fork: INSERT NOTES of the drum machines, the window of an 808's or a 909's pattern
+//! This fork: PATTERN EDIT of the drum machines, the window of an 808's or a 909's pattern
 //! (notes.rs has the window itself), drawn after the user's mockups (`SVG FILES/INSERT NOTES`).
 //!
 //! At the left the sounds, the chosen one orange; a row of sixteen steps for each. They are the

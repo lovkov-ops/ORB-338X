@@ -6,7 +6,8 @@
 //! A pattern holds its 16 steps (a 303's notes and flags, or a drum machine's 12 instruments),
 //! its length and its shuffle flag. A 303's pattern pastes into either 303; the 808's and the
 //! 909's only into their own machine. Cut is Copy, then the steps are cleared (as the 303's
-//! Clear button does); the length and the shuffle flag stay.
+//! Clear button does); the length and the shuffle flag stay. Delete (of the menus, it has no
+//! shortcut) clears them as Cut does, and what was copied before stays copied.
 //!
 //! The copied pattern is also put on the system clipboard as text ([`PatternClip::to_text`]):
 //! egui sends a Paste event only when the clipboard holds text, and the text lets a pattern go
@@ -47,6 +48,20 @@ pub struct PatternClip {
 }
 
 impl PatternClip {
+    /// The pattern without its steps and what they have of their own.
+    fn emptied(&self) -> Self {
+        let steps = match self.steps {
+            Steps::Bass(_) => Steps::Bass([Step303::default(); 16]),
+            Steps::Tr808(_) => Steps::Tr808([[false; 16]; 12]),
+            Steps::Tr909(_) => Steps::Tr909([[0; 16]; 12]),
+        };
+        Self {
+            steps,
+            own: Vec::new(),
+            ..*self
+        }
+    }
+
     /// Whether it pastes into row `r` (0 and 1 the 303s, 2 the 808, 3 the 909).
     pub fn fits(&self, r: usize) -> bool {
         matches!(
@@ -213,6 +228,12 @@ impl Panel {
     /// Copies the selected pattern of row `r`, then clears its steps.
     pub fn cut_pattern(&mut self, r: usize) -> PatternClip {
         let clip = self.copy_pattern(r);
+        self.clear_pattern(r);
+        clip
+    }
+
+    /// Clears the steps of row `r`'s selected pattern.
+    pub fn clear_pattern(&mut self, r: usize) {
         self.put_pattern_own(r, self.rows[r].pattern, &[]);
         match r {
             0 | 1 => self.press(&format!("tb303_{}.clear", r + 1), 0.0),
@@ -231,7 +252,6 @@ impl Panel {
                 }
             }
         }
-        clip
     }
 
     /// Writes `clip` into the selected pattern of row `r`, sending each change as the panel's
@@ -271,12 +291,13 @@ impl Panel {
     }
 }
 
-/// Which command of the three.
+/// Which command of the four.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipCmd {
     Copy,
     Cut,
     Paste,
+    Delete,
 }
 
 impl App {
@@ -402,20 +423,20 @@ impl App {
             return;
         };
         if cut {
-            let steps = match clip.steps {
-                Steps::Bass(_) => Steps::Bass([Step303::default(); 16]),
-                Steps::Tr808(_) => Steps::Tr808([[false; 16]; 12]),
-                Steps::Tr909(_) => Steps::Tr909([[0; 16]; 12]),
-            };
-            let empty = PatternClip {
-                steps,
-                own: Vec::new(),
-                ..clip.clone()
-            };
-            self.write_pattern(r, p, &empty);
+            self.write_pattern(r, p, &clip.emptied());
         }
         self.clip_text = Some(clip.to_text());
         self.pattern_clip = Some(clip);
+    }
+
+    /// Clears row `r`'s pattern `p`, selected or not; what was copied stays copied.
+    pub fn pattern_delete_at(&mut self, r: usize, p: u8) {
+        self.panel.focus = r;
+        if self.panel.rows[r].pattern == p {
+            self.panel.clear_pattern(r);
+        } else if let Some(clip) = self.pattern_at(r, p) {
+            self.write_pattern(r, p, &clip.emptied());
+        }
     }
 
     /// Paste into row `r`'s pattern `p`, selected or not: `clip`, or the app's own copy.
@@ -437,6 +458,7 @@ impl App {
             ClipCmd::Copy => self.pattern_copy(r, false),
             ClipCmd::Cut => self.pattern_copy(r, true),
             ClipCmd::Paste => self.pattern_paste(r, None),
+            ClipCmd::Delete => self.panel.clear_pattern(r),
         }
     }
 
@@ -448,15 +470,19 @@ impl App {
     }
 }
 
-/// The three items with their shortcuts; the one clicked (the menu closes).
+/// The four items with their shortcuts; the one clicked (the menu closes).
 pub(crate) fn pattern_menu_items(ui: &mut Ui, can_paste: bool) -> Option<ClipCmd> {
     let mut cmd = None;
     for (label, sc, c, on) in [
-        ("Copy Pattern", COPY, ClipCmd::Copy, true),
-        ("Cut Pattern", CUT, ClipCmd::Cut, true),
-        ("Paste Pattern", PASTE, ClipCmd::Paste, can_paste),
+        ("Copy Pattern", Some(COPY), ClipCmd::Copy, true),
+        ("Cut Pattern", Some(CUT), ClipCmd::Cut, true),
+        ("Paste Pattern", Some(PASTE), ClipCmd::Paste, can_paste),
+        ("Delete Pattern", None, ClipCmd::Delete, true),
     ] {
-        let b = egui::Button::new(label).shortcut_text(crate::shortcuts::text(ui.ctx(), &sc));
+        let mut b = egui::Button::new(label);
+        if let Some(sc) = sc {
+            b = b.shortcut_text(crate::shortcuts::text(ui.ctx(), &sc));
+        }
         if ui.add_enabled(on, b).clicked() {
             cmd = Some(c);
             ui.close();

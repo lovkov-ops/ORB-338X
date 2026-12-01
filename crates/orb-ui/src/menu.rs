@@ -104,7 +104,8 @@ pub enum Cmd {
     /// "Play Mod Startup Sound" of the Options menu (the original's Edit > Preferences).
     ToggleStartupSound,
     SetKeyMode(KeyMode),
-    /// The Edit menu (this fork): Copy, Cut or Paste of the focused row's pattern.
+    /// The Edit menu (this fork): Copy, Cut, Paste or Delete of the focused row's
+    /// pattern.
     Pattern(crate::pattern_clip::ClipCmd),
 }
 

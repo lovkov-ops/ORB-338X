@@ -1,18 +1,19 @@
 //! This fork: the right click menu of the arranger's cells and of the PATTERN sections' buttons,
 //! and the CUT, COPY and PASTE of cells.
 //!
-//! A right click on a machine's cell opens a black menu at the pointer: CUT, COPY, PASTE and
-//! INSERT NOTES (notes.rs). It is for the chosen cells when the cell is one of them, else for the
-//! cell alone (it is outlined). A press beside it and Escape close it. (A Mac's Ctrl click, which
-//! is a right click there, chooses one more cell instead: arranger.rs.)
+//! A right click on a machine's cell opens a black menu at the pointer: CUT, COPY, PASTE, DELETE
+//! and PATTERN EDIT (notes.rs). It is for the chosen cells when the cell is one of them, else for
+//! the cell alone (it is outlined). A press beside it and Escape close it. (A Mac's Ctrl click,
+//! which is a right click there, chooses one more cell instead: arranger.rs.)
 //!
-//! On a pattern button (of the shown bank, lit or not, in any mode) it is the pattern's: CUT, COPY
-//! and PASTE are of what is in it (pattern_clip.rs), and it stays as it is which one is selected;
-//! INSERT NOTES selects it in the pattern mode.
+//! On a pattern button (of the shown bank, lit or not, in any mode) it is the pattern's: CUT, COPY,
+//! PASTE and DELETE are of what is in it (pattern_clip.rs), and it stays as it is which one is
+//! selected; PATTERN EDIT selects it in the pattern mode.
 //!
 //! On cells CUT and COPY take the bars' patterns, not what is in the patterns: from the first of
 //! the cells to the last, the ones between that are not chosen left out. PASTE puts them from the
-//! first of the cells on, into the machine they are from. Cmd+X, Cmd+C and Cmd+V (Ctrl) are these
+//! first of the cells on, into the machine they are from. DELETE is CUT, but what was copied before
+//! stays copied. Cmd+X, Cmd+C and Cmd+V (Ctrl) are these
 //! while the picker is open (while cells are chosen), else the pattern's (pattern_clip.rs).
 
 use eframe::egui::{
@@ -29,11 +30,11 @@ use crate::pattern_clip::PatternClip;
 
 /// The menu's size, its items' first top, their height, the line's place, the corners.
 const W: f32 = 112.0;
-const H: f32 = 84.0;
+const H: f32 = 101.0;
 const ITEM_Y: f32 = 4.0;
 const ITEM_DY: f32 = 17.0;
-const LINE_Y: f32 = 58.0;
-const LAST_Y: f32 = 62.0;
+const LINE_Y: f32 = 75.0;
+const LAST_Y: f32 = 79.0;
 const CORNER: f32 = 5.0;
 const TEXT: f32 = 7.4;
 const GRAY: Color32 = Color32::from_gray(0x56);
@@ -47,11 +48,18 @@ pub enum Item {
     Cut,
     Copy,
     Paste,
-    InsertNotes,
+    Delete,
+    PatternEdit,
 }
 
 impl Item {
-    pub const ALL: [Item; 4] = [Item::Cut, Item::Copy, Item::Paste, Item::InsertNotes];
+    pub const ALL: [Item; 5] = [
+        Item::Cut,
+        Item::Copy,
+        Item::Paste,
+        Item::Delete,
+        Item::PatternEdit,
+    ];
 }
 
 /// The open menu: where it is (panel pixels), its row, and its cells' bars and the bar clicked, or
@@ -145,7 +153,7 @@ impl App {
     pub fn cell_menu_rect(&self, item: Item) -> Option<(f32, f32, f32, f32)> {
         let (x, y) = self.cell_menu.as_ref()?.at;
         let dy = match item {
-            Item::InsertNotes => LAST_Y,
+            Item::PatternEdit => LAST_Y,
             i => ITEM_Y + ITEM_DY * i as usize as f32,
         };
         Some((x, y + dy, W, ITEM_DY))
@@ -158,16 +166,16 @@ impl App {
         };
         if m.pattern.is_some() {
             return match item {
-                Item::Cut | Item::Copy => true,
+                Item::Cut | Item::Copy | Item::Delete => true,
                 Item::Paste => self.copied_pattern().is_some_and(|c| c.fits(m.row)),
-                Item::InsertNotes => true,
+                Item::PatternEdit => true,
             };
         }
         let cell = |bar: &usize| self.cells(m.row).get(*bar).copied().unwrap_or(EMPTY);
         match item {
-            Item::Cut | Item::Copy => m.bars.iter().any(|b| cell(b) != EMPTY),
+            Item::Cut | Item::Copy | Item::Delete => m.bars.iter().any(|b| cell(b) != EMPTY),
             Item::Paste => self.cell_clip.as_ref().is_some_and(|c| c.row == m.row),
-            Item::InsertNotes => cell(&m.bar) != EMPTY,
+            Item::PatternEdit => cell(&m.bar) != EMPTY,
         }
     }
 
@@ -184,7 +192,8 @@ impl App {
                 Item::Cut => self.pattern_copy_at(m.row, p, true),
                 Item::Copy => self.pattern_copy_at(m.row, p, false),
                 Item::Paste => self.pattern_paste_at(m.row, p, None),
-                Item::InsertNotes => {
+                Item::Delete => self.pattern_delete_at(m.row, p),
+                Item::PatternEdit => {
                     if !self.panel.transport.song_mode {
                         self.panel.choose_pattern(m.row, p);
                     }
@@ -197,7 +206,8 @@ impl App {
             Item::Cut => self.copy_cells(m.row, &m.bars, true),
             Item::Copy => self.copy_cells(m.row, &m.bars, false),
             Item::Paste => self.paste_cells(m.row, m.bars[0], None),
-            Item::InsertNotes => {
+            Item::Delete => self.put_cells(m.row, &m.bars, EMPTY),
+            Item::PatternEdit => {
                 if let Some(&p) = self.cells(m.row).get(m.bar) {
                     self.open_notes(m.row, Some(m.bar), p);
                 }
@@ -366,11 +376,12 @@ impl App {
                         Item::Cut => ("CUT", Some(&crate::pattern_clip::CUT)),
                         Item::Copy => ("COPY", Some(&crate::pattern_clip::COPY)),
                         Item::Paste => ("PASTE", Some(&crate::pattern_clip::PASTE)),
-                        Item::InsertNotes => ("INSERT NOTES", None),
+                        Item::Delete => ("DELETE", None),
+                        Item::PatternEdit => ("PATTERN EDIT", None),
                     };
                     let color = match i {
                         _ if !on => GRAY,
-                        Item::InsertNotes => GREEN,
+                        Item::PatternEdit => GREEN,
                         _ => INK,
                     };
                     let at = r.left_center() + Vec2::new(10.0 * k, 0.0);

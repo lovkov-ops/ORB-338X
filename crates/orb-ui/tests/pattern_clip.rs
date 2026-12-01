@@ -266,7 +266,7 @@ fn a_right_click_on_a_pattern_button_opens_its_menu_and_selects_nothing() {
     assert_eq!(h.app.panel.rows[1].pattern, 0, "nothing is selected");
     h.click("pattern3.pattern1", PointerButton::Secondary);
     assert!(!h.app.cell_menu_usable(Item::Paste));
-    assert!(h.app.cell_menu_usable(Item::InsertNotes));
+    assert!(h.app.cell_menu_usable(Item::PatternEdit));
     h.frame(vec![esc()]);
     // the keys act on the open menu's pattern, not on the selected one
     h.click("pattern2.pattern5", PointerButton::Secondary);
@@ -284,9 +284,9 @@ fn a_right_click_on_a_pattern_button_opens_its_menu_and_selects_nothing() {
     assert_eq!(h.app.panel.synth[1].patterns[13], empty);
     assert_eq!(h.app.panel.synth[1].patterns[12], bass_steps());
     assert_eq!(h.app.panel.rows[1].pattern, 0);
-    // INSERT NOTES, in the pattern mode: the pattern is selected, the window is its
+    // PATTERN EDIT, in the pattern mode: the pattern is selected, the window is its
     h.click("pattern2.pattern5", PointerButton::Secondary);
-    h.app.choose_cell_item(Item::InsertNotes);
+    h.app.choose_cell_item(Item::PatternEdit);
     h.frame(vec![]);
     assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((1, 12)));
     assert_eq!(h.app.panel.rows[1].pattern, 12);

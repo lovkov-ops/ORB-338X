@@ -784,7 +784,7 @@ fn export_plays_the_flip_faces() {
         "the export differs from orb render's with the mix"
     );
 
-    // a step's own sound (INSERT NOTES) is in the export too
+    // a step's own sound (PATTERN EDIT) is in the export too
     let own: Vec<u16> = (0..32 * 16 * 12)
         .map(|i| if i % 12 == 0 { 0 } else { 1 })
         .collect();
