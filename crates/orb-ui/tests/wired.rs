@@ -3854,6 +3854,28 @@ fn cells_are_marked_and_moved() {
     h.secondary_at(h.cell(1, 4));
     h.frame(vec![]);
     assert!(h.app.cell_menu().is_some());
+    h.key(egui::Key::Escape);
+    // the picker's Empty empties the marked ones, one step of Undo
+    h.app.arrange(1, 2, &[5, 5]);
+    h.app.arrange(2, 3, &[9]);
+    h.calls(2);
+    h.wait();
+    h.click_at(h.cell(1, 8));
+    h.frame(vec![]);
+    assert!(h.app.picker_rect().is_some());
+    h.wait();
+    h.right_drag(a - Vec2::new(4.0, 2.0), b);
+    assert_eq!(h.app.marked_cells(), [(1, 2), (1, 3), (2, 3)]);
+    let n = h.app.undo.len();
+    h.delete();
+    h.calls(2);
+    assert_eq!(h.cells(1, 6), [e, e, e, e, 6, e]);
+    assert_eq!(h.cells(2, 4), [e; 4]);
+    assert_eq!((h.app.marked_cells(), h.app.undo.len()), (&[][..], n + 1));
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(h.cells(1, 6), [e, e, 5, 5, 6, e]);
+    assert_eq!(h.cells(2, 4), [e, e, e, 9]);
 }
 
 /// (this fork) A key of the picker chooses the next bar's cell, the picker stays under the
@@ -5568,9 +5590,12 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
     assert_eq!(range(&h), (12, 24));
     // (the wheel's rest would scroll the list)
     h.wait();
-    // SCALE OFF without a scale opens SCALE's list; the list is the GENERATE menu's
+    // All notes without a scale does nothing; SCALE's list is the GENERATE menu's
     let scale = Harness::mid(h.app.notes_scale_rect().unwrap());
     h.click_at(scale);
+    assert_eq!(h.app.generate_list(), None);
+    assert_eq!(h.app.notes_rows().len(), 13);
+    h.click_at(Harness::mid(h.app.notes_field_rect(Field::Scale).unwrap()));
     assert_eq!(h.app.generate_list(), Some((0, Field::Scale)));
     h.frame(vec![]);
     let (x, y, _, _) = h.app.notes_list_rect().unwrap();
@@ -5583,6 +5608,21 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
     let c = h.app.scale_keys().get(0);
     assert_eq!((c.scale, c.key), (Some(1), Some(0)), "IONIAN, C");
     assert_eq!(h.app.notes_rows().len(), 13);
+    h.click_at(scale);
+    assert_eq!(h.app.notes_rows(), [24, 23, 21, 19, 17, 16, 14, 12]);
+    // a window opened again shows all the notes, one still open stays as it is
+    let pattern = h.app.notes().unwrap().pattern;
+    h.app.open_notes(0, None, pattern);
+    assert_eq!(h.app.notes_rows().len(), 8);
+    h.key(egui::Key::Escape);
+    assert!(h.app.notes().is_none());
+    h.app.open_notes(0, None, pattern);
+    h.frame(vec![]);
+    assert_eq!(h.app.notes_rows().len(), 13);
+    wheel(&mut h, -40);
+    wheel(&mut h, 12);
+    assert_eq!(range(&h), (12, 24));
+    h.wait();
     h.click_at(scale);
     assert_eq!(h.app.notes_rows(), [24, 23, 21, 19, 17, 16, 14, 12]);
     zoom(&mut h, "2X");

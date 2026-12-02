@@ -15,8 +15,10 @@
 //!   no clicks.
 //! - ZOOM: an octave (1X), that octave and half of one above and below it, where there are notes
 //!   (2X), three octaves (3X); the rows share the whole height. The wheel moves them by a key.
-//! - SCALE OFF / ON: on, only the notes of the scale have rows (a green dash is where a note that
-//!   is not in it would be). SCALE and KEY are the GENERATE menu's (generate.rs).
+//! - All notes / Scale only (this fork's words): Scale only, only the notes of the scale have rows
+//!   (a green dash is where a note that is not in it would be). It only shows: before a scale and a
+//!   key are chosen it is gray and does nothing, and a window opens with All notes. SCALE and KEY
+//!   are the GENERATE menu's (generate.rs).
 //! - At the top the machine, and its patterns: A to D the bank, 1 to 8 the pattern, as the
 //!   machine's own PATTERN buttons (a press on those does not close the window). In the pattern
 //!   mode they are the same choice, wherever it is made. While the song says what plays (SNG and
@@ -77,8 +79,9 @@ const PICK_DX: f32 = 15.0;
 const PICK_Y: f32 = 4.5;
 const PICK_W: f32 = 14.0;
 const PICK_H: f32 = 15.0;
-/// The middle of the machine's name: the window's.
-const MACHINE_X: f32 = W / 2.0;
+/// The line after KEY, and the middle of the machine's name: between it and bank A's button.
+const KEY_END: f32 = 194.0;
+const MACHINE_X: f32 = (KEY_END + BANK_X) / 2.0;
 /// A trackpad's points for a notch of the wheel, which moves the keyboard a key; one that rests
 /// this long (seconds) starts again.
 const NOTCH: f32 = 16.0;
@@ -115,7 +118,7 @@ pub const ZOOMS: [&str; 3] = ["1X", "2X", "3X"];
 pub struct Look {
     /// The place of ZOOM.
     pub zoom: usize,
-    /// SCALE ON (only once a scale and its key are chosen).
+    /// Scale only (only once a scale and its key are chosen; a window opens without it).
     pub scale_on: bool,
     /// The 808's sounds whose name was chosen of the two: the alternate one's or not.
     pub alternate: [Option<bool>; 12],
@@ -342,9 +345,13 @@ impl App {
             2 => 52.0,
             _ => 393.0 - height(3),
         };
-        // an open window of the same machine stays where it is
-        let at = (self.notes.as_ref().filter(|n| n.row == row))
-            .map_or(Pos2::new((PANEL_W - W) / 2.0, y), |n| n.at);
+        // an open window of the same machine stays where it is (and as it shows the notes); a
+        // new one shows all of them
+        let open = self.notes.as_ref().filter(|n| n.row == row);
+        if open.is_none() {
+            self.notes_look.scale_on = false;
+        }
+        let at = open.map_or(Pos2::new((PANEL_W - W) / 2.0, y), |n| n.at);
         self.notes = Some(Notes {
             row,
             pattern,
@@ -637,18 +644,13 @@ impl App {
         (step, rows.get(i).copied().unwrap_or(12))
     }
 
-    /// A press on SCALE OFF / ON; before a scale and a key are chosen it opens their lists.
+    /// A press on All notes / Scale only: the other; nothing before a scale and a key are chosen.
     pub fn press_notes_scale(&mut self) {
         let Some(row) = self.notes.as_ref().map(|n| n.row) else {
             return;
         };
-        let c = self.scale_keys.get(row);
-        if c.mask().is_some() {
+        if self.scale_keys.get(row).mask().is_some() {
             self.notes_look.scale_on = !self.notes_look.scale_on;
-        } else if c.scale.is_none() {
-            self.press_field(row, Field::Scale);
-        } else {
-            self.press_field(row, Field::Key);
         }
     }
 
@@ -1300,7 +1302,7 @@ impl App {
         };
         let key = |r: (f32, f32, f32, f32), fill: Color32, edge: Color32| pen.key(r, fill, edge);
         let (mid, right) = (Align2::CENTER_CENTER, Align2::RIGHT_CENTER);
-        // the top: SCALE OFF / ON, SCALE and KEY
+        // the top: All notes / Scale only, SCALE and KEY
         let choice = self.scale_keys.get(n.row);
         let mask = choice.mask();
         let on = self.notes_mask().is_some();
@@ -1308,13 +1310,13 @@ impl App {
         let c = (x + w / 2.0, y + h / 2.0);
         if on {
             key(SCALE_AT, LIT, LIT_EDGE);
-            word(c.0, c.1, mid, "SCALE ON", 6.4, BLACK);
+            word(c.0, c.1, mid, "Scale only", 6.4, BLACK);
         } else {
             let ink = if mask.is_some() { INK } else { SYMBOL };
             key(SCALE_AT, SLATE_DARK, EDGE);
-            word(c.0, c.1, mid, "SCALE OFF", 6.4, ink);
+            word(c.0, c.1, mid, "All notes", 6.4, ink);
         }
-        for x in [72.0, 158.0, 194.0] {
+        for x in [72.0, 158.0, KEY_END] {
             p.line_segment([pt(x, 6.0), pt(x, 20.0)], line(0.8, LINE));
         }
         let fields = [

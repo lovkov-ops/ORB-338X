@@ -35,22 +35,22 @@ use crate::palette::{INK, SLATE_DARK};
 use crate::pattern_clip::PatternClip;
 
 /// The menu's size, its items' first top, their height, the line's place, the corners.
-const W: f32 = 112.0;
-const H: f32 = 101.0;
+const W: f32 = 100.0;
 const ITEM_Y: f32 = 4.0;
-const ITEM_DY: f32 = 17.0;
-const LINE_Y: f32 = 75.0;
-const LAST_Y: f32 = 79.0;
+const ITEM_DY: f32 = 13.0;
+const LINE_Y: f32 = ITEM_Y + 4.0 * ITEM_DY + 3.0;
+const LAST_Y: f32 = LINE_Y + 4.0;
+const H: f32 = LAST_Y + ITEM_DY + ITEM_Y + 1.0;
 /// Its height without PATTERN EDIT.
 const SHORT_H: f32 = 2.0 * ITEM_Y + 4.0 * ITEM_DY;
 /// The cells' menu: the second line, the loop's items' first top, its height.
-const LINE2_Y: f32 = LAST_Y + ITEM_DY + 2.0;
+const LINE2_Y: f32 = LAST_Y + ITEM_DY + 3.0;
 const LOOP_Y: f32 = LINE2_Y + 4.0;
 const CELLS_H: f32 = LOOP_Y + 2.0 * ITEM_DY + ITEM_Y;
 /// The menu with only the loop's items.
 const LOOP_H: f32 = 2.0 * ITEM_Y + 2.0 * ITEM_DY;
 const CORNER: f32 = 5.0;
-const TEXT: f32 = 7.4;
+const TEXT: f32 = 6.8;
 const GRAY: Color32 = Color32::from_gray(0x56);
 
 /// The first line of the cells' text on the clipboard.
@@ -518,17 +518,13 @@ impl App {
                         _ => None,
                     };
                     let word = i.word();
-                    let color = match i {
-                        _ if !on => GRAY,
-                        Item::PatternEdit => GREEN,
-                        _ => INK,
-                    };
-                    let at = r.left_center() + Vec2::new(10.0 * k, 0.0);
+                    let color = if on { INK } else { GRAY };
+                    let at = r.left_center() + Vec2::new(9.0 * k, 0.0);
                     paint_spaced(ui, at, Align2::LEFT_CENTER, word, TEXT, color, k);
                     if let Some(key) = key {
-                        let at = r.right_center() - Vec2::new(10.0 * k, 0.0);
+                        let at = r.right_center() - Vec2::new(9.0 * k, 0.0);
                         let text = crate::shortcuts::text(&ctx, key).replace("Cmd+", "⌘");
-                        paint_spaced(ui, at, Align2::RIGHT_CENTER, &text, 6.4, GRAY, k);
+                        paint_spaced(ui, at, Align2::RIGHT_CENTER, &text, 6.0, GRAY, k);
                     }
                 }
             });

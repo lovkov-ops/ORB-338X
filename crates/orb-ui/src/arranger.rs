@@ -20,9 +20,8 @@
 //!   stopped, the position goes there; playing, it plays on, and Stop goes there. Stop again goes
 //!   to the song's start, as ever.
 //! - More cells of a row: a Cmd click (Ctrl) chooses one more, or one less, a Shift click all from
-//!   the first chosen to it (the chosen ones are outlined in green). The picker's keys, and its key
-//!   with the square, which empties, are for all of them; after a key the one after the last of
-//!   them is chosen.
+//!   the first chosen to it (the chosen ones are outlined in green). The picker's keys, and its
+//!   Empty, are for all of them; after a key the one after the last of them is chosen.
 //! - The brackets are the loop, amber while LOOP is on. A drag of one moves it to another bar's
 //!   edge, at least a bar from the other. The zoomed view only shows them.
 //! - A click on a machine's name chooses the machine.
@@ -163,12 +162,6 @@ const LABEL: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x1e);
 const ICON: Color32 = Color32::from_rgb(0x2d, 0x35, 0x41);
 const CHOSEN: Color32 = Color32::from_rgb(0x53, 0xd8, 0x6a);
 const WHITE: Color32 = Color32::from_rgb(0xfb, 0xfb, 0xf8);
-/// The picker's delete key: its edge, its face, its square.
-const DELETE: [Color32; 3] = [
-    Color32::from_rgb(0x25, 0x2c, 0x36),
-    Color32::from_rgb(0x3b, 0x46, 0x56),
-    Color32::from_rgb(0x9a, 0xa7, 0xb8),
-];
 /// The loop's brackets with LOOP on and off.
 const LOOP: [Color32; 2] = [
     Color32::from_rgb(0xff, 0xb0, 0x00),
@@ -453,10 +446,11 @@ impl App {
         Some((kx, ky, KEY_W, KEY_H))
     }
 
-    /// The picker's key that empties the chosen cells.
+    /// The picker's Empty, which empties the marked cells, else the chosen ones (its word starts
+    /// at the keys' left).
     pub fn picker_delete_rect(&self) -> Option<(f32, f32, f32, f32)> {
         let (x, y, ..) = self.picker_rect()?;
-        Some((x + KEY_X, y + 92.88, KEY_W, KEY_H))
+        Some((x + KEY_X, y + 93.0, 34.0, 15.0))
     }
 
     /// The chosen cells, one row's, while its picker is open: the row and the bars, in order.
@@ -1273,6 +1267,13 @@ impl App {
     /// the grid it only unmarks them. None: it is as any press (they are unmarked).
     fn press_cell_marks(&mut self, p: Pos2, here: bool) -> Option<Option<Grab>> {
         self.arranger.cell_marks.as_ref()?;
+        // the picker's Empty empties them
+        let on = |(x, y, w, h): (f32, f32, f32, f32)| {
+            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)).contains(p)
+        };
+        if self.picker_delete_rect().is_some_and(on) {
+            return Some(None);
+        }
         let at = self.machine_cell(p).filter(|_| here);
         let m = self.arranger.cell_marks.as_mut()?;
         if at.is_some_and(|at| m.which.contains(&at)) {
@@ -2278,11 +2279,8 @@ impl App {
                     }
                 }
                 if let Some((x, y, w, h)) = delete {
-                    let [edge, face, square] = DELETE;
-                    p.rect_filled(view.rect(x, y, w, h), round(2.2), edge);
-                    let face_at = view.rect(x + 0.5, y + 0.5, w - 1.0, h - 2.5);
-                    p.rect_filled(face_at, round(1.7), face);
-                    p.rect_filled(view.rect(x + 4.5, y + 4.25, 5.0, 5.0), round(1.2), square);
+                    let at = view.rect(x, y, w, h).left_center();
+                    paint_word(ui, at, Align2::LEFT_CENTER, "Empty", 7.0, INK, k);
                 }
                 if let Some((x, y, w, h)) = close {
                     let at = view.rect(x, y, w, h).center();
@@ -2295,7 +2293,12 @@ impl App {
             if hit(p, close) {
                 self.arranger.pick = None;
             } else if hit(p, delete) {
-                self.put_chosen(EMPTY);
+                // the marked cells, else the chosen ones
+                if self.arranger.cell_marks.is_some() {
+                    self.take_cell_marks();
+                } else {
+                    self.put_chosen(EMPTY);
+                }
                 ctx.request_repaint();
             } else if let Some(k) = (0..32).find(|&k| hit(p, self.picker_key_rect(k))) {
                 self.pick_key(k);
