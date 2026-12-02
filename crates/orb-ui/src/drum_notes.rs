@@ -20,13 +20,13 @@
 //! - Under them PAN, a knob for each step of the chosen sound: the pan its hit has, a pale one the
 //!   FLIP face's pan of the sound (it follows the panel). A drag up or down gives the step its own
 //!   pan, which the sound keeps until its next hit; a right click lets it follow the panel again.
-//! - Under them the four effects slots, of the chosen sound (its name in the FX box): whether the
-//!   step's hit goes to the slot's effect, lit or not as the FLIP face's lamp of the sound. A click
-//!   switches the step alone, a double click every step as its first click left this one; a right
-//!   click, or a press on the FLIP face's lamp (there for every step), is as the lamp again. A step
-//!   keeps its effects without the hit. The FLIP face's lamps show what the pattern's hits have:
-//!   lit when all of them go to the effect, pale when some do; while it plays, as the last one
-//!   heard.
+//! - Under them the four effects slots' LEDs, of the chosen sound (its name in the FX box): whether
+//!   the step's hit goes to the slot's effect, lit or not as the FLIP face's lamp of the sound. A
+//!   click switches the step alone, a double click every step as its first click left this one; a
+//!   right click, or a press on the FLIP face's lamp (there for every step), is as the lamp again.
+//!   A step keeps its effects without the hit. The FLIP face's lamps show what the pattern's hits
+//!   have: lit when all of them go to the effect, pale when some do; while it plays, as the last
+//!   one heard.
 
 use eframe::egui::{Align2, Color32, Modifiers, Pos2, Rect, Stroke, Vec2};
 
@@ -74,6 +74,10 @@ const FX_BOX: (f32, f32, f32) = (8.0, 26.0, 46.0);
 const PAN_DY: f32 = 12.0;
 const KNOB_R: f32 = 5.0;
 const PAN_PER_PX: f32 = 2.0;
+/// The effects lamps' LEDs: their radius, and how dark their ring is, lit on the 808 and the
+/// 909, and not lit.
+const LED_R: f32 = 2.0;
+const LED_RING: [u8; 3] = [130, 64, 191];
 
 /// The 808's and the 909's FLIP faces' lamps, on (`flip808lamp_on`, `flip909lamp_on`).
 const LAMPS: [Color32; 2] = [
@@ -712,12 +716,16 @@ impl App {
             for s in 0..16 {
                 let x = GRID_X + STEP_DX * s as f32 + 2.5;
                 let on = self.drum_lamp((row, pattern), inst, s, slot);
-                let fill = if on { LAMPS[row - 2] } else { SLATE_DARK };
-                pen.key((x, y, PAR_W, PAR_H), fill, EDGE);
-                if on {
-                    let bar = (x + PAR_W / 2.0 - 4.0, y + PAR_H / 2.0 - 0.8, 8.0, 1.6);
-                    (pen.ui.painter()).rect_filled(pen.at(bar), pen.round(0.8), WHITE);
-                }
+                // a LED (`SVG FILES/ARRANGER`); the whole button's place is pressed
+                let (fill, ring) = match on {
+                    true => (LAMPS[row - 2], LED_RING[row - 2]),
+                    false => (Color32::from_white_alpha(64), LED_RING[2]),
+                };
+                let c = pen.pt(x + PAR_W / 2.0, y + PAR_H / 2.0);
+                let p = pen.ui.painter();
+                p.circle_filled(c, LED_R * pen.k, fill);
+                let ring = Stroke::new(0.3 * pen.k, Color32::from_black_alpha(ring));
+                p.circle_stroke(c, (LED_R - 0.15) * pen.k, ring);
             }
         }
     }
