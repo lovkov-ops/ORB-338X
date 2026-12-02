@@ -13,7 +13,8 @@
 //! - A click on a cell opens the picker under the grid: the 32 patterns, the ones with something in
 //!   them white, the others gray, the cell's green. A press on one puts it into the cell and
 //!   chooses the next bar's (the picker stays where it is, its keys under the pointer). It stays
-//!   open, whatever is done beside it, until its CLOSE (or Escape).
+//!   open, whatever is done in the top bar, until its Close, Escape or a click under the top bar
+//!   beside it (the click does what it does there).
 //! - The machine with the focus is the chosen one. A click on one of its cells chooses it; an open
 //!   picker is always the chosen machine's, also when it is chosen elsewhere on the panel.
 //! - A click on a cell is also where the song starts to play ([`crate::model::Transport::start`]):
@@ -2288,6 +2289,17 @@ impl App {
                 }
                 r
             });
+        // a click under the top bar beside it closes it (not one on a menu over the panel)
+        if let Some(pos) = pressed
+            && !shown.inner.contains_pointer()
+            && !rect.contains(pos)
+        {
+            let p = view.to_panel(pos);
+            if p.y >= AREA.1 + AREA.3 + 1.0 && !self.on_cell_menu(p) {
+                self.arranger.pick = None;
+                return;
+            }
+        }
         // a press on the picker itself, not on a window over it
         if let Some(p) = pressed.filter(|_| shown.inner.contains_pointer()) {
             if hit(p, close) {

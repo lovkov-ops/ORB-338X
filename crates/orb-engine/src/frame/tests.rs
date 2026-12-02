@@ -2345,6 +2345,7 @@ impl ChannelDevice for Kick {
 #[test]
 fn a_303_channels_sidechain() {
     let render = |sc: [[u8; 2]; 2]| {
+        let sc = [sc[0], sc[1], [0, 0], [0, 0]];
         let mut d = Devices::implemented(None);
         d.channels[0] = Box::new(Ramp(3));
         d.channels[1] = Box::new(Ramp(5));
@@ -2360,7 +2361,7 @@ fn a_303_channels_sidechain() {
         (buf, e)
     };
     let (dry, e) = render([[0, 0]; 2]);
-    assert_eq!(e.frame.devices.mixer.live.sc, [[0, 0]; 2]);
+    assert_eq!(e.frame.devices.mixer.live.sc, [[0, 0]; 4]);
     let (first, e) = render([[127, 0], [0, 0]]);
     assert_ne!(first, dry);
     assert_eq!(e.frame.devices.mixer.live.sc[0], [127, 0]);
@@ -2376,8 +2377,44 @@ fn a_303_channels_sidechain() {
     let mut m = MixerParams::default();
     m.set_fork(SC + 2 + SC_SOURCE as u8, 9);
     m.set_fork(SC + SC_AMOUNT as u8, 200);
-    assert_eq!(m.sc, [[127, 0], [0, 1]]);
+    assert_eq!(m.sc, [[127, 0], [0, 1], [0, 0], [0, 0]]);
     assert_eq!(m.fork(SC + 3), Some(1));
+    m.set_fork(SC + 6, 90);
+    assert_eq!((m.sc[3], m.fork(SC + 6)), ([90, 0], Some(90)));
     assert!(is_fork_mixer(FORK_END - 1) && !is_fork_mixer(FORK_END));
-    assert_eq!(FORK_END, SC + 4);
+    assert_eq!(FORK_END, SC + 8);
+}
+
+/// (this fork) The drum machines' channels' sidechain: the 808's dips to the 909's BD, the
+/// 909's to the 808's, whatever their lamp says; at SC 0 the channel as without one.
+#[test]
+fn a_drum_channels_sidechain() {
+    // `drum` the channel heard (2 the 808, 3 the 909), the other one's BD every 50 blocks
+    let render = |drum: usize, amount: u8, source: u8| {
+        let mut d = Devices::implemented(None);
+        d.channels[drum] = Box::new(Ramp(3));
+        d.channels[5 - drum] = Box::new(Kick { every: 50, n: 0 });
+        let mut e = Engine::new(tables(), d);
+        let c = drum as u8;
+        e.mixer_global(SC + 2 * c + SC_AMOUNT as u8, amount);
+        e.mixer_global(SC + 2 * c + SC_SOURCE as u8, source);
+        let mut buf = vec![0i16; 2 * 64 * 200];
+        e.render(&mut buf, 64 * 200);
+        buf
+    };
+    for drum in [2, 3] {
+        let dry = render(drum, 0, 0);
+        let dipped = render(drum, 127, 0);
+        assert_ne!(dipped, dry, "{drum}");
+        assert_eq!(
+            render(drum, 127, 1),
+            dipped,
+            "{drum}: the lamp changes nothing"
+        );
+        assert_eq!(render(drum, 0, 1), dry, "{drum}");
+    }
+    assert_eq!(
+        (sc_source(2, 0), sc_source(3, 1), sc_source(1, 1)),
+        (1, 0, 1)
+    );
 }

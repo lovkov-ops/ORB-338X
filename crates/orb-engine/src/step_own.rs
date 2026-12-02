@@ -1,7 +1,7 @@
 //! This fork (not the original): what a step of a drum machine has of its own, instead of what
-//! the panel has (the app's INSERT NOTES window): the 808's alternate sound (LT or LC ..), and
-//! the lamps of the effects slots ([`crate::frame::voices`]) of the 808 and the 909. A hit keeps
-//! the lamps of its step until its voice's next hit.
+//! the panel has (the app's INSERT NOTES window): the 808's alternate sound (LT or LC ..), the
+//! lamps of the effects slots ([`crate::frame::voices`]) of the 808 and the 909, and the pan of
+//! the hit ([`pan`]). A hit keeps the lamps and the pan of its step until its voice's next hit.
 //!
 //! It is beside the patterns, whose bytes stay the original's: a value for every sound of every
 //! step. 0, as everywhere in a song of the original's, is a step that follows the panel.
@@ -22,8 +22,14 @@ const LAMP_AT: usize = 2;
 /// The bits of every slot's lamp.
 const LAMPS: u16 = 0b1111_1111 << LAMP_AT;
 
+/// The bits of the pan: 0 as the panel's, 1..=[`PANS`] one of the pans from left to right.
+const PAN_AT: usize = 10;
+const PAN: u16 = 0b11_1111 << PAN_AT;
+/// How many pans a step has of its own (the middle one 64, as the panel's knob).
+pub const PANS: u16 = 63;
+
 /// The bits a value can have.
-const ALL: u16 = ALT | LAMPS;
+const ALL: u16 = ALT | LAMPS | PAN;
 
 /// Every step follows the panel.
 pub fn none() -> StepOwn {
@@ -52,6 +58,20 @@ pub fn with_alternate(v: u16, on: Option<bool>) -> u16 {
 /// Whether sound `inst` (the 808's LT, MT, HT, RS, CP) has an alternate one.
 pub fn has_alternate(inst: usize) -> bool {
     (3..=7).contains(&inst)
+}
+
+/// The pan of a value (0 left .. 64 the middle .. 127 right); `None`: as the panel's.
+pub fn pan(v: u16) -> Option<u8> {
+    let f = (v & PAN) >> PAN_AT;
+    (f > 0)
+        .then(|| ((u32::from(f) - 1) * 127 + 31) / 62)
+        .map(|p| p as u8)
+}
+
+/// `v` with the pan nearest to `pan` (0..=127), or as the panel's.
+pub fn with_pan(v: u16, pan: Option<u8>) -> u16 {
+    let f = pan.map_or(0, |p| (u16::from(p.min(127)) * 62 + 63) / 127 + 1);
+    v & !PAN | f << PAN_AT
 }
 
 /// `v` without what no step has.
@@ -108,7 +128,23 @@ mod tests {
         assert_eq!(with_lamp(with_lamp(v, 0, None), 3, None), 2);
         assert_eq!(lamps_of(v), v & !3);
         // what no step has goes
-        assert_eq!(valid(u16::MAX), 0);
-        assert_eq!(valid(v | 3 << 4 | 1 << 12), v);
+        assert_eq!(valid(u16::MAX), with_pan(0, Some(127)));
+        assert_eq!(valid(v | 3 << 4), v);
+        // the pan, the middle and the ends as the panel's knob
+        assert_eq!(pan(v), None);
+        for p in [0, 64, 127] {
+            assert_eq!(pan(with_pan(v, Some(p))), Some(p));
+        }
+        assert_eq!(
+            pan(with_pan(v, Some(30))).map(|p| p.abs_diff(30) <= 1),
+            Some(true)
+        );
+        let w = with_pan(v, Some(10));
+        assert_eq!(
+            (alternate(w), lamps(w, 0b0101), valid(w)),
+            (Some(true), 0b1100, w)
+        );
+        assert_eq!(with_pan(w, None), v);
+        assert_eq!(PANS as usize, (PAN >> PAN_AT) as usize);
     }
 }

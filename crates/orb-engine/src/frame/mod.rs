@@ -578,9 +578,9 @@ pub struct MixerParams {
     pub ott: [u8; 2],
     /// This fork: each channel's compressor (`ccomp[c][p]`, p [`CCOMP_ON`]..; [`CCOMP`]).
     pub ccomp: [[u8; 4]; 4],
-    /// This fork: the 303s' channels' sidechain (`sc[c][p]`, c 0 the first 303, 1 the second,
+    /// This fork: the channels' sidechain (`sc[c][p]`, c 0 the first 303 .. 3 the 909,
     /// p [`SC_AMOUNT`], [`SC_SOURCE`]; [`SC`], [`crate::sidechain`]).
-    pub sc: [[u8; 2]; 2],
+    pub sc: [[u8; 2]; 4],
     /// This fork: the channels' MUTE and SOLO lamps, non-zero lit ([`MUTE`], [`SOLO`]): setting
     /// one sets the channels' enables ([`ChannelParams::enabled`]).
     pub mute: [u8; 4],
@@ -663,14 +663,26 @@ pub const CCOMP_THRES: usize = 2;
 pub const CCOMP_OTT: usize = 3;
 /// A channel's compressor at first: off, the song's compressor's ctor values, OTT off.
 pub const CCOMP_DEFAULTS: [u8; 4] = [0, 70, 64, 0];
-/// This fork: the 303s' channels' sidechain, the SC knob and the 808 / 909 lamp of their COMP
-/// faces: `SC + 2c + p`, c 0 the first 303, 1 the second, p [`SC_AMOUNT`] (0 off ..= 127),
-/// [`SC_SOURCE`] (0 the 808's BD, 1 the 909's; [`MixerParams::sc`], [`crate::sidechain`]).
+/// This fork: the channels' sidechain, the SC knob and the 808 / 909 lamp of their COMP
+/// faces: `SC + 2c + p`, c 0 the first 303, 1 the second, 2 the 808, 3 the 909, p
+/// [`SC_AMOUNT`] (0 off ..= 127), [`SC_SOURCE`] (0 the 808's BD, 1 the 909's; a drum machine's
+/// channel dips to the other one's BD whatever it says, [`sc_source`]; [`MixerParams::sc`],
+/// [`crate::sidechain`]).
 pub const SC: u8 = CCOMP + 16;
 pub const SC_AMOUNT: usize = 0;
 pub const SC_SOURCE: usize = 1;
 /// One past this fork's last mixer controller.
-pub const FORK_END: u8 = SC + 4;
+pub const FORK_END: u8 = SC + 8;
+
+/// The BD channel `c`'s sidechain dips to (0 the 808's, 1 the 909's): a 303's the one its
+/// lamp says (`source`), the 808's the 909's and the 909's the 808's.
+pub fn sc_source(c: usize, source: u8) -> usize {
+    match c {
+        2 => 1,
+        3 => 0,
+        _ => source.min(1) as usize,
+    }
+}
 /// The slots at first: the delay, the distortion, the PCF and the reverb (the original's
 /// fourth, the compressor, is each channel's own now, [`CCOMP`]).
 pub const DEFAULT_SLOTS: [u8; 4] = [FX_DELAY, FX_DIST, FX_PCF, FX_RVRB];
@@ -1001,7 +1013,7 @@ impl Default for MixerParams {
             tape: [0; 2],
             ott: [0; 2],
             ccomp: [CCOMP_DEFAULTS; 4],
-            sc: [[0; 2]; 2],
+            sc: [[0; 2]; 4],
             mute: [0; 4],
             solo: [0; 4],
             lfo: [[LFO_DEFAULTS; 5]; 2],
@@ -1043,7 +1055,7 @@ impl From<&song::Mixer> for MixerParams {
             tape: [0; 2],
             ott: [0; 2],
             ccomp: [CCOMP_DEFAULTS; 4],
-            sc: [[0; 2]; 2],
+            sc: [[0; 2]; 4],
             mute: Self::mutes_of(&channels),
             solo: [0; 4],
             lfo: [[LFO_DEFAULTS; 5]; 2],
@@ -1080,7 +1092,7 @@ impl MixerParams {
             tape: [0; 2],
             ott: [0; 2],
             ccomp: [CCOMP_DEFAULTS; 4],
-            sc: [[0; 2]; 2],
+            sc: [[0; 2]; 4],
             mute: [0; 4],
             solo: [0; 4],
             lfo: [[LFO_DEFAULTS; 5]; 2],
@@ -1391,6 +1403,9 @@ pub struct Frame {
     /// ([`crate::step_own::lamps_of`]), each sound's different ones; the machine's voices are
     /// rendered apart ([`voices`]) while there are any.
     own_lamps: [Vec<(usize, u16)>; 2],
+    /// This fork: whether a step of the 808's and the 909's has a pan of its own
+    /// ([`crate::step_own::pan`]): the machine's voices are rendered apart while one has.
+    own_pans: [bool; 2],
     /// The steps' own values changed since `own_lamps` was made.
     pub(crate) own_changed: bool,
     /// The sets of lamps the machines' voices had in the last block (bit set): a set's inserts
@@ -1416,8 +1431,8 @@ pub struct Frame {
     pub meters_ccomp: [u8; 4],
     /// This fork: each channel's EQ ([`MixerParams::eq`]).
     eqs: [crate::eq::ChannelEq; 4],
-    /// This fork: the 303s' channels' sidechain ([`MixerParams::sc`]).
-    duckers: [crate::sidechain::Ducker; 2],
+    /// This fork: the channels' sidechain ([`MixerParams::sc`]).
+    duckers: [crate::sidechain::Ducker; 4],
     /// This fork: each channel's DIST kinds' memory (`kinds[c][d][side]`: d 0 the DIST, 1 the
     /// second; side 0 the bus or a split drum machine's left, 1 its right;
     /// [`MixerParams::dist_kind`]).
@@ -1505,6 +1520,7 @@ impl Frame {
             shared_modes: FORK_SHARED_MODES.load(Ordering::Relaxed),
             voice_mix: [voices::VoiceMix::default(); 2],
             own_lamps: Default::default(),
+            own_pans: [false; 2],
             own_changed: false,
             voice_sets: [0; 2],
             right: None,
@@ -1876,16 +1892,23 @@ impl Frame {
 
     /// Whether the 808's and the 909's voices are rendered apart ([`voices`]).
     fn splits(&self) -> [bool; 2] {
-        [0, 1].map(|d| !self.voice_mix[d].neutral() || !self.own_lamps[d].is_empty())
+        [0, 1].map(|d| {
+            !self.voice_mix[d].neutral() || !self.own_lamps[d].is_empty() || self.own_pans[d]
+        })
     }
 
-    /// Makes `own_lamps` from the steps' own values.
+    /// Makes `own_lamps` and `own_pans` from the steps' own values.
     fn find_own_lamps(&mut self) {
         for (d, found) in self.own_lamps.iter_mut().enumerate() {
             found.clear();
+            self.own_pans[d] = false;
             let Some(own) = self.devices.channels[d + 2].step_own_mut() else {
                 continue;
             };
+            let pans = own.iter().enumerate();
+            self.own_pans[d] = pans
+                .filter(|(i, _)| i % 12 != 0)
+                .any(|(_, &v)| crate::step_own::pan(v).is_some());
             for (i, &v) in own.iter().enumerate() {
                 let one = (i % 12, crate::step_own::lamps_of(v));
                 if one.0 != 0 && one.1 != 0 && !found.contains(&one) {
@@ -2243,15 +2266,24 @@ impl Frame {
                     eq.process(0, bus);
                 }
             }
-            // this fork: a 303's channel's sidechain, dipped by the chosen drum machine's BD
-            // (sidechain.rs; at SC 0 the bus is untouched)
-            if c < 2 {
-                let [amount, source] = self.devices.mixer.live.sc[c];
-                let d = &mut self.duckers[c];
-                if bd_hits[source.min(1) as usize] {
-                    d.hit();
+            // this fork: the channel's sidechain, dipped by a drum machine's BD, a 303's the
+            // chosen one's, a drum machine's the other one's (sidechain.rs; at SC 0 the bus is
+            // untouched), a split drum machine's sides and sends alike
+            let [amount, source] = self.devices.mixer.live.sc[c];
+            let d = &mut self.duckers[c];
+            if bd_hits[sc_source(c, source)] {
+                d.hit();
+            }
+            if let Some((g, n)) = d.gains(amount, ctx.tempo) {
+                if split_now {
+                    crate::sidechain::apply(&g, n, &mut split.wet_l);
+                    crate::sidechain::apply(&g, n, &mut split.wet_r);
+                    for send in split.sends.iter_mut() {
+                        crate::sidechain::apply(&g, n, send);
+                    }
+                } else {
+                    crate::sidechain::apply(&g, n, bus);
                 }
-                d.process(bus, amount, ctx.tempo);
             }
             // the channel's left and right signals and its send sources (this fork: each slot's):
             // the bus for every channel the original's way

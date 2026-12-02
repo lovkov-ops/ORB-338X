@@ -225,8 +225,9 @@ pub fn params(row: usize, slots: &[u8; 4], comp_id: u8) -> Vec<Param> {
             l.extend(CHANNEL.map(|(n, label)| param(format!("{channel}.{n}"), label)));
             let comp = format!("ccomp{}", row + 1);
             l.extend(COMP.map(|(n, label)| param(format!("{comp}.{n}"), label)));
+            l.push(param(format!("{comp}.sc"), "SC"));
+            // a drum machine's dips to the other one's BD (its lamp only shows it)
             if row < 2 {
-                l.push(param(format!("{comp}.sc"), "SC"));
                 l.push(param(format!("{comp}.sc_src"), "SC SRC"));
             }
             l.push(param(format!("{channel}.activity"), "MUTE"));

@@ -1,7 +1,8 @@
-//! This fork: the sidechain of the 303s' mixer channels, the SC knob and the 808 / 909 lamp
-//! on their COMP faces. Not a device of the original: the mixer keeps its controllers
-//! ([`crate::frame::SC`]) and the frame runs it on the channel after its EQ, before its meter,
-//! its sends, its pan and its fader.
+//! This fork: the sidechain of the mixer channels, the SC knob and the 808 / 909 lamp on their
+//! COMP faces (a drum machine's channel dips to the other one's BD, [`crate::frame::sc_source`]).
+//! Not a device of the original: the mixer keeps its controllers ([`crate::frame::SC`]) and the
+//! frame runs it on the channel after its EQ, before its meter, its sends, its pan and its fader
+//! (a split drum machine's sides and sends alike).
 //!
 //! Every BD the chosen drum machine triggers (heard or not: a muted or silent BD still counts,
 //! a "ghost" kick) dips the channel: down in [`ATTACK_BEATS`] of a beat, back up along half a
@@ -9,7 +10,10 @@
 //! dip goes: 0 none (the channel untouched, bit for bit), full the channel silent at the dip's
 //! bottom.
 
-use crate::frame::Block;
+use crate::frame::{BLOCK, Block};
+
+/// A block's gains of a dip (1 the sample untouched).
+pub type Gains = [f64; BLOCK];
 
 /// The sample rate.
 const RATE: f64 = 44_100.0;
@@ -52,27 +56,42 @@ impl Ducker {
     /// One block of the channel's bus: the dip goes on (whatever `amount`), and the bus takes
     /// it when `amount` (the SC knob, 0..=127) is above 0. `tempo` is the song's BPM*1000.
     pub fn process(&mut self, bus: &mut Block, amount: u8, tempo: u32) {
+        if let Some((g, n)) = self.gains(amount, tempo) {
+            apply(&g, n, bus);
+        }
+    }
+
+    /// One block of the dip: it goes on (whatever `amount`); the gains of its first `n` samples
+    /// (the dip over after them), `None` while there is none or `amount` is 0.
+    pub fn gains(&mut self, amount: u8, tempo: u32) -> Option<(Gains, usize)> {
         let Some(mut t) = self.at else {
             self.env = 0.0;
-            return;
+            return None;
         };
         let beat = RATE * 60_000.0 / tempo.max(1) as f64;
         let attack = (beat * ATTACK_BEATS).max(1.0);
         let release = (beat * RELEASE_BEATS).max(1.0);
         let depth = amount.min(127) as f64 / 127.0;
-        for x in bus.iter_mut() {
+        let mut g = [1.0; BLOCK];
+        for (i, gi) in g.iter_mut().enumerate() {
             let Some(env) = self.depth_at(t, attack, release) else {
                 self.at = None;
                 self.env = 0.0;
-                return;
+                return (depth > 0.0).then_some((g, i));
             };
             self.env = env;
-            if depth > 0.0 {
-                *x = (*x as f64 * (1.0 - depth * env)) as f32;
-            }
+            *gi = 1.0 - depth * env;
             t += 1.0;
         }
         self.at = Some(t);
+        (depth > 0.0).then_some((g, BLOCK))
+    }
+}
+
+/// The first `n` samples of `bus` dipped by `g`.
+pub fn apply(g: &Gains, n: usize, bus: &mut Block) {
+    for (x, &g) in bus[..n].iter_mut().zip(g.iter()) {
+        *x = (*x as f64 * g) as f32;
     }
 }
 

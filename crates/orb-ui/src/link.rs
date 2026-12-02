@@ -355,7 +355,7 @@ pub fn fork_mixer_ids() -> Vec<(String, u8)> {
             ids.push(format!("ccomp{c}.{n}"));
         }
     }
-    for c in 1..=2 {
+    for c in 1..=4 {
         for n in SC_NAMES {
             ids.push(format!("ccomp{c}.{n}"));
         }
@@ -473,12 +473,13 @@ pub fn ccomp_of(id: &str) -> Option<(usize, usize)> {
     (c < 4).then_some((c, i))
 }
 
-/// This fork: the 303s' channels' sidechain controls on their COMP faces, in controller order
-/// ([`orb_engine::frame::SC`]): the SC knob and the 808 / 909 lamp.
+/// This fork: the channels' sidechain controls on their COMP faces, in controller order
+/// ([`orb_engine::frame::SC`]): the SC knob and the 808 / 909 lamp (a drum machine's shows the
+/// other one, [`orb_engine::frame::sc_source`]).
 pub const SC_NAMES: [&str; 2] = ["sc", "sc_src"];
 
-/// This fork: the channel (0 or 1, the 303s) and control (`SC_NAMES`) of a sidechain control's
-/// id (`ccomp1.sc`).
+/// This fork: the channel (0..4) and control (`SC_NAMES`) of a sidechain control's id
+/// (`ccomp1.sc`).
 pub fn sc_of(id: &str) -> Option<(usize, usize)> {
     let (sec, name) = id.split_once('.')?;
     let c = sec
@@ -487,7 +488,7 @@ pub fn sc_of(id: &str) -> Option<(usize, usize)> {
         .ok()?
         .checked_sub(1)?;
     let i = SC_NAMES.iter().position(|&n| n == name)?;
-    (c < 2).then_some((c, i))
+    (c < 4).then_some((c, i))
 }
 
 /// This fork: what a channel COMP face's control `(c, i)` sets on the channel the song's
@@ -513,7 +514,7 @@ pub fn mixer_target(id: &str) -> Option<MixerTarget> {
         "dist_b.kind" => return Some(MixerTarget::Global(orb_engine::frame::DIST_KIND + 1)),
         _ => {}
     }
-    // this fork: the 303s' channels' sidechain
+    // this fork: the channels' sidechain
     if let Some((c, i)) = sc_of(id) {
         return Some(MixerTarget::Global(
             orb_engine::frame::SC + 2 * c as u8 + i as u8,
@@ -2027,7 +2028,7 @@ impl Link {
                 }
             }
         }
-        // the 303s' channels' sidechain
+        // the channels' sidechain
         for (c, p) in m.sc.iter().enumerate() {
             for (name, &v) in SC_NAMES.iter().zip(p) {
                 panel.adopt(&format!("ccomp{}.{name}", c + 1), v as i32);
@@ -2096,7 +2097,7 @@ mod tests {
         assert_eq!(ctrls, (WET..FORK_END).collect::<Vec<_>>());
         assert!(
             ids.iter()
-                .any(|(id, g)| id == "ccomp2.sc_src" && *g == FORK_END - 1)
+                .any(|(id, g)| id == "ccomp4.sc_src" && *g == FORK_END - 1)
         );
         assert!(
             ids.iter()

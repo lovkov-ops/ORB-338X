@@ -1578,8 +1578,10 @@ impl Panel {
             // the MIX face. A lamp turns its kind on and the other off; the lit one, both off.
             s if s.starts_with("ccomp") => match name {
                 "back" => self.ccomp_open[mixer_channel(s)] = false,
-                // a 303's sidechain lamp: the 808's BD (off) or the 909's (on)
-                "sc_src" => self.flip(id),
+                // a 303's sidechain lamp: the 808's BD (off) or the 909's (on); a drum
+                // machine's only shows the other one
+                "sc_src" if mixer_channel(s) < 2 => self.flip(id),
+                "sc_src" => {}
                 "on" | "ott" => {
                     let ott = name == "ott";
                     let lit = self.ccomp_mode(mixer_channel(s)) == Some(ott);
@@ -1614,6 +1616,13 @@ impl Panel {
                 }
             }
         }
+    }
+
+    /// Whether COMP face `sec`'s sidechain dips to the 909's BD (this fork): a 303's as its
+    /// lamp says, the 808's always, the 909's never ([`orb_engine::frame::sc_source`]).
+    fn sc_909(&self, sec: &str) -> bool {
+        let lamp = u8::from(self.toggle_on(&format!("{sec}.sc_src")));
+        orb_engine::frame::sc_source(mixer_channel(sec), lamp) == 1
     }
 
     /// Mixer channel `c`'s compressor (this fork): `None` off, `Some(false)` the COMP,
@@ -2190,9 +2199,7 @@ impl Panel {
             "toggle" if c.id == "tr909.flam_button" => on_off(self.flam_button),
             // the channel COMP face's lamps (this fork): COMP lit for the compressor, OTT for
             // the OTT, never both
-            "toggle" if sec.starts_with("ccomp") && name == "sc_src" => {
-                on_off(self.toggle_on(&c.id))
-            }
+            "toggle" if sec.starts_with("ccomp") && name == "sc_src" => on_off(self.sc_909(sec)),
             "toggle" if sec.starts_with("ccomp") => {
                 let mode = self.ccomp_mode(mixer_channel(sec));
                 on_off(mode == Some(name == "ott"))
@@ -2205,8 +2212,15 @@ impl Panel {
                 Some((k, inst, false)) => on_off(!self.voice_mix(k).silent[inst]),
                 _ => on_off(self.toggle_on(&c.id)),
             },
-            // a mixer channel's C key (this fork): green while the channel's COMP or OTT is on
-            "ccompkey" => on_off(self.ccomp_mode(mixer_channel(sec)).is_some()),
+            // a mixer channel's C key (this fork): green while the channel's COMP or OTT is on,
+            // or its sidechain (SC above 0)
+            "ccompkey" => {
+                let c = mixer_channel(sec);
+                let sc = self
+                    .value(&format!("ccomp{}.sc", c + 1))
+                    .is_some_and(|v| v > 0);
+                on_off(self.ccomp_mode(c).is_some() || sc)
+            }
             "radio" => on_off(self.radio_on(&c.id)),
             "switch" if c.id == "transport.mode" => format!("{fam}{}", self.mode_position()),
             "switch" | "hswitch" | "vswitch" => format!("{fam}{}", self.switch_position(&c.id)),
@@ -2225,8 +2239,8 @@ impl Panel {
                 on_off(self.ccomp_mode(mixer_channel(sec)) == Some(true))
             }
             "ottlabel" => on_off(self.toggle_on(&format!("{sec}.ott"))),
-            // a 303's sidechain lamp's label (this fork): 808 or 909, as the lamp
-            "sclabel" => on_off(self.toggle_on(&format!("{sec}.sc_src"))),
+            // a sidechain lamp's label (this fork): 808 or 909, as the lamp
+            "sclabel" => on_off(self.sc_909(sec)),
             // the mixer channel's MUTE LED (this fork): green while it plays
             "chanled" => on_off(self.channel_active(index_of(sec, "mixer").unwrap_or(0).min(3))),
             "grid" => {

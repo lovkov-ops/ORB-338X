@@ -17,6 +17,9 @@
 //!   takes the hit away. A hit is red, one of the alternate sound orange, with its name; a pale one
 //!   is of a hit that follows the panel's switch (an old song's, a step button's), as a right click
 //!   lets a hit do again. (`orb_engine::step_own`)
+//! - Under them PAN, a knob for each step of the chosen sound: the pan its hit has, a pale one the
+//!   FLIP face's pan of the sound (it follows the panel). A drag up or down gives the step its own
+//!   pan, which the sound keeps until its next hit; a right click lets it follow the panel again.
 //! - Under them the four effects slots, of the chosen sound (its name in the FX box): whether the
 //!   step's hit goes to the slot's effect, lit or not as the FLIP face's lamp of the sound. A click
 //!   switches the step alone, a double click every step as its first click left this one; a right
@@ -25,7 +28,7 @@
 //!   lit when all of them go to the effect, pale when some do; while it plays, as the last one
 //!   heard.
 
-use eframe::egui::{Align2, Color32, Modifiers, Pos2, Rect, Vec2};
+use eframe::egui::{Align2, Color32, Modifiers, Pos2, Rect, Stroke, Vec2};
 
 use orb_engine::step_own;
 
@@ -66,6 +69,11 @@ const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x24);
 const FX_GAP: f32 = 3.0;
 const SLOTS: usize = 4;
 const FX_BOX: (f32, f32, f32) = (8.0, 26.0, 46.0);
+/// The row of the pan knobs (as tall as a parameter's, the knob as its buttons), their radius, and
+/// how much a panel pixel of a drag turns one.
+const PAN_DY: f32 = 12.0;
+const KNOB_R: f32 = 5.0;
+const PAN_PER_PX: f32 = 2.0;
 
 /// The 808's and the 909's FLIP faces' lamps, on (`flip808lamp_on`, `flip909lamp_on`).
 const LAMPS: [Color32; 2] = [
@@ -97,10 +105,20 @@ pub(crate) fn has_alternate(row: usize, inst: usize) -> bool {
     row == 2 && step_own::has_alternate(inst)
 }
 
-/// The top of parameter `i`'s buttons; after the machine's parameters the effects slots'.
+/// The top of parameter `i`'s buttons; after the machine's parameters (and the pan knobs) the
+/// effects slots'.
 fn param_y(row: usize, i: usize) -> f32 {
-    let gap = if i < params(row) { 0.0 } else { FX_GAP };
+    let gap = if i < params(row) {
+        0.0
+    } else {
+        FX_GAP + PAN_DY
+    };
     PAR_Y + PAR_DY * i as f32 + gap
+}
+
+/// The top of the pan knobs' row, between the machine's parameters and the effects slots.
+fn pan_y(row: usize) -> f32 {
+    PAR_Y + PAR_DY * params(row) as f32 + FX_GAP
 }
 
 /// The effects slot parameter `i` is of.
@@ -109,7 +127,7 @@ fn slot_of(row: usize, i: usize) -> Option<usize> {
 }
 
 pub(crate) fn height(row: usize) -> f32 {
-    param_y(row, params(row) + SLOTS) + 9.0
+    param_y(row, params(row) + SLOTS) + 5.0
 }
 
 impl App {
@@ -206,6 +224,34 @@ impl App {
         let (row, _) = self.drum_window()?;
         let x = GRID_X + STEP_DX * step as f32 + 2.5;
         self.in_notes((x, param_y(row, i), PAR_W, PAR_H))
+    }
+
+    /// The pan knob of step `step` of the chosen sound.
+    pub fn drum_pan_rect(&self, step: usize) -> Option<(f32, f32, f32, f32)> {
+        let (row, _) = self.drum_window()?;
+        let x = GRID_X + STEP_DX * step as f32 + STEP_W / 2.0 - KNOB_R;
+        let y = pan_y(row) + PAR_H / 2.0 - KNOB_R;
+        self.in_notes((x, y, 2.0 * KNOB_R, 2.0 * KNOB_R))
+    }
+
+    /// The pan of a step's hit of sound `inst` (0 left, 127 right), and whether it is the step's
+    /// own; else the FLIP face's pan of the sound.
+    pub fn drum_pan(&self, (row, pattern): (usize, u8), inst: usize, step: usize) -> (u8, bool) {
+        let own = self.panel.step_own(row, pattern, step, inst);
+        match step_own::pan(own) {
+            Some(pan) => (pan, true),
+            None => (self.panel.voice_mix(row - 2).pan[inst], false),
+        }
+    }
+
+    /// Gives a step's hit of the chosen sound its own pan, or takes it away; the accent has none.
+    fn put_drum_pan(&mut self, row: usize, pattern: u8, step: usize, pan: Option<u8>) {
+        let inst = self.drum_chosen(row);
+        if inst != 0 {
+            let own = self.panel.step_own(row, pattern, step, inst);
+            let own = step_own::with_pan(own, pan);
+            self.panel.put_step_own(row, pattern, step, inst, own);
+        }
     }
 
     /// Whether a hit of sound `inst` goes to effects slot `slot`: the step's own, else the
@@ -431,6 +477,11 @@ impl App {
             self.drum_choose(row, inst, value != 0 && !m.shift, Some(step));
             return Some(Grab::Hits(value, (inst, step)));
         }
+        if (pan_y(row)..pan_y(row) + PAN_DY).contains(&p.y) {
+            let inst = self.drum_chosen(row);
+            let pan = self.drum_pan((row, pattern), inst, step).0;
+            return (inst != 0).then_some(Grab::Pan(step, p.y, pan));
+        }
         let i = self.drum_param_at(p, row)?;
         let was = self.drum_param(row, pattern, i, step);
         if slot_of(row, i).is_some() {
@@ -447,7 +498,8 @@ impl App {
         Some(Grab::Param(i, !was))
     }
 
-    /// A right click at a place of the window: the hit's own sound or the step's own effect goes.
+    /// A right click at a place of the window: the hit's own sound, the step's own effect or its
+    /// own pan goes.
     pub(crate) fn drum_right_press(&mut self, p: Pos2) {
         let Some((row, pattern)) = self.drum_window() else {
             return;
@@ -455,7 +507,11 @@ impl App {
         let len = self.notes_len().unwrap_or(16) as f32;
         let (inst, step) = self.drum_place(p);
         let slot = (self.drum_param_at(p, row)).and_then(|i| slot_of(row, i));
-        if let Some(slot) = slot {
+        let pan = (pan_y(row)..pan_y(row) + PAN_DY).contains(&p.y);
+        if pan && (GRID_X..GRID_X + STEP_DX * len).contains(&p.x) {
+            self.undo.drawing();
+            self.put_drum_pan(row, pattern, step, None);
+        } else if let Some(slot) = slot {
             if (GRID_X..GRID_X + STEP_DX * len).contains(&p.x) {
                 self.undo.drawing();
                 self.put_drum_lamp(row, pattern, step, slot, None);
@@ -498,6 +554,14 @@ impl App {
                 if self.drum_param_at(p, row) == Some(i) && x.contains(&p.x) {
                     self.put_drum_param(row, pattern, i, place.1, on);
                 }
+                grab
+            }
+            // a click alone leaves it as it was
+            Grab::Pan(_, y, _) if (y - p.y).abs() < 1.0 => grab,
+            Grab::Pan(step, y, was) => {
+                let pan = f32::from(was) + (y - p.y) * PAN_PER_PX;
+                let pan = pan.round().clamp(0.0, 127.0) as u8;
+                self.put_drum_pan(row, pattern, step, Some(pan));
                 grab
             }
             g => g,
@@ -598,7 +662,33 @@ impl App {
                 }
             }
         }
+        self.paint_pans(pen, (row, pattern));
         self.paint_effects(pen, (row, pattern));
+    }
+
+    /// The pan knobs of the chosen sound: its own pan bright, the panel's pale.
+    fn paint_pans(&self, pen: &Pen, (row, pattern): (usize, u8)) {
+        let y = pan_y(row) + PAR_H / 2.0;
+        pen.word(GRID_X - 6.0, y, Align2::RIGHT_CENTER, "PAN", 4.8, INK_DIM);
+        let inst = self.drum_chosen(row);
+        if inst == 0 {
+            return;
+        }
+        let p = pen.ui.painter();
+        let r = KNOB_R * pen.k;
+        for s in 0..16 {
+            let (pan, own) = self.drum_pan((row, pattern), inst, s);
+            let c = pen.pt(GRID_X + STEP_DX * s as f32 + STEP_W / 2.0, y);
+            let (edge, ink) = match own {
+                true => (ORANGE, WHITE),
+                false => (EDGE, INK_DIM),
+            };
+            p.circle(c, r, SLATE_DARK, Stroke::new(0.9 * pen.k, edge));
+            // from 135 degrees left of the top (0) to 135 right (127)
+            let a = (f32::from(pan) / 127.0 - 0.5) * 1.5 * std::f32::consts::PI;
+            let tip = c + Vec2::new(a.sin(), -a.cos()) * (r - 1.2 * pen.k);
+            p.line_segment([c, tip], Stroke::new(1.3 * pen.k, ink));
+        }
     }
 
     /// The effects' rows of the chosen sound, and the box that names it.

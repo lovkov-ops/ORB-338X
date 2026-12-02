@@ -57,10 +57,17 @@ impl VoiceMix {
     /// The left and right gains of instrument `inst`: a balance, 1 on both sides in the middle,
     /// the other side going down to 0 toward either end; 0 on both while it is silent.
     pub fn gains(&self, inst: usize) -> (f64, f64) {
+        self.gains_at(inst, None)
+    }
+
+    /// [`VoiceMix::gains`] with the hit's own pan (`pan`, [`crate::step_own::pan`]) in place of
+    /// the panel's.
+    pub fn gains_at(&self, inst: usize, pan: Option<u8>) -> (f64, f64) {
         if self.silent.get(inst).copied().unwrap_or(false) {
             return (0.0, 0.0);
         }
-        let p = self.pan.get(inst).copied().unwrap_or(PAN_CENTER).min(127) as f64;
+        let panel = self.pan.get(inst).copied().unwrap_or(PAN_CENTER);
+        let p = pan.unwrap_or(panel).min(127) as f64;
         let c = PAN_CENTER as f64;
         let l = if p <= c {
             1.0
@@ -101,7 +108,7 @@ impl SplitBuses {
     /// Adds instrument `inst`'s voice block `v` by `mix`, its hit having `own` of its own
     /// ([`crate::step_own`]).
     pub fn add(&mut self, mix: &VoiceMix, inst: usize, own: u16, v: &Block) {
-        let (gl, gr) = mix.gains(inst);
+        let (gl, gr) = mix.gains_at(inst, crate::step_own::pan(own));
         let set = mix.lamps.get(inst).copied().unwrap_or(ALL) & ALL;
         let set = crate::step_own::lamps(own, set);
         if crate::step_own::lamps_of(own) != 0 && set != ALL {
@@ -270,5 +277,13 @@ mod tests {
         let own = with_lamp(with_lamp(0, 0, Some(true)), 3, Some(true));
         b.add(&m, 3, own, &v);
         assert_eq!(b.wet_l[0], 1.0);
+        // a hit's own pan over its sound's (BD's in the middle, SD's at the left)
+        use crate::step_own::with_pan;
+        let mut b = SplitBuses::new();
+        b.add(&m, 1, with_pan(0, Some(127)), &v);
+        assert_eq!((b.wet_l[0], b.wet_r[0]), (0.0, 0.5));
+        b.add(&m, 2, with_pan(0, Some(127)), &v);
+        assert_eq!((b.parts[0][0][0], b.parts[0][1][0]), (0.0, 0.5));
+        assert_eq!(m.gains_at(1, None), m.gains(1));
     }
 }

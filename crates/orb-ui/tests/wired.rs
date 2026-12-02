@@ -1995,7 +1995,7 @@ fn a_303_key_plays_its_note_and_a_shift_click_does_not() {
 
 /// (this fork) The 303s' channels' sidechain on their COMP faces: the SC knob and the lamp
 /// that picks the BD, the 808's (red, off) or the 909's (orange, on), with its label; they
-/// reach the engine, and the drum machines' channels have none.
+/// reach the engine. The drum machines' channels have the knob, their lamp the other one's.
 #[test]
 fn a_303_channels_sidechain_knob_and_lamp() {
     use orb_engine::frame::SC;
@@ -2003,7 +2003,7 @@ fn a_303_channels_sidechain_knob_and_lamp() {
     let has = |id: &str| controls.iter().any(|c| c.id == id);
     let ctl = |id: &str| controls.iter().find(|c| c.id == id).unwrap().clone();
     assert!(has("ccomp1.sc") && has("ccomp2.sc_src") && has("ccomp2.sc_label"));
-    assert!(!has("ccomp3.sc") && !has("ccomp4.sc_src"));
+    assert!(has("ccomp3.sc") && has("ccomp4.sc_src"));
     let mut h = Harness::new();
     let part = |h: &Harness, id: &str| h.app.panel.part_name(&ctl(id), false, 0.0);
     assert!(h.app.panel.hidden(&ctl("ccomp1.sc")));
@@ -2016,17 +2016,43 @@ fn a_303_channels_sidechain_knob_and_lamp() {
     assert_eq!(h.take_log(), vec![dev(Device::Mixer, 145, &[SC + 1, 1])]);
     assert_eq!(part(&h, "ccomp1.sc_src"), "ccompsrc_on");
     assert_eq!(part(&h, "ccomp1.sc_label"), "ccompsclbl_on");
+    // the C key: lit for the sidechain alone too
+    let c_off = part(&h, "mixer1.c");
+    assert!(c_off.ends_with("off"), "{c_off}");
     h.drag("ccomp1.sc", 20.0);
     let v = orb_ui::behavior::knob_send(h.app.panel.knob("ccomp1.sc")) as u8;
     assert!(v > 0);
+    assert!(h.app.panel.ccomp_mode(0).is_none());
+    assert_eq!(part(&h, "mixer1.c"), c_off.replace("off", "on"));
     assert_eq!(h.take_log(), vec![dev(Device::Mixer, 145, &[SC, v])]);
     h.calls(2);
     h.frame(vec![]);
-    assert_eq!(h.snap().mixer.sc, [[v, 1], [0, 0]]);
+    assert_eq!(h.snap().mixer.sc, [[v, 1], [0, 0], [0, 0], [0, 0]]);
     // the lamp again: back to the 808
     h.click("ccomp1.sc_src");
     assert_eq!(h.take_log(), vec![dev(Device::Mixer, 145, &[SC + 1, 0])]);
     assert_eq!(part(&h, "ccomp1.sc_src"), "ccompsrc_off");
+    // the 808's: the 909's BD (orange), the 909's: the 808's (red); their lamp does nothing
+    for (c, lit) in [(3, "on"), (4, "off")] {
+        h.click(&format!("mixer{c}.c"));
+        let src = format!("ccomp{c}.sc_src");
+        assert!(!h.app.panel.hidden(&ctl(&src)));
+        assert_eq!(part(&h, &src), format!("ccompsrc_{lit}"));
+        assert_eq!(
+            part(&h, &format!("ccomp{c}.sc_label")),
+            format!("ccompsclbl_{lit}")
+        );
+        h.take_log();
+        h.click(&src);
+        assert_eq!(h.take_log(), vec![]);
+        assert_eq!(part(&h, &src), format!("ccompsrc_{lit}"));
+        let knob = format!("ccomp{c}.sc");
+        h.drag(&knob, 20.0);
+        let v = orb_ui::behavior::knob_send(h.app.panel.knob(&knob)) as u8;
+        let ctrl = SC + 2 * (c as u8 - 1);
+        assert_eq!(h.take_log(), vec![dev(Device::Mixer, 145, &[ctrl, v])]);
+        assert_eq!(part(&h, &format!("mixer{c}.c")), c_off.replace("off", "on"));
+    }
 }
 
 /// (this fork) A shipped song with the 303s' sidechain up dips the 303s on the BDs: it sounds
@@ -3159,8 +3185,9 @@ fn a_lamp_shows_the_rows_the_song_moves() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// (this fork) The picker stays open until its CLOSE: after a drag (then it is the dragged
-/// cell's, which a key sets), a Shift drag, the wheel and a press elsewhere on the panel. A drag
+/// (this fork) The picker stays open until its CLOSE or a click under the top bar: after a drag
+/// (then it is the dragged cell's, which a key sets), a Shift drag, the wheel and a press in the
+/// top bar. A click under the top bar closes it and does what it does there. A drag
 /// with no picker opens none, nor does a double click on a cell.
 #[test]
 fn the_picker_stays_open_until_close() {
@@ -3191,12 +3218,23 @@ fn the_picker_stays_open_until_close() {
     drag(&mut h, 1, 8, 9, Modifiers::SHIFT);
     assert_eq!(h.cells(1, 10)[7..], [5, EMPTY, EMPTY]);
     assert!(pick(&h).is_some());
-    // elsewhere on the panel, which takes the click
+    // in the top bar it stays
+    for _ in 0..2 {
+        h.click("transport.loop");
+        h.calls(2);
+        h.wait();
+    }
+    assert!(pick(&h).is_some());
+    // under it a click closes it, and the panel takes the click
     let was = h.app.panel.toggle_on("pattern4.shuffle");
     h.click("pattern4.shuffle");
     h.calls(2);
     h.wait();
     assert_ne!(h.app.panel.toggle_on("pattern4.shuffle"), was);
+    assert_eq!(pick(&h), None);
+    h.press_cell(1, 6, Modifiers::NONE);
+    h.calls(2);
+    h.wait();
     assert!(pick(&h).is_some());
     let p = h.cell(1, 4);
     h.move_to(p);
@@ -3231,8 +3269,9 @@ fn the_picker_stays_open_until_close() {
 }
 
 /// (this fork) A click on a row's cell chooses the machine and opens its picker; an open picker
-/// goes to the machine chosen next, at a cell of it or elsewhere on the panel, which alone opens
-/// none. A click on an icon zooms its row, at the open picker's bar or the position's.
+/// goes to the machine chosen next at a cell of it, a click on the panel under the top bar closes
+/// it and alone opens none. A click on an icon zooms its row, at the open picker's bar or the
+/// position's.
 #[test]
 fn a_click_in_the_arranger_chooses_the_machine_and_its_picker() {
     let mut h = Harness::new_song();
@@ -3253,8 +3292,13 @@ fn a_click_in_the_arranger_chooses_the_machine_and_its_picker() {
     h.press_cell(3, 4, Modifiers::NONE);
     h.frame(vec![]);
     assert_eq!(at(&h), (3, Some((3, 4))));
-    // chosen on the panel: the same bar there, whose cell a key sets
+    // chosen on the panel: it closes
     h.click("pattern1.shuffle");
+    h.frame(vec![]);
+    assert_eq!(at(&h), (0, None));
+    // at its cell: the same bar there, whose cell a key sets
+    h.wait();
+    h.press_cell(0, 4, Modifiers::NONE);
     h.frame(vec![]);
     assert_eq!(at(&h), (0, Some((0, 4))));
     let (x, y, w, hh) = h.app.picker_key_rect(7).unwrap();
@@ -3460,11 +3504,11 @@ fn the_picker_is_for_all_the_chosen_cells() {
     h.press_cell(3, 5, none);
     assert_eq!(chosen(&h), Some((3, vec![5])));
     h.press_cell(3, 6, cmd);
+    assert_eq!(chosen(&h), Some((3, vec![5, 6])));
+    // a click on the panel closes the picker, they are let go
     h.click("pattern2.shuffle");
     h.frame(vec![]);
-    assert_eq!(chosen(&h), Some((1, vec![5])), "chosen on the panel");
-    h.press_cell(1, 5, cmd);
-    assert_eq!(chosen(&h), None);
+    assert_eq!(chosen(&h), None, "closed by the panel");
     // a Ctrl click of a Mac's mouse is its second button's
     h.wait();
     h.press_cell(1, 5, none);
@@ -6191,6 +6235,79 @@ fn a_step_of_a_drum_machine_has_its_own_effects() {
         let (wet, by_panel) = (sound(false, false), sound(false, true));
         assert!(wet != by_panel);
         assert!(sound(true, false) == by_panel);
+    }
+}
+
+/// (this fork) PATTERN EDIT of a drum machine: a pan knob for each step of the chosen sound. One
+/// that follows the panel shows the FLIP face's pan; a drag gives the step its own, a right click
+/// takes it away; it is heard.
+#[test]
+fn a_step_of_a_drum_machine_has_its_own_pan() {
+    use orb_engine::step_own::pan;
+    for row in [2, 3] {
+        let window = || {
+            let mut h = Harness::new_song();
+            h.calls(2);
+            h.click_mode(0);
+            h.calls(2);
+            let sel = h.app.panel.rows[row].pattern;
+            h.app.open_notes(row, None, sel);
+            h.frame(vec![]);
+            let at = Harness::mid(h.app.drum_rect(2, 0).unwrap());
+            h.click_at(at);
+            h.wait();
+            (h, sel)
+        };
+        let (mut h, sel) = window();
+        let own = |h: &Harness, step: usize| pan(h.app.panel.step_own(row, sel, step, 2));
+        let knob = |h: &Harness, step: usize| Harness::mid(h.app.drum_pan_rect(step).unwrap());
+        // following the panel: as the FLIP face's pan, and with it
+        let id = format!("{}.pan2", ["tr808f", "tr909f"][row - 2]);
+        for v in [10, 100] {
+            h.app.panel.set_knob(&id, v);
+            let want = h.app.panel.voice_mix(row - 2).pan[2];
+            assert_eq!(h.app.drum_pan((row, sel), 2, 3), (want, false));
+        }
+        let panel = h.app.panel.voice_mix(row - 2).pan[2];
+        // a click alone gives nothing
+        let at = knob(&h, 3);
+        h.click_at(at);
+        assert_eq!(own(&h, 3), None);
+        // a drag up turns it right, down left; that step's alone, one undo step
+        let steps = h.app.undo.len();
+        h.wait();
+        h.sweep(&[at, at - Vec2::new(0.0, 4.0), at - Vec2::new(0.0, 8.0)]);
+        let right = own(&h, 3).unwrap();
+        assert!(right > panel, "{right} {panel}");
+        assert_eq!(h.app.drum_pan((row, sel), 2, 3), (right, true));
+        assert_eq!(own(&h, 2), None);
+        assert_eq!(h.app.panel.step_own(row, sel, 3, 1), 0);
+        assert_eq!(h.app.undo.len(), steps + 1);
+        h.wait();
+        h.sweep(&[at, at + Vec2::new(0.0, 200.0)]);
+        assert_eq!(own(&h, 3), Some(0));
+        // a right click follows the panel again
+        h.wait();
+        h.secondary_at(at);
+        assert_eq!(own(&h, 3), None);
+        assert!(!h.app.drum_pan((row, sel), 2, 3).1);
+        h.app.undo();
+        h.calls(2);
+        assert_eq!(own(&h, 3), Some(0));
+        // heard: the first hit hard left or right is not as the panel's
+        let sound = |to: Option<f32>| {
+            let (mut h, _) = window();
+            if let Some(dy) = to {
+                let at = Harness::mid(h.app.drum_pan_rect(0).unwrap());
+                h.sweep(&[at, at + Vec2::new(0.0, dy)]);
+            }
+            h.calls(140);
+            h.click("transport.play");
+            h.calls(20)
+        };
+        let by_panel = sound(None);
+        let (left, right) = (sound(Some(200.0)), sound(Some(-200.0)));
+        assert!(left != by_panel && right != by_panel && left != right);
     }
 }
 

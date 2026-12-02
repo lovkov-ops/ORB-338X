@@ -2244,11 +2244,12 @@ fn channel_comp(c: &mut Cuts) {
 /// The 303s' channels' COMP face with the sidechain (this fork, the user's `comp sc 303 1` and
 /// `2`): the controls of [`channel_comp`] a little higher, and under them the SC knob and the
 /// lamp that picks the BD the channel dips to, red at the 808 (the mockup `1`) and orange at
-/// the 909 (`2`), with its label. The drum machines' channels keep the COMP face.
+/// the 909 (`2`), with its label. The drum machines' channels have it too (this fork), their
+/// lamp the other one's.
 fn channel_comp_sc(c: &mut Cuts) {
     let (ms, md) = (Mockup::comp_sc(), Mockup::comp_sc2());
     let rows = |c: &mut Cuts, id: &str, x: f32, y: f32| {
-        for ch in 0..2 {
+        for ch in 0..4 {
             let id = id.replace('#', &(ch + 1).to_string());
             c.place(&id, x, y + 115.0 * ch as f32);
         }

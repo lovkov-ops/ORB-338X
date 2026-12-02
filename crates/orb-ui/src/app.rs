@@ -794,8 +794,7 @@ impl App {
             // a drum machine's FLIP face, a mixer channel's COMP face (this fork)
             let name = match layout::row_at(x, y) {
                 // the 303s' channels' with the sidechain
-                Some(r) if name == "bg_mixer" && self.panel.ccomp_open[r] && r < 2 => "bg_ccomp_sc",
-                Some(r) if name == "bg_mixer" && self.panel.ccomp_open[r] => "bg_ccomp",
+                Some(r) if name == "bg_mixer" && self.panel.ccomp_open[r] => "bg_ccomp_sc",
                 _ => self.panel.background(name),
             };
             let (w, h) = part_size(name);

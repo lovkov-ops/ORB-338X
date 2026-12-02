@@ -144,6 +144,8 @@ pub(crate) enum Grab {
     Param(usize, bool),
     /// A drum machine's steps that get this value; the last one's sound and step.
     Hits(u8, (usize, usize)),
+    /// A drum machine's step's pan knob: its step, where it was pressed (y) and its pan then.
+    Pan(usize, f32, u8),
     End,
     /// The window, where on it.
     Window(Vec2),
@@ -827,7 +829,9 @@ impl App {
         let place = self.note_place(p);
         let drums = self.notes.as_ref().is_some_and(|n| n.row >= 2);
         let grab = match grab {
-            Grab::Hits(..) | Grab::Param(..) if drums => self.drum_move(p, grab, shift),
+            Grab::Hits(..) | Grab::Param(..) | Grab::Pan(..) if drums => {
+                self.drum_move(p, grab, shift)
+            }
             Grab::Draw(step, note) if (step, note) != place => {
                 self.draw_note(place.0, place.1, !shift);
                 Grab::Draw(place.0, place.1)
