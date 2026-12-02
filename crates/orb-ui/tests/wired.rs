@@ -3572,12 +3572,15 @@ fn points_are_put_on_the_release_and_marked() {
     };
     let marks = |h: &Harness| h.app.marked_points().to_vec();
     const NONE: [usize; 0] = [];
-    // nothing until the release, then where it is
+    // nothing until the release, then where it is; held still it is not drawn, moved it is
     let (a, b) = (at(&h, 384, 40), at(&h, 576, 90));
     h.move_to(a);
     h.down(Modifiers::NONE);
+    h.frame(vec![]);
+    assert!(!h.app.shows_new_point());
     h.move_to(b);
     h.calls(2);
+    assert!(h.app.shows_new_point());
     assert_eq!((of(&h), h.app.undo.len()), (vec![], 0));
     for _ in 0..40 {
         h.frame(vec![]);
@@ -3613,7 +3616,18 @@ fn points_are_put_on_the_release_and_marked() {
     // a press held marks what its rectangle has, the right button the same
     let (p, q) = (at(&h, 900, 120), at(&h, 1200, 40));
     h.wait();
-    h.left_drag(p, q, 40);
+    h.move_to(p);
+    h.down(Modifiers::NONE);
+    for _ in 0..40 {
+        h.frame(vec![]);
+        assert!(!h.app.shows_new_point(), "no point drawn and taken away");
+    }
+    for k in [0.5, 1.0] {
+        h.move_to(p + (q - p) * k);
+        assert!(!h.app.shows_new_point());
+    }
+    h.up();
+    h.frame(vec![]);
     assert_eq!((marks(&h), of(&h)), (vec![1, 2], was.clone()));
     h.key(egui::Key::Escape);
     assert_eq!(
@@ -6601,4 +6615,67 @@ fn a_step_of_the_808_has_its_own_alternate_sound() {
     h.app.new_now();
     h.calls(2);
     assert!(h.app.panel.pattern_own(2, sel + 1).is_empty());
+}
+
+/// (this fork) The cells' menu sets the loop's start at a bar's beginning and its end at its end;
+/// the other side goes too when it would be crossed. An effect's cell has a menu of only these
+/// two. Each is one step of Undo.
+#[test]
+fn the_arrangers_menu_sets_the_loop() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.frame(vec![]);
+    let at = |h: &Harness| {
+        let t = &h.app.panel.transport;
+        (t.loop_start / BAR, t.loop_end / BAR)
+    };
+    let set = |h: &mut Harness, row: usize, bar: usize, item: Item| {
+        h.right_click(row, bar);
+        let m = h.app.cell_menu().unwrap();
+        assert_eq!((m.row, m.bar), (row, bar));
+        assert!(h.app.cell_menu_usable(item), "always, an empty cell too");
+        h.item(item);
+        assert!(h.app.cell_menu().is_none());
+        h.calls(2);
+    };
+    let was = at(&h);
+    // an empty cell: its menu has all the items
+    h.right_click(0, 5);
+    assert_eq!(h.app.cell_menu().unwrap().items(), Item::ALL);
+    h.key(egui::Key::Escape);
+    set(&mut h, 0, 5, Item::LoopEnd);
+    assert_eq!(at(&h), (was.0, 6));
+    set(&mut h, 1, 2, Item::LoopStart);
+    assert_eq!(at(&h), (2, 6));
+    // past the end: the end goes to that bar's end
+    set(&mut h, 2, 9, Item::LoopStart);
+    assert_eq!(at(&h), (9, 10));
+    // before the start: the start goes to that bar
+    set(&mut h, 3, 4, Item::LoopEnd);
+    assert_eq!(at(&h), (4, 5));
+    set(&mut h, 3, 4, Item::LoopStart);
+    assert_eq!(at(&h), (4, 5), "a bar is left");
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(at(&h), (9, 10), "both sides one step");
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(at(&h), (2, 6));
+    // the master's row: only the loop's items
+    let master = 8;
+    let grid = h.cell(1, 1);
+    for _ in 0..10 {
+        if h.app.cell_rect(master, 0).is_some() {
+            break;
+        }
+        h.move_to(grid);
+        h.wheel(-1.0);
+    }
+    h.right_click(master, 7);
+    let m = h.app.cell_menu().unwrap();
+    assert_eq!(m.items(), [Item::LoopStart, Item::LoopEnd]);
+    h.item(Item::LoopEnd);
+    h.calls(2);
+    assert_eq!(at(&h), (2, 8));
 }

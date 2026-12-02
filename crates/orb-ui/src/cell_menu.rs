@@ -6,6 +6,10 @@
 //! the cell alone (it is outlined). A press beside it and Escape close it. (A Mac's Ctrl click,
 //! which is a right click there, chooses one more cell instead: arranger.rs.)
 //!
+//! Under them, SET LOOP START and SET LOOP END (this fork) put the loop's start at the bar's
+//! beginning or its end at the bar's end; when that would cross the other side, that one goes too,
+//! a bar left between. On an effect's or the master's cell the menu has only these two.
+//!
 //! On a pattern button (of the shown bank, lit or not, in any mode) it is the pattern's: CUT, COPY,
 //! PASTE and DELETE are of what is in it (pattern_clip.rs), and it stays as it is which one is
 //! selected; PATTERN EDIT selects it in the pattern mode. The pattern buttons of PATTERN EDIT's
@@ -26,6 +30,7 @@ use orb_engine::seq::{ARRANGE_BARS, EMPTY};
 use crate::app::{App, View};
 use crate::generate::GREEN;
 use crate::layout::{PANEL_H, PANEL_W};
+use crate::model::BAR;
 use crate::palette::{INK, SLATE_DARK};
 use crate::pattern_clip::PatternClip;
 
@@ -38,6 +43,12 @@ const LINE_Y: f32 = 75.0;
 const LAST_Y: f32 = 79.0;
 /// Its height without PATTERN EDIT.
 const SHORT_H: f32 = 2.0 * ITEM_Y + 4.0 * ITEM_DY;
+/// The cells' menu: the second line, the loop's items' first top, its height.
+const LINE2_Y: f32 = LAST_Y + ITEM_DY + 2.0;
+const LOOP_Y: f32 = LINE2_Y + 4.0;
+const CELLS_H: f32 = LOOP_Y + 2.0 * ITEM_DY + ITEM_Y;
+/// The menu with only the loop's items.
+const LOOP_H: f32 = 2.0 * ITEM_Y + 2.0 * ITEM_DY;
 const CORNER: f32 = 5.0;
 const TEXT: f32 = 7.4;
 const GRAY: Color32 = Color32::from_gray(0x56);
@@ -53,16 +64,33 @@ pub enum Item {
     Paste,
     Delete,
     PatternEdit,
+    LoopStart,
+    LoopEnd,
 }
 
 impl Item {
-    pub const ALL: [Item; 5] = [
+    pub const ALL: [Item; 7] = [
         Item::Cut,
         Item::Copy,
         Item::Paste,
         Item::Delete,
         Item::PatternEdit,
+        Item::LoopStart,
+        Item::LoopEnd,
     ];
+
+    /// What the menu shows.
+    fn word(self) -> &'static str {
+        match self {
+            Item::Cut => "Cut",
+            Item::Copy => "Copy",
+            Item::Paste => "Paste",
+            Item::Delete => "Delete",
+            Item::PatternEdit => "Pattern Edit",
+            Item::LoopStart => "Set Loop Start",
+            Item::LoopEnd => "Set Loop End",
+        }
+    }
 }
 
 /// The open menu: where it is (panel pixels), its row, and its cells' bars and the bar clicked, or
@@ -81,13 +109,49 @@ pub struct CellMenu {
 impl CellMenu {
     /// Its items.
     pub fn items(&self) -> &'static [Item] {
-        &Item::ALL[..if self.in_notes { 4 } else { 5 }]
+        if self.in_notes {
+            &Item::ALL[..4]
+        } else if self.pattern.is_some() {
+            &Item::ALL[..5]
+        } else if self.loop_only() {
+            &Item::ALL[5..]
+        } else {
+            &Item::ALL
+        }
+    }
+
+    /// It is an effect's or the master's cell's, with only the loop's items.
+    fn loop_only(&self) -> bool {
+        self.pattern.is_none() && self.row >= 4
+    }
+
+    /// Its height.
+    fn height(&self) -> f32 {
+        if self.in_notes {
+            SHORT_H
+        } else if self.pattern.is_some() {
+            H
+        } else if self.loop_only() {
+            LOOP_H
+        } else {
+            CELLS_H
+        }
+    }
+
+    /// Where an item's top is below its own.
+    fn item_y(&self, item: Item) -> f32 {
+        let first = |at: f32, of: Item| at + ITEM_DY * (item as usize - of as usize) as f32;
+        match item {
+            Item::PatternEdit => LAST_Y,
+            Item::LoopStart | Item::LoopEnd if self.loop_only() => first(ITEM_Y, Item::LoopStart),
+            Item::LoopStart | Item::LoopEnd => first(LOOP_Y, Item::LoopStart),
+            _ => first(ITEM_Y, Item::Cut),
+        }
     }
 
     /// Where it is (panel pixels).
     pub(crate) fn rect(&self) -> Rect {
-        let h = if self.in_notes { SHORT_H } else { H };
-        Rect::from_min_size(self.at.into(), Vec2::new(W, h))
+        Rect::from_min_size(self.at.into(), Vec2::new(W, self.height()))
     }
 }
 
@@ -135,20 +199,23 @@ impl App {
         self.cell_menu.as_ref()
     }
 
-    /// Opens the menu of cell (`row`, `bar`) at a panel point.
+    /// Opens the menu of cell (`row`, `bar`) at a panel point; an effect's or the master's
+    /// (`row` 4 on) has only the loop's items.
     pub fn open_cell_menu(&mut self, row: usize, bar: usize, at: Pos2) {
         let bars = match self.chosen_cells() {
             Some((r, bars)) if r == row && bars.contains(&bar) => bars,
             _ => vec![bar],
         };
-        self.cell_menu = Some(CellMenu {
-            at: menu_at(at, H),
+        let mut m = CellMenu {
+            at: (0.0, 0.0),
             row,
             bars,
             bar,
             pattern: None,
             in_notes: false,
-        });
+        };
+        m.at = menu_at(at, m.height());
+        self.cell_menu = Some(m);
     }
 
     /// Opens the menu of pattern `pattern` of row `row`, whose button is at `button`.
@@ -188,11 +255,7 @@ impl App {
     pub fn cell_menu_rect(&self, item: Item) -> Option<(f32, f32, f32, f32)> {
         let m = (self.cell_menu.as_ref()).filter(|m| m.items().contains(&item))?;
         let (x, y) = m.at;
-        let dy = match item {
-            Item::PatternEdit => LAST_Y,
-            i => ITEM_Y + ITEM_DY * i as usize as f32,
-        };
-        Some((x, y + dy, W, ITEM_DY))
+        Some((x, y + m.item_y(item), W, ITEM_DY))
     }
 
     /// Whether an item of the open menu does something.
@@ -200,11 +263,13 @@ impl App {
         let Some(m) = (self.cell_menu.as_ref()).filter(|m| m.items().contains(&item)) else {
             return false;
         };
+        if let Item::LoopStart | Item::LoopEnd = item {
+            return true;
+        }
         if m.pattern.is_some() {
             return match item {
-                Item::Cut | Item::Copy | Item::Delete => true,
                 Item::Paste => self.copied_pattern().is_some_and(|c| c.fits(m.row)),
-                Item::PatternEdit => true,
+                _ => true,
             };
         }
         let cell = |bar: &usize| self.cells(m.row).get(*bar).copied().unwrap_or(EMPTY);
@@ -212,6 +277,7 @@ impl App {
             Item::Cut | Item::Copy | Item::Delete => m.bars.iter().any(|b| cell(b) != EMPTY),
             Item::Paste => self.cell_clip.as_ref().is_some_and(|c| c.row == m.row),
             Item::PatternEdit => cell(&m.bar) != EMPTY,
+            Item::LoopStart | Item::LoopEnd => true,
         }
     }
 
@@ -223,6 +289,10 @@ impl App {
         let Some(m) = self.cell_menu.take() else {
             return;
         };
+        if let Item::LoopStart | Item::LoopEnd = item {
+            self.loop_at_bar(item == Item::LoopEnd, m.bar);
+            return;
+        }
         if let Some((p, _)) = m.pattern {
             match item {
                 Item::Cut => self.pattern_copy_at(m.row, p, true),
@@ -235,6 +305,7 @@ impl App {
                     }
                     self.open_notes(m.row, None, p);
                 }
+                Item::LoopStart | Item::LoopEnd => {}
             }
             return;
         }
@@ -248,6 +319,27 @@ impl App {
                     self.open_notes(m.row, Some(m.bar), p);
                 }
             }
+            Item::LoopStart | Item::LoopEnd => {}
+        }
+    }
+
+    /// The loop starts at bar `bar`'s beginning, or (`end`) ends at its end; the other side goes
+    /// too when it would be crossed, a bar left between. One step of Undo.
+    pub fn loop_at_bar(&mut self, end: bool, bar: usize) {
+        let bar = bar as i32;
+        let t = &self.panel.transport;
+        let (start, stop) = (t.loop_start, t.loop_end);
+        self.undo.drawing();
+        if end {
+            if (bar + 1) * BAR <= start {
+                self.panel.move_loop(false, bar);
+            }
+            self.panel.move_loop(true, bar + 1);
+        } else {
+            if bar * BAR >= stop {
+                self.panel.move_loop(true, bar + 1);
+            }
+            self.panel.move_loop(false, bar);
         }
     }
 
@@ -406,7 +498,11 @@ impl App {
                 if m.in_notes {
                     // on the window, which is black too
                     p.rect_stroke(rect, round(CORNER), stroke, egui::StrokeKind::Inside);
-                } else {
+                } else if !m.loop_only() {
+                    p.line_segment([line(4.0), line(W - 4.0)], stroke);
+                }
+                if m.items().len() == Item::ALL.len() {
+                    let line = |x: f32| view.rect(m.at.0 + x, m.at.1 + LINE2_Y, 0.0, 0.0).min;
                     p.line_segment([line(4.0), line(W - 4.0)], stroke);
                 }
                 for &i in m.items() {
@@ -415,13 +511,13 @@ impl App {
                     if on && hover.is_some_and(|h| r.contains(h)) {
                         p.rect_filled(r.shrink2(Vec2::new(4.0 * k, k)), round(2.0), SLATE_DARK);
                     }
-                    let (word, key) = match i {
-                        Item::Cut => ("CUT", Some(&crate::pattern_clip::CUT)),
-                        Item::Copy => ("COPY", Some(&crate::pattern_clip::COPY)),
-                        Item::Paste => ("PASTE", Some(&crate::pattern_clip::PASTE)),
-                        Item::Delete => ("DELETE", None),
-                        Item::PatternEdit => ("PATTERN EDIT", None),
+                    let key = match i {
+                        Item::Cut => Some(&crate::pattern_clip::CUT),
+                        Item::Copy => Some(&crate::pattern_clip::COPY),
+                        Item::Paste => Some(&crate::pattern_clip::PASTE),
+                        _ => None,
                     };
+                    let word = i.word();
                     let color = match i {
                         _ if !on => GRAY,
                         Item::PatternEdit => GREEN,

@@ -1077,7 +1077,7 @@ impl App {
                     && r.rect.contains(pos)
                     && self.arranger.grab.is_none()
                     && (self.on_steps(view.to_panel(pos))
-                        || self.machine_cell(view.to_panel(pos)).is_some()) =>
+                        || self.grid_cell(view.to_panel(pos)).is_some()) =>
                 {
                     self.cell_menu = None;
                     self.arranger.grab = Some(Grab::Right(view.to_panel(pos)));
@@ -1213,6 +1213,12 @@ impl App {
                 steps.then_some(None)
             }
         }
+    }
+
+    /// The cell (row, bar) of any row at a place of the grid's cells, not zoomed.
+    fn grid_cell(&self, p: Pos2) -> Option<(usize, usize)> {
+        let on = p.x >= CELL_X - 0.5 && p.x < VBAR.0 - 0.5 && p.y < HBAR.1 - 1.5;
+        (on && self.arranger.zoom.is_none()).then(|| self.cell_at(p))
     }
 
     /// The machine's cell (row, bar) at a place of the patterns' grid.
@@ -1376,11 +1382,21 @@ impl App {
         self.arranger.marked.as_ref().map_or(&[], |m| &m.which)
     }
 
-    /// The lane as it is with the new point that a press shows, and which point that is.
+    /// Whether a press shows the new point it puts (only once it has moved).
+    pub fn shows_new_point(&self) -> bool {
+        self.new_lane().is_some()
+    }
+
+    /// The lane as it is with the new point that a press shows once moved, and which point that
+    /// is.
     fn new_lane(&self) -> Option<(Lane, usize)> {
-        let Some(Grab::New { at, .. }) = self.arranger.grab else {
+        // held still it is not drawn: it may become a marquee (put where let go)
+        let Some(Grab::New { at, then, .. }) = self.arranger.grab else {
             return None;
         };
+        if then != f64::MAX {
+            return None;
+        }
         let par = self.lane_param()?;
         let mut lane = self.lane().cloned().unwrap_or_else(|| {
             let mut under = self.lane_curve();
@@ -1592,7 +1608,7 @@ impl App {
             // a right click on a cell: its menu (cell_menu.rs)
             Some(Grab::Right(at)) => {
                 self.arranger.cell_marks = None;
-                match self.machine_cell(at) {
+                match self.machine_cell(at).or_else(|| self.grid_cell(at)) {
                     Some((row, bar)) => self.open_cell_menu(row, bar, at),
                     None => self.cell_menu = None,
                 }
@@ -2270,7 +2286,7 @@ impl App {
                 }
                 if let Some((x, y, w, h)) = close {
                     let at = view.rect(x, y, w, h).center();
-                    paint_word(ui, at, Align2::CENTER_CENTER, "CLOSE", 7.0, INK, k);
+                    paint_word(ui, at, Align2::CENTER_CENTER, "Close", 7.0, INK, k);
                 }
                 r
             });

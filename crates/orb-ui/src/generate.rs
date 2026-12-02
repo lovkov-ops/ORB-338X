@@ -39,7 +39,7 @@ use crate::random::{self, Rng};
 use crate::scale::{self, KEYS, SCALES, ScaleKeys};
 
 /// The actions in the right column of rows 2 to 4, by `Op`.
-pub const ACTIONS: [&str; 3] = ["GENERATE", "ALTER", "SHIFT"];
+pub const ACTIONS: [&str; 3] = ["Generate", "Alter", "Shift"];
 /// The rows: SCALE/KEY, the three actions' rows, and RESET/UNDO/REDO.
 pub const ROW_COUNT: usize = 5;
 /// The menu's size in panel pixels.
@@ -66,9 +66,9 @@ const TRACKING: f32 = 0.35;
 /// How far apart the two drawings of a word are (they make it bold).
 const BOLD: f32 = 0.3;
 /// The last row's buttons.
-pub const RESET: &str = "RESET";
-pub const UNDO: &str = "UNDO";
-pub const REDO: &str = "REDO";
+pub const RESET: &str = "Reset";
+pub const UNDO: &str = "Undo";
+pub const REDO: &str = "Redo";
 /// The widths of the left column (the scale, the five buttons) and the right one (the key
 /// note, the actions) in panel pixels, and of the last row's three buttons.
 /// The menu's corner radius in panel pixels.
@@ -181,6 +181,23 @@ pub(crate) fn usable(sk: &ScaleKeys, synth: usize, field: Field) -> bool {
 pub(crate) fn list_h(sk: &ScaleKeys, l: &List) -> Option<f32> {
     let n = options(sk, l.synth, l.field).len();
     (n > 0).then(|| CELL_H * n.min(LIST_ROWS) as f32)
+}
+
+/// A name as the menus show it (this fork): each word's first letter capital, the rest small
+/// ("HARM MINOR" is "Harm Minor", "MINOR 3RD" "Minor 3rd").
+pub fn title_case(name: &str) -> String {
+    let mut first = true;
+    name.chars()
+        .map(|c| {
+            let c = if first {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            };
+            first = c == ' ';
+            c
+        })
+        .collect()
 }
 
 fn item_name(field: Field, i: usize) -> &'static str {
@@ -750,21 +767,21 @@ fn paint_fields(ui: &Ui, sk: &ScaleKeys, synth: usize, sf: Rect, kf: Rect, scale
     let c = sk.get(synth);
     let field = |r: Rect, chosen: Option<&'static str>, name: &'static str, usable: bool| {
         let (t, color) = match chosen {
-            Some(t) => (t, GREEN),
-            None => (name, if usable { INK } else { OFF }),
+            Some(t) => (title_case(t), GREEN),
+            None => (name.to_string(), if usable { INK } else { OFF }),
         };
-        paint_text(ui, r.center(), t, TEXT_SIZE, color, scale);
+        paint_text(ui, r.center(), &t, TEXT_SIZE, color, scale);
     };
     field(
         sf,
         c.scale.map(|s| SCALES[s].0),
-        "SCALE",
+        "Scale",
         !sk.scale_options(synth).is_empty(),
     );
     field(
         kf,
         c.key.map(|k| KEYS[k]),
-        "KEY",
+        "Key",
         !sk.key_options(synth).is_empty(),
     );
 }
@@ -796,7 +813,7 @@ fn paint_list(ui: &Ui, sk: &ScaleKeys, l: &List, r: Rect, hover: Option<Pos2>, s
         p.text(
             item.center(),
             Align2::CENTER_CENTER,
-            item_name(l.field, i),
+            title_case(item_name(l.field, i)),
             font(scale),
             color,
         );

@@ -148,7 +148,10 @@ fn escape_and_a_click_outside_close_the_menu_and_a_click_inside_does_not() {
 fn the_menu_is_under_its_button_inside_the_panel_as_the_drawing() {
     // (this fork) five rows: SCALE | KEY, GENERATE, ALTER, SHIFT, RESET .. UNDO REDO, in the
     // drawing's 143 x 100 (assets/mockup/randomizer.svg) with margins of 4
-    assert_eq!(ACTIONS, ["GENERATE", "ALTER", "SHIFT"]);
+    assert_eq!(ACTIONS, ["Generate", "Alter", "Shift"]);
+    // the scales' names are shown so, and kept in capitals
+    let shown = ["HARM MINOR", "MINOR 3RD", "RAGA 1", "C#"].map(generate::title_case);
+    assert_eq!(shown, ["Harm Minor", "Minor 3rd", "Raga 1", "C#"]);
     assert_eq!((MENU_W, MENU_H), (143.0, 100.0));
     assert_eq!(COL_W[0] + COL_W[1] + 8.0, MENU_W);
     let h = Harness::new();
@@ -509,12 +512,15 @@ fn undo_and_redo_step_through_the_menus_changes() {
 fn reset_puts_the_menu_back_as_it_starts_and_keeps_the_pattern() {
     // (this fork) RESET, in red, at the last row's left
     let mut h = Harness::new();
+    // the same notes every run: GENERATE has made some (an UNDO step)
+    h.app.set_random_seed(37);
     h.click_at(button(0));
     h.choose_scale_key(0, SCALES[0].0);
     h.run(0, Op::Random, &[0]);
     assert!(h.app.row_done(0, Op::Random.row()));
     h.run(0, Op::Move, &[1]);
     let pattern = h.app.panel.pattern_303(0);
+    assert!(h.app.can_undo(0, false));
 
     let r = h.app.reset_rect(0).unwrap();
     let (mx, my, _, mh) = h.app.generate_rect(0).unwrap();
