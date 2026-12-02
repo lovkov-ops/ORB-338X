@@ -535,6 +535,51 @@ pub fn shift(points: &mut [Point], i: usize, tick: i32, value: u8) {
     points[i].value = value;
 }
 
+/// Moves the points `which` (in order) by so many ticks and so much, together, as far as the
+/// first of them can go: in the song, and in `lo..=hi`. Those of the others that are where one of
+/// them comes to go. What the points are then, and which they are.
+pub fn shift_marked(
+    points: &[Point],
+    which: &[usize],
+    (ticks, value): (i32, i32),
+    (lo, hi): (u8, u8),
+) -> (Vec<Point>, Vec<usize>) {
+    let of = |f: fn(&Point) -> i32| which.iter().map(move |&i| f(&points[i]));
+    let (first, last) = (of(|p| p.tick).min(), of(|p| p.tick).max());
+    let (least, most) = (of(|p| p.value.into()).min(), of(|p| p.value.into()).max());
+    let (Some(first), Some(last)) = (first, last) else {
+        return (points.to_vec(), Vec::new());
+    };
+    let ticks = ticks.min(LAST_POINT - last).max(-first);
+    let value =
+        (value.min(i32::from(hi) - most.unwrap_or(0))).max(i32::from(lo) - least.unwrap_or(0));
+    let mut out: Vec<(usize, Point)> = points.iter().copied().enumerate().collect();
+    for &i in which {
+        let p = &mut out[i].1;
+        p.tick += ticks;
+        p.value = (i32::from(p.value) + value) as u8;
+    }
+    if ticks != 0 {
+        let at: Vec<i32> = which.iter().map(|&i| out[i].1.tick).collect();
+        for k in (0..points.len()).rev() {
+            if !which.contains(&out[k].0) && at.contains(&out[k].1.tick) {
+                out.remove(k);
+            }
+        }
+        out.sort_by_key(|q| q.1.tick);
+    }
+    let mut points: Vec<Point> = out.iter().map(|q| q.1).collect();
+    // a line through what is recorded between two points is drawn over it when they are others
+    for (k, p) in points.iter_mut().enumerate() {
+        let before = k.checked_sub(1).map(|b| out[b].0);
+        if p.shape == Shape::Under && before != out[k].0.checked_sub(1) {
+            p.shape = Shape::Line(0);
+        }
+    }
+    let which = (0..out.len()).filter(|&k| which.contains(&out[k].0));
+    (points, which.collect())
+}
+
 /// Takes point `i` away; the next one's values then go to it in a straight line.
 pub fn take(points: &mut Vec<Point>, i: usize) {
     points.remove(i);

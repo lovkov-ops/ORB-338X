@@ -36,13 +36,17 @@
 //!   on another row's icon shows that row. A click on the zoomed row's icon (a Shift click on the
 //!   steps, Escape) goes back to the patterns. A double click in the list takes all the parameter's
 //!   automation away, the points and what was recorded: it stays at its value at the start.
-//! - On the zoomed steps a press puts a point of the chosen parameter at the step, a drag moves it
-//!   (its value shows), a double click on it takes it away. The values go from point to point in a
-//!   line, to the first one from the song's start; after the last one they stay. Near the middle of
-//!   the line between two points (of what shows of it) a square appears: a drag of it bends the
-//!   line through the pointer's height, a double click on it straightens it. So does an Option drag
-//!   up or down, and an Option double click, anywhere on the line. A switch's values do not move in
-//!   between.
+//! - On the zoomed steps a press shows a point of the chosen parameter at the step, with its line
+//!   and its value, a drag moves it, the release puts it there. A drag of a point moves it, a
+//!   double click on it takes it away. The values go from point to point in a line, to the first
+//!   one from the song's start; after the last one they stay. Near the middle of the line between
+//!   two points (of what shows of it) a square appears: a drag of it bends the line through the
+//!   pointer's height, a double click on it straightens it. So does an Option drag up or down, and
+//!   an Option double click, anywhere on the line. A switch's values do not move in between.
+//! - A press held there a while without a move ([`HOLD`]), or the right button, then a drag draws a
+//!   rectangle: the points in it are marked, they blink. A drag of one of them moves them all, over
+//!   the others, one they come to rest on goes; Delete or Backspace takes them away. A click beside
+//!   them, or Escape, only unmarks them.
 //! - A right click on a machine's cell opens its menu: CUT, COPY, PASTE, DELETE and PATTERN EDIT
 //!   (cell_menu.rs, notes.rs).
 //! - A row that is off (its channel muted, its effect off) is dim.
@@ -63,8 +67,8 @@ use orb_engine::seq::{ARRANGE_BARS, EMPTY};
 
 use crate::app::{App, View, paint_part};
 use crate::automation::{
-    BEND, Key as LaneKey, Lane, Param, Point, STEP, Shape, curve, params, put, shift, take,
-    value_at,
+    BEND, Key as LaneKey, Lane, Param, Point, STEP, Shape, curve, params, put, shift, shift_marked,
+    take, value_at,
 };
 use crate::layout::Ctl;
 use crate::model::BAR;
@@ -138,6 +142,12 @@ const KEY_Y: f32 = 6.0;
 const KEY_DY: f32 = 21.0;
 const KEY_W: f32 = 14.0;
 const KEY_H: f32 = 15.0;
+/// How long (seconds) a press on the zoomed steps is held, how near its place, until it marks the
+/// points.
+pub const HOLD: f64 = 0.4;
+const STILL: f32 = 1.5;
+/// How long what is marked is dark, and light, as it blinks.
+pub(crate) const BLINK: f64 = 0.25;
 /// A second click on a cell, a point or a line of the list this soon (seconds) is a double one.
 const DOUBLE: f64 = 0.45;
 /// The wheel's points for a row.
@@ -208,6 +218,23 @@ enum Grab {
     /// The zoomed view: a Shift press on its steps, a press in its list (a line of it), on the
     /// list's scrollbar (where on the thumb).
     Steps,
+    /// A new point of the chosen parameter, until the release: where it was pressed and when, and
+    /// the place it is at.
+    New {
+        from: Pos2,
+        then: f64,
+        at: Pos2,
+    },
+    /// The right button, until it moves: where it was pressed.
+    Right(Pos2),
+    /// The rectangle that marks: its corners, and whether a press held drew it.
+    Mark {
+        from: Pos2,
+        to: Pos2,
+        held: bool,
+    },
+    /// The marked points: which of them the press is on, and where.
+    Marked(usize, Pos2),
     /// A point of the chosen parameter that moves with the pointer, and where on it.
     Point(usize, Vec2),
     /// The line to a point, bent by the pointer: the place it started at and its bend there.
@@ -232,6 +259,15 @@ enum Grab {
     Rows(f32),
 }
 
+/// Points that are marked, of the lane `key` while it has these points; as a drag of them began.
+#[derive(Clone, Debug, PartialEq)]
+struct Marked {
+    key: LaneKey,
+    points: Vec<Point>,
+    which: Vec<usize>,
+    was: (Vec<Point>, Vec<usize>),
+}
+
 /// The arranger's view.
 #[derive(Clone, Debug, Default)]
 pub struct Arranger {
@@ -244,6 +280,10 @@ pub struct Arranger {
     /// The picker's left where it stays while its keys go on from bar to bar.
     pick_x: Option<f32>,
     grab: Option<Grab>,
+    /// The grab is the right button's.
+    right: bool,
+    /// The points that are marked.
+    marked: Option<Marked>,
     /// The end of a pattern the pointer is at, or drags: its row and bar.
     pub arrow: Option<(usize, usize, End)>,
     /// The cell (or a lane's bar) clicked last and when, for a double click.
@@ -802,12 +842,11 @@ impl App {
             self.arranger.clicked_line = Some((i, now));
             return Some(Grab::Square(i, tick, at - p, p));
         }
-        let (tick, value) = self.place_at(p);
-        let i = put(&mut points, tick, value, par.max - par.min == 1);
-        self.set_points(&points);
-        // a second click there takes it away again, unless it found no room
-        self.arranger.clicked_point = Some((i, now));
-        (self.points().len() == points.len()).then_some(Grab::Point(i, Vec2::ZERO))
+        Some(Grab::New {
+            from: p,
+            then: now,
+            at: p,
+        })
     }
 
     /// Where line `n` (0..[`LIST_ROWS`]) of the zoomed view's list is (panel pixels).
@@ -930,9 +969,21 @@ impl App {
                 && self.generate_list.is_none()
                 && self.cell_menu.is_none()
                 && self.notes.is_none();
-            if free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            let key = |k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+            self.follow_marked();
+            if self.arranger.marked.is_some() && self.arranger.grab.is_none() && free {
+                if key(Key::Escape) {
+                    self.arranger.marked = None;
+                } else if key(Key::Delete) || key(Key::Backspace) {
+                    self.take_marked();
+                }
+            }
+            if free && key(Key::Escape) {
                 self.unzoom();
             }
+        }
+        if self.arranger.zoom.is_none() {
+            self.arranger.marked = None;
         }
         // an open picker is the chosen machine's, at the same bar
         if let Some((row, bar)) = self.arranger.pick
@@ -962,16 +1013,22 @@ impl App {
         let at = r.hover_pos().map(|p| view.to_panel(p));
         self.arranger.arrow = self.arrow_at(at, m.shift, m.command || m.ctrl);
         self.paint_arranger(ui, view);
+        if let Some(Grab::Mark { from, to, .. }) = self.arranger.grab {
+            let rect = Rect::from_two_pos(from, to);
+            let rect = view.rect(rect.min.x, rect.min.y, rect.width(), rect.height());
+            paint_mark(&ui.painter().with_clip_rect(area), rect);
+        }
         self.picker(ui, view);
     }
 
     /// The frame's button events one by one: a quick click (a trackpad's tap), or a whole
     /// double click, comes in one frame.
     fn arranger_input(&mut self, ui: &Ui, view: &View, r: &egui::Response, now: f64) {
-        let (events, primary, at) = ui.input(|i| {
+        let (events, primary, secondary, at) = ui.input(|i| {
             (
                 i.events.clone(),
                 i.pointer.primary_down(),
+                i.pointer.secondary_down(),
                 i.pointer.latest_pos(),
             )
         });
@@ -979,6 +1036,31 @@ impl App {
         let over = r.contains_pointer() || r.is_pointer_button_down_on();
         for e in events {
             match e {
+                // the right button on the zoomed steps marks points
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    ..
+                } if over
+                    && r.rect.contains(pos)
+                    && self.arranger.grab.is_none()
+                    && self.on_steps(view.to_panel(pos)) =>
+                {
+                    self.cell_menu = None;
+                    self.arranger.grab = Some(Grab::Right(view.to_panel(pos)));
+                    self.arranger.right = true;
+                }
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    ..
+                } if self.arranger.right => {
+                    self.move_grab(view.to_panel(pos), now);
+                    self.release(now);
+                    self.arranger.right = false;
+                }
                 // a Ctrl click of a Mac's mouse is its second button's
                 egui::Event::PointerButton {
                     pos,
@@ -1012,14 +1094,19 @@ impl App {
                     modifiers,
                 } => {
                     let p = view.to_panel(pos);
-                    if !pressed {
-                        self.move_grab(p);
+                    let here = over && r.rect.contains(pos);
+                    let steps = here && self.on_steps(p);
+                    if self.arranger.right {
+                        // the right button's grab goes on
+                    } else if !pressed {
+                        self.move_grab(p, now);
                         self.release(now);
-                    } else if over && r.rect.contains(pos) {
-                        let steps = self.arranger.zoom.is_some()
-                            && p.x >= LIST.0 + LIST.2
-                            && p.x < VBAR.0 - 0.5
-                            && p.y < HBAR.1 - 1.5;
+                    } else if let Some(grab) = self.press_marked(p, steps) {
+                        // a press beside them only unmarks them
+                        if here {
+                            self.arranger.grab = grab;
+                        }
+                    } else if here {
                         self.arranger.grab = if steps {
                             self.press_steps(p, modifiers.shift, modifiers.alt, now)
                         } else {
@@ -1027,23 +1114,187 @@ impl App {
                         };
                     }
                 }
-                egui::Event::PointerMoved(pos) => self.move_grab(view.to_panel(pos)),
+                egui::Event::PointerMoved(pos) => self.move_grab(view.to_panel(pos), now),
                 _ => {}
             }
         }
-        if primary {
+        let down = if self.arranger.right {
+            secondary
+        } else {
+            primary
+        };
+        if down {
             if let Some(p) = at {
-                self.move_grab(view.to_panel(p));
+                self.move_grab(view.to_panel(p), now);
             }
         } else {
             // a release the window did not see
             self.arranger.grab = None;
+            self.arranger.right = false;
+        }
+        match self.arranger.grab {
+            Some(Grab::New { then, .. }) => {
+                let left = (then + HOLD - now).clamp(0.0, HOLD);
+                let left = std::time::Duration::from_secs_f64(left + 0.005);
+                ui.ctx().request_repaint_after(left);
+            }
+            Some(Grab::Mark { .. }) => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
+            Some(Grab::Marked(..)) => ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing),
+            _ => {}
+        }
+        if self.arranger.marked.is_some() {
+            let next = std::time::Duration::from_secs_f64(BLINK / 4.0);
+            ui.ctx().request_repaint_after(next);
         }
     }
 
+    /// Whether a place is on the zoomed view's steps.
+    fn on_steps(&self, p: Pos2) -> bool {
+        self.arranger.zoom.is_some()
+            && p.x >= LIST.0 + LIST.2
+            && p.x < VBAR.0 - 0.5
+            && p.y < HBAR.1 - 1.5
+    }
+
+    /// A press while points are marked: on one of them it takes hold of them all, beside them it
+    /// unmarks them, on the steps (`steps`) nothing else. None: it is as any press.
+    fn press_marked(&mut self, p: Pos2, steps: bool) -> Option<Option<Grab>> {
+        let m = self.arranger.marked.as_mut()?;
+        let point = |q: &Point| (q.tick, f32::from(q.value));
+        let places: Vec<_> = m.which.iter().map(|&i| point(&m.points[i])).collect();
+        m.was = (m.points.clone(), m.which.clone());
+        let from = |&(t, v): &(i32, f32)| self.point_at(t, v).distance(p);
+        let near = (places.iter().enumerate())
+            .map(|(n, at)| (n, from(at)))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        match near {
+            Some((n, d)) if steps && d <= POINT_HIT => {
+                self.undo.drawing();
+                Some(Some(Grab::Marked(n, p)))
+            }
+            _ => {
+                self.arranger.marked = None;
+                steps.then_some(None)
+            }
+        }
+    }
+
+    /// Marks the points in a rectangle.
+    fn mark(&mut self, from: Pos2, to: Pos2) {
+        let rect = Rect::from_two_pos(from, to);
+        let points = self.points().to_vec();
+        let inside = |p: &Point| rect.contains(self.point_at(p.tick, f32::from(p.value)));
+        let which: Vec<usize> = (0..points.len()).filter(|&i| inside(&points[i])).collect();
+        self.arranger.marked = self
+            .lane_key()
+            .filter(|_| !which.is_empty())
+            .map(|key| Marked {
+                key,
+                was: (points.clone(), which.clone()),
+                points,
+                which,
+            });
+    }
+
+    /// Points that are no more the lane's (an undo, another parameter) are not marked.
+    fn follow_marked(&mut self) {
+        let key = self.lane_key();
+        let is = |m: &Marked| Some(m.key) == key && m.points == self.points();
+        if self.arranger.marked.as_ref().is_some_and(|m| !is(m)) {
+            self.arranger.marked = None;
+        }
+    }
+
+    /// Takes the marked points away.
+    fn take_marked(&mut self) {
+        let Some(m) = self.arranger.marked.take() else {
+            return;
+        };
+        self.undo.drawing();
+        let mut points = m.points;
+        for &i in m.which.iter().rev() {
+            take(&mut points, i);
+        }
+        self.set_points(&points);
+    }
+
+    /// The marked points (their numbers).
+    pub fn marked_points(&self) -> &[usize] {
+        self.arranger.marked.as_ref().map_or(&[], |m| &m.which)
+    }
+
+    /// The lane as it is with the new point that a press shows, and which point that is.
+    fn new_lane(&self) -> Option<(Lane, usize)> {
+        let Some(Grab::New { at, .. }) = self.arranger.grab else {
+            return None;
+        };
+        let par = self.lane_param()?;
+        let mut lane = self.lane().cloned().unwrap_or_else(|| {
+            let mut under = self.lane_curve();
+            if under.first().is_none_or(|e| e.0 > 0) {
+                under.insert(0, (0, self.value_of(&par)));
+            }
+            Lane {
+                points: Vec::new(),
+                under,
+            }
+        });
+        let (tick, value) = self.place_at(at);
+        let i = put(&mut lane.points, tick, value, par.max - par.min == 1);
+        Some((lane, i))
+    }
+
+    /// Puts the new point of a press where it is let go.
+    fn put_new(&mut self, at: Pos2, now: f64) {
+        let Some(par) = self.lane_param() else {
+            return;
+        };
+        self.undo.drawing();
+        let mut points = self.points().to_vec();
+        let (tick, value) = self.place_at(at);
+        let i = put(&mut points, tick, value, par.max - par.min == 1);
+        self.set_points(&points);
+        // a second click there takes it away again
+        self.arranger.clicked_point = Some((i, now));
+    }
+
     /// The pointer at `p` with the grab held.
-    fn move_grab(&mut self, p: Pos2) {
+    fn move_grab(&mut self, p: Pos2, now: f64) {
         match self.arranger.grab {
+            Some(Grab::New { from, then, at }) => {
+                let still = at.distance(from) < STILL && p.distance(from) < STILL;
+                self.arranger.grab = Some(if still && now - then >= HOLD {
+                    let held = true;
+                    Grab::Mark { from, to: p, held }
+                } else {
+                    // a hand that trembles draws no line
+                    let at = if still { from } else { p };
+                    // once moved it stays a point
+                    let then = if still { then } else { f64::MAX };
+                    Grab::New { from, then, at }
+                });
+            }
+            Some(Grab::Right(from)) if p.distance(from) >= STILL => {
+                let held = false;
+                self.arranger.grab = Some(Grab::Mark { from, to: p, held });
+            }
+            Some(Grab::Mark { from, held, .. }) => {
+                self.arranger.grab = Some(Grab::Mark { from, to: p, held });
+            }
+            Some(Grab::Marked(_, from)) => {
+                let (Some(par), Some(m)) = (self.lane_param(), &self.arranger.marked) else {
+                    return;
+                };
+                let (a, b) = (self.place_at(from), self.place_at(p));
+                let by = (b.0 - a.0, i32::from(b.1) - i32::from(a.1));
+                let range = (par.min, par.max);
+                let (points, which) = shift_marked(&m.was.0, &m.was.1, by, range);
+                self.set_points(&points);
+                let points = self.points().to_vec();
+                if let Some(m) = &mut self.arranger.marked {
+                    (m.points, m.which) = (points, which);
+                }
+            }
             Some(Grab::Cells {
                 row,
                 from,
@@ -1172,6 +1423,15 @@ impl App {
             Some(Grab::Lane(row, bar)) if self.clicked_again(row, bar, now) => self.zoom(row, bar),
             Some(Grab::Lane(row, bar)) => self.arranger.clicked = Some((row, bar, now)),
             Some(Grab::Steps) => self.unzoom(),
+            Some(Grab::New { at, .. }) => self.put_new(at, now),
+            // a slow click
+            Some(Grab::Mark {
+                from,
+                to,
+                held: true,
+            }) if from.distance(to) < STILL => self.put_new(from, now),
+            Some(Grab::Mark { from, to, .. }) => self.mark(from, to),
+            Some(Grab::Right(_)) => self.arranger.marked = None,
             Some(Grab::List(n)) => self.click_param(n, now),
             Some(Grab::Head(row)) => self.click_head(row),
             Some(Grab::Name(row)) if row < 4 => self.panel.focus = row,
@@ -1643,7 +1903,9 @@ impl App {
         let (lo, hi) = (first as i32 * BAR, (first + ZOOM_BARS) as i32 * BAR);
         let at = |q: Pos2| view.rect(q.x, q.y, 0.0, 0.0).min;
         let stroke = Stroke::new((0.6 * k).max(1.0), CHOSEN);
-        if let Some(lane) = self.lane() {
+        let new = self.new_lane();
+        if let Some(lane) = new.as_ref().map(|(l, _)| l).or(self.lane()) {
+            let dark = ui.input(|i| i.time) % (2.0 * BLINK) < BLINK;
             let mut line: Vec<Pos2> = Vec::new();
             let mut was = 0.0;
             for t in (lo..hi).step_by(6) {
@@ -1668,8 +1930,23 @@ impl App {
                     continue;
                 }
                 let c = self.point_at(q.tick, f32::from(q.value));
-                p.circle_filled(at(c), POINT_R * k, CHOSEN);
-                if matches!(self.arranger.grab, Some(Grab::Point(j, _)) if j == i) {
+                let is_new = new.as_ref().is_some_and(|&(_, j)| j == i);
+                let marked = self.marked_points().iter().position(|&j| j == i);
+                let (r, color) = match marked {
+                    Some(_) if dark => (POINT_R * 1.25, WHITE),
+                    Some(_) => (POINT_R * 1.25, CHOSEN),
+                    None => (POINT_R, CHOSEN),
+                };
+                p.circle_filled(at(c), r * k, if is_new { LABEL } else { color });
+                if is_new {
+                    p.circle_stroke(at(c), r * k, stroke);
+                }
+                let held = match self.arranger.grab {
+                    Some(Grab::Point(j, _)) => j == i,
+                    Some(Grab::Marked(n, _)) => marked == Some(n),
+                    _ => is_new,
+                };
+                if held {
                     let text = if par.max - par.min == 1 {
                         ["OFF", "ON"][usize::from(q.value > par.min)].to_string()
                     } else {
@@ -1838,6 +2115,18 @@ impl App {
             }
         }
     }
+}
+
+/// A rectangle that marks what is in it.
+pub(crate) fn paint_mark(p: &egui::Painter, rect: Rect) {
+    let stroke = Stroke::new(1.0, CHOSEN);
+    p.rect(
+        rect,
+        0.0,
+        CHOSEN.gamma_multiply(0.15),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// The curve sign on a row's header, the row at `y` (`SVG FILES/ARRANGER/arranger automation

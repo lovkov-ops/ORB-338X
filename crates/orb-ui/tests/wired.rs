@@ -3521,6 +3521,173 @@ fn a_drag_moves_the_tempo() {
     assert_eq!(tempo(&mut h).0, 20_000);
 }
 
+impl Harness {
+    /// A drag with the right button, its moves a few frames.
+    fn right_drag(&mut self, from: Pos2, to: Pos2) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.move_to(from);
+        self.frame(vec![button(from, true)]);
+        for k in [0.1, 0.6, 1.0] {
+            self.move_to(from + (to - from) * k);
+        }
+        self.frame(vec![button(to, false)]);
+        self.frame(vec![]);
+    }
+
+    /// A drag with the left one, the frames of `held` before its moves.
+    fn left_drag(&mut self, from: Pos2, to: Pos2, held: usize) {
+        self.move_to(from);
+        self.down(Modifiers::NONE);
+        for _ in 0..held {
+            self.frame(vec![]);
+        }
+        for k in [0.5, 1.0] {
+            self.move_to(from + (to - from) * k);
+        }
+        self.up();
+        self.frame(vec![]);
+    }
+}
+
+/// (this fork) A new point of the automation is put where the press ends; a press held without a
+/// move marks the points in a rectangle, the right button does without the wait; they are moved
+/// together, and taken away together.
+#[test]
+fn points_are_put_on_the_release_and_marked() {
+    use orb_ui::automation::{LAST_POINT, Shape};
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.app.zoom(0, 0);
+    h.app.choose_param(1);
+    let at = |h: &Harness, t: i32, v: i32| h.app.point_at(t, v as f32);
+    let of = |h: &Harness| -> Vec<(i32, i32)> {
+        let p = h.app.points().iter();
+        p.map(|p| (p.tick, i32::from(p.value))).collect()
+    };
+    let marks = |h: &Harness| h.app.marked_points().to_vec();
+    const NONE: [usize; 0] = [];
+    // nothing until the release, then where it is
+    let (a, b) = (at(&h, 384, 40), at(&h, 576, 90));
+    h.move_to(a);
+    h.down(Modifiers::NONE);
+    h.move_to(b);
+    h.calls(2);
+    assert_eq!((of(&h), h.app.undo.len()), (vec![], 0));
+    for _ in 0..40 {
+        h.frame(vec![]);
+    }
+    h.up();
+    h.calls(2);
+    let first = of(&h);
+    assert_eq!((first[0].0, first.len(), h.app.undo.len()), (576, 1, 1));
+    assert!((first[0].1 - 90).abs() <= 1);
+    // a slow click puts one too; a double click takes it away
+    let c = at(&h, 960, 20);
+    h.left_drag(c, c, 40);
+    assert_eq!((of(&h).len(), marks(&h)), (2, NONE.to_vec()));
+    h.wait();
+    h.click_at(c);
+    h.click_at(c);
+    assert_eq!(of(&h).len(), 1);
+    for (t, v) in [(960, 60), (1152, 100), (1536, 30)] {
+        h.wait();
+        h.click_at(at(&h, t, v));
+    }
+    let was = of(&h);
+    assert_eq!(
+        was.iter().map(|p| p.0).collect::<Vec<_>>(),
+        [576, 960, 1152, 1536]
+    );
+    // bent, which a move keeps
+    let mut bent = h.app.points().to_vec();
+    bent[2].shape = Shape::Line(40);
+    h.app.set_points(&bent);
+    h.calls(2);
+    let steps = h.app.undo.len();
+    // a press held marks what its rectangle has, the right button the same
+    let (p, q) = (at(&h, 900, 120), at(&h, 1200, 40));
+    h.wait();
+    h.left_drag(p, q, 40);
+    assert_eq!((marks(&h), of(&h)), (vec![1, 2], was.clone()));
+    h.key(egui::Key::Escape);
+    assert_eq!(
+        (marks(&h), h.app.arranger_view().zoom),
+        (NONE.to_vec(), Some(0))
+    );
+    h.right_drag(q, p);
+    assert_eq!(marks(&h), [1, 2]);
+    assert_eq!(h.app.undo.len(), steps);
+    // a press beside them only unmarks
+    h.click_at(at(&h, 240, 100));
+    assert_eq!((marks(&h), of(&h)), (NONE.to_vec(), was.clone()));
+    // moved, up and to the right, over the next one, which goes only where one rests
+    h.right_drag(q, p);
+    let grip = at(&h, 960, was[1].1);
+    h.left_drag(grip, at(&h, 960 + 96, was[1].1 + 12), 0);
+    let now = of(&h);
+    assert_eq!(
+        now.iter().map(|p| p.0).collect::<Vec<_>>(),
+        [576, 1056, 1248, 1536]
+    );
+    assert_eq!((now[1].1 - was[1].1, now[2].1 - was[2].1), (12, 12));
+    assert_eq!(h.app.points()[2].shape, Shape::Line(40));
+    assert_eq!((marks(&h), h.app.undo.len()), (vec![1, 2], steps + 1));
+    let grip = at(&h, 1056, now[1].1);
+    h.left_drag(grip, at(&h, 1056 + 480, 127), 0);
+    let over = of(&h);
+    assert_eq!(
+        over.iter().map(|p| p.0).collect::<Vec<_>>(),
+        [576, 1536, 1728]
+    );
+    assert_eq!(
+        (over[1].1, over[2].1 - over[1].1),
+        (127 - (now[2].1 - now[1].1), 40)
+    );
+    assert_eq!(marks(&h), [1, 2]);
+    h.calls(2);
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!((of(&h), marks(&h)), (now.clone(), NONE.to_vec()));
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(of(&h), was);
+    // as far as they go at the start and at the bottom
+    h.right_drag(at(&h, 500, 127), at(&h, 1700, 0));
+    assert_eq!(marks(&h), [0, 1, 2, 3]);
+    let grip = at(&h, 1536, was[3].1);
+    h.left_drag(grip, at(&h, 48, 0), 0);
+    let low = of(&h);
+    assert_eq!(
+        low.iter().map(|p| p.0).collect::<Vec<_>>(),
+        [0, 384, 576, 960]
+    );
+    assert_eq!(low[3].1, 0);
+    assert!(low.iter().all(|p| p.0 <= LAST_POINT));
+    // taken away
+    let n = h.app.undo.len();
+    h.key(egui::Key::Backspace);
+    h.calls(2);
+    assert_eq!(
+        (of(&h), marks(&h), h.app.undo.len()),
+        (vec![], NONE.to_vec(), n + 1)
+    );
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(of(&h), low);
+    // another parameter's are not marked
+    h.right_drag(at(&h, 300, 127), at(&h, 1700, 0));
+    assert_eq!(marks(&h), [1, 2, 3]);
+    h.app.choose_param(2);
+    h.frame(vec![]);
+    assert_eq!(marks(&h), NONE);
+}
+
 /// (this fork) A key of the picker chooses the next bar's cell, the picker stays under the
 /// pointer, the bars go on with it.
 #[test]
