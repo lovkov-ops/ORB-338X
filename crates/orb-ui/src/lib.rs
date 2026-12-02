@@ -28,6 +28,7 @@ pub mod layout;
 pub mod lfo;
 pub mod link;
 pub mod logo_anim;
+pub mod marks;
 pub mod menu;
 pub mod mod_info;
 pub mod model;

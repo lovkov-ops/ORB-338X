@@ -48,7 +48,10 @@
 //!   the others, one they come to rest on goes; Delete or Backspace takes them away. A click beside
 //!   them, or Escape, only unmarks them.
 //! - A right click on a machine's cell opens its menu: CUT, COPY, PASTE, DELETE and PATTERN EDIT
-//!   (cell_menu.rs, notes.rs).
+//!   (cell_menu.rs, notes.rs), at the release. A drag of the right button marks the patterns in its
+//!   rectangle, they blink; a drag of one of them moves them all to other bars, each in its row,
+//!   over the others (a cell they come to rest on is theirs). Delete or Backspace empties them; a
+//!   click beside them, or Escape, only unmarks them.
 //! - A row that is off (its channel muted, its effect off) is dim.
 //! - The wheel moves the rows up and down, and the bars with Shift or sideways; the bar under the
 //!   grid is dragged, as is the one at its right for the rows.
@@ -235,6 +238,8 @@ enum Grab {
     },
     /// The marked points: which of them the press is on, and where.
     Marked(usize, Pos2),
+    /// The marked cells, where the press took hold of them.
+    MarkedCells(Pos2),
     /// A point of the chosen parameter that moves with the pointer, and where on it.
     Point(usize, Vec2),
     /// The line to a point, bent by the pointer: the place it started at and its bend there.
@@ -268,6 +273,14 @@ struct Marked {
     was: (Vec<Point>, Vec<usize>),
 }
 
+/// Cells that are marked, (row, bar), while the rows have these bars; as a drag of them began.
+#[derive(Clone, Debug, PartialEq)]
+struct CellMarks {
+    cells: [Vec<u8>; 4],
+    which: Vec<(usize, usize)>,
+    was: ([Vec<u8>; 4], Vec<(usize, usize)>),
+}
+
 /// The arranger's view.
 #[derive(Clone, Debug, Default)]
 pub struct Arranger {
@@ -282,8 +295,9 @@ pub struct Arranger {
     grab: Option<Grab>,
     /// The grab is the right button's.
     right: bool,
-    /// The points that are marked.
+    /// The points that are marked, and the cells.
     marked: Option<Marked>,
+    cell_marks: Option<CellMarks>,
     /// The end of a pattern the pointer is at, or drags: its row and bar.
     pub arrow: Option<(usize, usize, End)>,
     /// The cell (or a lane's bar) clicked last and when, for a double click.
@@ -984,6 +998,22 @@ impl App {
         }
         if self.arranger.zoom.is_none() {
             self.arranger.marked = None;
+        } else {
+            self.arranger.cell_marks = None;
+        }
+        self.follow_cell_marks();
+        let free = !self.browsing()
+            && !self.prompting()
+            && !self.error_open()
+            && self.cell_menu.is_none()
+            && self.notes.is_none();
+        if self.arranger.cell_marks.is_some() && self.arranger.grab.is_none() && free {
+            let key = |k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+            if key(Key::Escape) {
+                self.arranger.cell_marks = None;
+            } else if key(Key::Delete) || key(Key::Backspace) {
+                self.take_cell_marks();
+            }
         }
         // an open picker is the chosen machine's, at the same bar
         if let Some((row, bar)) = self.arranger.pick
@@ -1041,11 +1071,13 @@ impl App {
                     pos,
                     button: egui::PointerButton::Secondary,
                     pressed: true,
-                    ..
+                    modifiers,
                 } if over
+                    && !modifiers.ctrl
                     && r.rect.contains(pos)
                     && self.arranger.grab.is_none()
-                    && self.on_steps(view.to_panel(pos)) =>
+                    && (self.on_steps(view.to_panel(pos))
+                        || self.machine_cell(view.to_panel(pos)).is_some()) =>
                 {
                     self.cell_menu = None;
                     self.arranger.grab = Some(Grab::Right(view.to_panel(pos)));
@@ -1101,6 +1133,8 @@ impl App {
                     } else if !pressed {
                         self.move_grab(p, now);
                         self.release(now);
+                    } else if let Some(grab) = self.press_cell_marks(p, here) {
+                        self.arranger.grab = grab;
                     } else if let Some(grab) = self.press_marked(p, steps) {
                         // a press beside them only unmarks them
                         if here {
@@ -1139,10 +1173,12 @@ impl App {
                 ui.ctx().request_repaint_after(left);
             }
             Some(Grab::Mark { .. }) => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
-            Some(Grab::Marked(..)) => ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing),
+            Some(Grab::Marked(..) | Grab::MarkedCells(_)) => {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
             _ => {}
         }
-        if self.arranger.marked.is_some() {
+        if self.arranger.marked.is_some() || self.arranger.cell_marks.is_some() {
             let next = std::time::Duration::from_secs_f64(BLINK / 4.0);
             ui.ctx().request_repaint_after(next);
         }
@@ -1177,6 +1213,123 @@ impl App {
                 steps.then_some(None)
             }
         }
+    }
+
+    /// The machine's cell (row, bar) at a place of the patterns' grid.
+    fn machine_cell(&self, p: Pos2) -> Option<(usize, usize)> {
+        if self.arranger.zoom.is_some() {
+            return None;
+        }
+        match self.grab_cell(p, false, true)? {
+            Grab::Cells { row, from, .. } if row < 4 => Some((row, from)),
+            _ => None,
+        }
+    }
+
+    /// Marks the patterns in a rectangle.
+    fn mark_cells(&mut self, from: Pos2, to: Pos2) {
+        let rect = Rect::from_two_pos(from, to);
+        let mut which = Vec::new();
+        let left = self.arranger.left;
+        for row in (self.arranger.top..self.arranger.top + SHOWN_ROWS).filter(|&r| r < 4) {
+            for bar in left..(left + SHOWN_BARS).min(ARRANGE_BARS) {
+                let Some((x, y, w, h)) = self.cell_rect(row, bar) else {
+                    continue;
+                };
+                let cell = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+                if self.cells(row).get(bar).is_some_and(|&c| c != EMPTY) && cell.intersects(rect) {
+                    which.push((row, bar));
+                }
+            }
+        }
+        let cells = std::array::from_fn(|r| self.cells(r).to_vec());
+        self.arranger.cell_marks = (!which.is_empty()).then(|| CellMarks {
+            was: (cells.clone(), which.clone()),
+            cells,
+            which,
+        });
+    }
+
+    /// The marked cells, (row, bar).
+    pub fn marked_cells(&self) -> &[(usize, usize)] {
+        self.arranger.cell_marks.as_ref().map_or(&[], |m| &m.which)
+    }
+
+    /// Cells that are no more the rows' (an undo, a recording) are not marked.
+    fn follow_cell_marks(&mut self) {
+        let same = |m: &CellMarks| (0..4).all(|r| m.cells[r] == self.cells(r));
+        if self.arranger.cell_marks.as_ref().is_some_and(|m| !same(m)) {
+            self.arranger.cell_marks = None;
+        }
+    }
+
+    /// A press while cells are marked: on one of them it takes hold of them all, beside them in
+    /// the grid it only unmarks them. None: it is as any press (they are unmarked).
+    fn press_cell_marks(&mut self, p: Pos2, here: bool) -> Option<Option<Grab>> {
+        self.arranger.cell_marks.as_ref()?;
+        let at = self.machine_cell(p).filter(|_| here);
+        let m = self.arranger.cell_marks.as_mut()?;
+        if at.is_some_and(|at| m.which.contains(&at)) {
+            m.was = (m.cells.clone(), m.which.clone());
+            self.undo.drawing();
+            return Some(Some(Grab::MarkedCells(p)));
+        }
+        self.arranger.cell_marks = None;
+        let grid = here && self.arranger.zoom.is_none() && p.x >= CELL_X - 0.5 && p.y < HBAR.1;
+        grid.then_some(None)
+    }
+
+    /// The marked cells moved from where the press took hold of them to `p`.
+    fn move_cell_marks(&mut self, from: Pos2, p: Pos2) {
+        let Some(m) = self.arranger.cell_marks.clone() else {
+            return;
+        };
+        let (cells, which) = &m.was;
+        let bars = which.iter().map(|w| w.1 as i32);
+        let (lo, hi) = (bars.clone().min().unwrap_or(0), bars.max().unwrap_or(0));
+        let last = ARRANGE_BARS as i32 - 1;
+        let by = self.cell_at(p).1 as i32 - self.cell_at(from).1 as i32;
+        let by = by.clamp(-lo, last - hi);
+        let to = |bar: usize| (bar as i32 + by) as usize;
+        let mut out = cells.clone();
+        for &(row, bar) in which {
+            out[row][bar] = EMPTY;
+        }
+        for &(row, bar) in which {
+            out[row][to(bar)] = cells[row][bar];
+        }
+        for (row, out) in out.iter().enumerate() {
+            let now = self.cells(row).to_vec();
+            let differs = |i: &usize| now.get(*i) != out.get(*i);
+            if let (Some(a), Some(b)) = (
+                (0..out.len()).find(differs),
+                (0..out.len()).rev().find(differs),
+            ) {
+                self.arrange(row, a, &out[a..=b]);
+            }
+        }
+        let cells = std::array::from_fn(|r| self.cells(r).to_vec());
+        if let Some(m) = &mut self.arranger.cell_marks {
+            m.cells = cells;
+            m.which = which.iter().map(|&(row, bar)| (row, to(bar))).collect();
+        }
+    }
+
+    /// Empties the marked cells.
+    fn take_cell_marks(&mut self) {
+        let Some(m) = self.arranger.cell_marks.take() else {
+            return;
+        };
+        self.undo.drawing();
+        for row in 0..4 {
+            let bars: Vec<usize> = m.which.iter().filter(|w| w.0 == row).map(|w| w.1).collect();
+            self.put_cells(row, &bars, EMPTY);
+        }
+    }
+
+    /// Whether a drag of marked cells goes on (one step of Undo, undo.rs).
+    pub(crate) fn cells_drag(&self) -> bool {
+        matches!(self.arranger.grab, Some(Grab::MarkedCells(_)))
     }
 
     /// Marks the points in a rectangle.
@@ -1281,6 +1434,7 @@ impl App {
             Some(Grab::Mark { from, held, .. }) => {
                 self.arranger.grab = Some(Grab::Mark { from, to: p, held });
             }
+            Some(Grab::MarkedCells(from)) => self.move_cell_marks(from, p),
             Some(Grab::Marked(_, from)) => {
                 let (Some(par), Some(m)) = (self.lane_param(), &self.arranger.marked) else {
                     return;
@@ -1430,8 +1584,19 @@ impl App {
                 to,
                 held: true,
             }) if from.distance(to) < STILL => self.put_new(from, now),
-            Some(Grab::Mark { from, to, .. }) => self.mark(from, to),
-            Some(Grab::Right(_)) => self.arranger.marked = None,
+            Some(Grab::Mark { from, to, .. }) if self.arranger.zoom.is_some() => {
+                self.mark(from, to)
+            }
+            Some(Grab::Mark { from, to, .. }) => self.mark_cells(from, to),
+            Some(Grab::Right(_)) if self.arranger.zoom.is_some() => self.arranger.marked = None,
+            // a right click on a cell: its menu (cell_menu.rs)
+            Some(Grab::Right(at)) => {
+                self.arranger.cell_marks = None;
+                match self.machine_cell(at) {
+                    Some((row, bar)) => self.open_cell_menu(row, bar, at),
+                    None => self.cell_menu = None,
+                }
+            }
             Some(Grab::List(n)) => self.click_param(n, now),
             Some(Grab::Head(row)) => self.click_head(row),
             Some(Grab::Name(row)) if row < 4 => self.panel.focus = row,
@@ -1800,6 +1965,13 @@ impl App {
                     ];
                     let t = t.map(|(x, y)| view.rect(x, y, 0.0, 0.0).min).to_vec();
                     p.add(egui::Shape::convex_polygon(t, LABEL, Stroke::NONE));
+                }
+                if self.marked_cells().contains(&(row, bar)) {
+                    let dark = self.blink_time % (2.0 * BLINK) < BLINK;
+                    let color = if dark { WHITE } else { CHOSEN };
+                    let stroke = Stroke::new((1.3 * k).max(1.5), color);
+                    p.rect_stroke(rect, round(2.0), stroke, egui::StrokeKind::Inside);
+                    continue;
                 }
                 let pick = self.arranger.pick;
                 let menu = self.cell_menu();

@@ -75,6 +75,8 @@ pub struct History {
 const DRAWN: &str = "arranger.points";
 /// The step a press in the notes' window edits.
 const NOTES: &str = "notes";
+/// The step a drag of the arranger's marked cells edits.
+const CELLS: &str = "arranger.cells";
 
 impl History {
     pub fn can_undo(&self) -> bool {
@@ -256,6 +258,9 @@ impl App {
         } else if self.notes_drag() {
             // a drag in the notes' window (notes.rs)
             Some(NOTES.to_string())
+        } else if self.cells_drag() {
+            // a drag of the arranger's marked cells
+            Some(CELLS.to_string())
         } else if let Some(id) = self.panel.held.as_ref()
             && self.panel.display(id).is_some()
         {
@@ -269,6 +274,7 @@ impl App {
                 id == g
                     && (id == DRAWN
                         || id == NOTES
+                        || id == CELLS
                         || self.panel.held.as_deref() == Some(id)
                         || now - t < SAME_STEP)
             }

@@ -3688,6 +3688,160 @@ fn points_are_put_on_the_release_and_marked() {
     assert_eq!(marks(&h), NONE);
 }
 
+/// (this fork) A drag of the right button marks a synth's notes in PATTERN EDIT; a drag of one
+/// moves them all, by steps and notes, over the others (with their ACCENT); Backspace takes them
+/// away; Escape only unmarks them.
+#[test]
+fn notes_are_marked_moved_and_taken_away() {
+    use orb_ui::model::Step303;
+    let mut h = Harness::new_song();
+    h.calls(2);
+    let note = |n: u8, accent: bool| Step303 {
+        note: n,
+        accent,
+        rest: false,
+        ..Step303::default()
+    };
+    let mut steps = [Step303::default(); 16];
+    for (s, n, a) in [(0, 0, false), (1, 2, true), (2, 4, false), (5, 7, false)] {
+        steps[s] = note(n, a);
+    }
+    h.app.panel.set_pattern_303_at(0, 0, steps);
+    h.calls(2);
+    h.app.open_notes(0, None, 0);
+    h.wait();
+    let at = |h: &Harness, s: usize, p: u8| {
+        let (x, y, w, hh) = h.app.note_rect(s, p).unwrap();
+        Pos2::new(x + w / 2.0, y + hh / 2.0)
+    };
+    let now = |h: &Harness| h.app.panel.synth[0].patterns[0];
+    let marks = |h: &Harness| h.app.note_marks();
+    // steps 1 and 2 (notes 14 and 16)
+    let (a, b) = (at(&h, 1, 14), at(&h, 2, 16));
+    h.right_drag(a + Vec2::new(-8.0, 4.0), b + Vec2::new(8.0, -4.0));
+    assert_eq!(marks(&h), [(1, 14), (2, 16)]);
+    assert_eq!(now(&h), steps, "nothing changes");
+    let n = h.app.undo.len();
+    // three steps on and a note up, over step 5's
+    h.wait();
+    h.left_drag(a, at(&h, 4, 15), 0);
+    h.calls(2);
+    let moved = now(&h);
+    assert!(moved[1].rest && moved[2].rest);
+    assert_eq!(
+        (orb_ui::notes::pitch(&moved[4]), moved[4].accent),
+        (15, true)
+    );
+    assert_eq!(
+        (orb_ui::notes::pitch(&moved[5]), moved[5].accent),
+        (17, false)
+    );
+    assert_eq!(moved[0], steps[0]);
+    assert_eq!(
+        (marks(&h), h.app.undo.len()),
+        (vec![(4, 15), (5, 17)], n + 1)
+    );
+    // Escape unmarks, the window stays
+    h.key(egui::Key::Escape);
+    assert_eq!((marks(&h), h.app.notes().is_some()), (vec![], true));
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(now(&h), steps);
+    // taken away
+    h.right_drag(a + Vec2::new(-8.0, 4.0), b + Vec2::new(8.0, -4.0));
+    h.key(egui::Key::Backspace);
+    h.calls(2);
+    let gone = now(&h);
+    assert!(gone[1].rest && gone[2].rest && !gone[0].rest && !gone[5].rest);
+    // a right click alone marks nothing
+    h.secondary_at(at(&h, 0, 12));
+    h.frame(vec![]);
+    assert_eq!((marks(&h), now(&h)), (vec![], gone));
+}
+
+/// (this fork) A drum machine's hits are marked the same, and moved to other steps and sounds.
+#[test]
+fn hits_are_marked_and_moved() {
+    let mut h = Harness::new_song();
+    h.calls(2);
+    for (inst, step, v) in [(1, 0, 1), (1, 1, 2), (2, 3, 1)] {
+        h.app.put_drum_step(3, 0, inst, step, v);
+    }
+    h.calls(2);
+    h.app.open_notes(3, None, 0);
+    h.wait();
+    let at = |h: &Harness, inst: usize, s: usize| {
+        let (x, y, w, hh) = h.app.drum_rect(inst, s).unwrap();
+        Pos2::new(x + w / 2.0, y + hh / 2.0)
+    };
+    let hits = |h: &Harness, inst: usize| -> Vec<u8> {
+        (0..6).map(|s| h.app.drum_step(3, 0, inst, s)).collect()
+    };
+    h.right_drag(
+        at(&h, 1, 0) - Vec2::new(6.0, 4.0),
+        at(&h, 1, 1) + Vec2::new(6.0, 4.0),
+    );
+    assert_eq!(h.app.note_marks(), [(0, 1), (1, 1)]);
+    h.wait();
+    // a sound down and two steps on, over SD's
+    h.left_drag(at(&h, 1, 1), at(&h, 2, 3), 0);
+    h.calls(2);
+    assert_eq!(hits(&h, 1), [0; 6]);
+    assert_eq!(hits(&h, 2), [0, 0, 1, 2, 0, 0]);
+    assert_eq!(h.app.note_marks(), [(2, 2), (3, 2)]);
+    // as far as the last sound
+    h.left_drag(at(&h, 2, 3), at(&h, 11, 3) + Vec2::new(0.0, 80.0), 0);
+    h.calls(2);
+    assert_eq!(hits(&h, 11), [0, 0, 1, 2, 0, 0]);
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(hits(&h, 2), [0, 0, 1, 2, 0, 0]);
+}
+
+/// (this fork) A drag of the right button marks patterns of the arranger; a drag of one moves them
+/// all in their rows, over the others; Delete empties them; a right click alone opens the menu.
+#[test]
+fn cells_are_marked_and_moved() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.app.arrange(1, 2, &[5, 5, 6]);
+    h.app.arrange(2, 3, &[9]);
+    h.calls(2);
+    h.wait();
+    let e = EMPTY;
+    let (a, b) = (h.cell(1, 2), h.cell(2, 3));
+    h.right_drag(a - Vec2::new(4.0, 2.0), b);
+    assert_eq!(h.app.marked_cells(), [(1, 2), (1, 3), (2, 3)]);
+    assert!(h.app.cell_menu().is_none());
+    let n = h.app.undo.len();
+    h.wait();
+    h.left_drag(h.cell(1, 3), h.cell(1, 4), 0);
+    h.calls(2);
+    assert_eq!(h.cells(1, 6), [e, e, e, 5, 5, e]);
+    assert_eq!(h.cells(2, 6), [e, e, e, e, 9, e]);
+    assert_eq!(h.app.undo.len(), n + 1);
+    assert_eq!(h.app.marked_cells(), [(1, 3), (1, 4), (2, 4)]);
+    h.app.undo();
+    h.calls(2);
+    assert_eq!(h.cells(1, 6), [e, e, 5, 5, 6, e]);
+    assert_eq!(h.app.marked_cells(), []);
+    // the start is as far as they go
+    h.right_drag(a - Vec2::new(4.0, 2.0), b);
+    h.wait();
+    h.left_drag(h.cell(1, 3), h.cell(1, 0), 0);
+    h.calls(2);
+    assert_eq!(h.cells(1, 6), [5, 5, e, e, 6, e]);
+    h.key(egui::Key::Delete);
+    h.calls(2);
+    assert_eq!(h.cells(1, 6), [e, e, e, e, 6, e]);
+    assert_eq!(h.cells(2, 3), [e; 3]);
+    // a right click alone: the menu, at the release
+    h.secondary_at(h.cell(1, 4));
+    h.frame(vec![]);
+    assert!(h.app.cell_menu().is_some());
+}
+
 /// (this fork) A key of the picker chooses the next bar's cell, the picker stays under the
 /// pointer, the bars go on with it.
 #[test]

@@ -54,7 +54,7 @@ pub const PARAMS: [&[&str]; 2] = [&["ACCENT"], &["ACCENT", "FLAM"]];
 const ALTERNATES: [&str; 5] = ["LC", "MC", "HC", "CL", "MA"];
 
 /// A sound's row; its name's left and width; the parameters' top.
-const ROW_H: f32 = 13.5;
+pub(crate) const ROW_H: f32 = 13.5;
 const NAME_X: f32 = 22.0;
 const NAME_W: f32 = 52.0;
 /// A name of the two a sound with an alternate one has.
@@ -93,7 +93,7 @@ fn params(row: usize) -> usize {
 }
 
 /// Whether sound `inst` of drum machine `row` has an alternate one.
-fn has_alternate(row: usize, inst: usize) -> bool {
+pub(crate) fn has_alternate(row: usize, inst: usize) -> bool {
     row == 2 && step_own::has_alternate(inst)
 }
 
@@ -177,7 +177,7 @@ impl App {
     }
 
     /// The open window's row and pattern.
-    fn drum_window(&self) -> Option<(usize, u8)> {
+    pub(crate) fn drum_window(&self) -> Option<(usize, u8)> {
         let n = self.notes.as_ref().filter(|n| n.row >= 2)?;
         Some((n.row, n.pattern))
     }
@@ -325,14 +325,20 @@ impl App {
     }
 
     /// Gives a step of the 808 its own choice, or takes it away.
-    fn put_drum_alternate(&mut self, pattern: u8, step: usize, inst: usize, on: Option<bool>) {
+    pub(crate) fn put_drum_alternate(
+        &mut self,
+        pattern: u8,
+        step: usize,
+        inst: usize,
+        on: Option<bool>,
+    ) {
         let own = self.panel.step_own(2, pattern, step, inst);
         let own = step_own::with_alternate(own, on);
         self.panel.put_step_own(2, pattern, step, inst, own);
     }
 
     /// The sound and the step at a place of the window; past the edges the ones at them.
-    fn drum_place(&self, p: Pos2) -> (usize, usize) {
+    pub(crate) fn drum_place(&self, p: Pos2) -> (usize, usize) {
         let inst = 1 + ((p.y - GRID_Y) / ROW_H).clamp(0.0, 10.0) as usize;
         let len = self.notes_len().unwrap_or(16) as f32;
         let step = ((p.x - GRID_X) / STEP_DX).clamp(0.0, len - 1.0) as usize;
@@ -534,6 +540,7 @@ impl App {
             }
             for s in 0..16 {
                 let fill = match self.drum_step(row, pattern, inst, s) {
+                    _ if self.note_marked(s, inst as u8) == Some(true) => WHITE,
                     0 if s / 4 % 2 == 0 => DARK,
                     0 => LIGHT,
                     // the 808's first sounds red, the alternate ones orange

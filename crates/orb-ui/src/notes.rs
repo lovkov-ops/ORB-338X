@@ -23,6 +23,8 @@
 //!   ARR) the window's choose only what is edited, and it stays when the song goes on to another
 //!   pattern; a press of a machine's own button there is the window's pattern too. A right click on
 //!   a pattern's opens its menu: CUT, COPY, PASTE and DELETE (cell_menu.rs).
+//! - A drag of the right button marks the notes (a drum machine's hits) in its rectangle; they are
+//!   moved, and taken away, together (marks.rs). A right click without a drag is as before.
 //! - A drag of the top moves the window; CLOSE, Escape and a click anywhere else close it (the
 //!   click does what it does there).
 //!
@@ -82,7 +84,7 @@ const MACHINE_X: f32 = W / 2.0;
 const NOTCH: f32 = 16.0;
 const WHEEL_REST: f64 = 0.5;
 /// The highest note: three octaves and the C over them.
-const TOP_NOTE: u8 = 36;
+pub(crate) const TOP_NOTE: u8 = 36;
 
 pub(crate) const DARK: Color32 = Color32::from_rgb(0x30, 0x39, 0x45);
 pub(crate) const LIGHT: Color32 = Color32::from_rgb(0x3b, 0x46, 0x56);
@@ -142,6 +144,12 @@ pub(crate) enum Grab {
     End,
     /// The window, where on it.
     Window(Vec2),
+    /// The right button, until it moves: where it was pressed.
+    Right(Pos2),
+    /// The rectangle that marks, its corners.
+    Mark(Pos2, Pos2),
+    /// The marked notes, where the press took hold of them.
+    Marked(Pos2),
 }
 
 /// The open window.
@@ -171,6 +179,10 @@ pub struct Notes {
     pub(crate) pressed: Option<((usize, usize), f64)>,
     /// Opened in this frame: the click that opened it is not one on it or beside it.
     fresh: bool,
+    /// The grab is the right button's.
+    pub(crate) right: bool,
+    /// The notes that are marked.
+    pub(crate) marks: Option<crate::marks::NoteMarks>,
 }
 
 /// The lowest and the highest row after the wheel, for the ZOOM and the scale it was moved in.
@@ -205,7 +217,7 @@ pub fn pitch(s: &Step303) -> u8 {
 }
 
 /// `s` with the note `p` (0..=36): its DOWN and UP stay when the note is in their octave.
-fn with_pitch(s: &Step303, p: u8) -> Step303 {
+pub(crate) fn with_pitch(s: &Step303, p: u8) -> Step303 {
     let base = 12 + 12 * u8::from(s.up) - 12 * u8::from(s.down);
     let (up, down) = if (base..=base + 12).contains(&p) {
         (s.up, s.down)
@@ -348,6 +360,8 @@ impl App {
             wheel_at: 0.0,
             pressed: None,
             fresh: true,
+            right: false,
+            marks: None,
         });
     }
 
@@ -482,7 +496,7 @@ impl App {
     }
 
     /// The scale's notes, while SCALE is on.
-    fn notes_mask(&self) -> Option<u16> {
+    pub(crate) fn notes_mask(&self) -> Option<u16> {
         let n = self.notes.as_ref().filter(|n| n.row < 2)?;
         let mask = self.scale_keys.get(n.row).mask();
         mask.filter(|_| self.notes_look.scale_on)
@@ -590,12 +604,12 @@ impl App {
         Some(len.clamp(1, 16) as usize)
     }
 
-    fn notes_steps(&self) -> Option<[Step303; 16]> {
+    pub(crate) fn notes_steps(&self) -> Option<[Step303; 16]> {
         let n = self.notes.as_ref()?;
         Some(self.panel.synth[n.row].patterns[n.pattern as usize])
     }
 
-    fn put_notes(&mut self, steps: [Step303; 16]) {
+    pub(crate) fn put_notes(&mut self, steps: [Step303; 16]) {
         if let Some(n) = &self.notes {
             (self.panel).set_pattern_303_at(n.row, n.pattern, steps);
         }
@@ -613,7 +627,7 @@ impl App {
     }
 
     /// The step and the note at a place of the window; past the grid's edges the ones at them.
-    fn note_place(&self, p: Pos2) -> (usize, u8) {
+    pub(crate) fn note_place(&self, p: Pos2) -> (usize, u8) {
         let rows = self.notes_rows();
         let h = GRID_H / rows.len().max(1) as f32;
         let last = rows.len().saturating_sub(1);
@@ -854,6 +868,12 @@ impl App {
                 }
                 grab
             }
+            Grab::Right(from) if p.distance(from) >= 1.5 => Grab::Mark(from, p),
+            Grab::Mark(from, _) => Grab::Mark(from, p),
+            Grab::Marked(from) => {
+                self.move_note_marks(from, p);
+                grab
+            }
             Grab::Window(on) => {
                 if let Some(n) = &mut self.notes {
                     let to = n.at + p.to_vec2() - on;
@@ -872,6 +892,16 @@ impl App {
     /// The grab's end: a click on a note takes it away.
     fn notes_release(&mut self) {
         let grab = self.notes.as_mut().and_then(|n| n.grab.take());
+        match grab {
+            Some(Grab::Mark(from, to)) => self.mark_notes(from, to),
+            Some(Grab::Right(at)) => {
+                self.unmark_notes();
+                if self.drum_window().is_some() {
+                    self.drum_right_press(at);
+                }
+            }
+            _ => {}
+        }
         if let Some(Grab::Move {
             step, moved: false, ..
         }) = grab
@@ -895,7 +925,22 @@ impl App {
         self.follow_pattern();
         let ctx = ui.ctx().clone();
         let free = !self.browsing() && !self.prompting() && !self.error_open();
-        if free && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        self.follow_note_marks();
+        let marked = (self.notes.as_ref()).is_some_and(|n| n.marks.is_some() && n.grab.is_none());
+        let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if free && marked && self.generate_list.is_none() {
+            if key(Key::Escape) {
+                self.unmark_notes();
+            } else if key(Key::Delete) || key(Key::Backspace) {
+                self.take_note_marks();
+            }
+        }
+        if marked {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                crate::arranger::BLINK / 4.0,
+            ));
+        }
+        if free && key(Key::Escape) {
             if self.generate_list.take().is_none() {
                 self.close_notes();
             }
@@ -1005,14 +1050,16 @@ impl App {
         (list, menu): (Option<Rect>, bool),
         now: f64,
     ) {
-        let (events, down, latest, shift) = ctx.input(|i| {
+        let (events, primary, secondary, latest, shift) = ctx.input(|i| {
             (
                 i.events.clone(),
                 i.pointer.primary_down(),
+                i.pointer.secondary_down(),
                 i.pointer.latest_pos(),
                 i.modifiers.shift,
             )
         });
+        let right = |app: &App| app.notes.as_ref().is_some_and(|n| n.right);
         // a place of the window's; the window moves with a drag of it
         let place = |app: &App, pos: Pos2| {
             let at = app.notes.as_ref().map_or(Pos2::ZERO, |n| n.at);
@@ -1027,7 +1074,9 @@ impl App {
                     modifiers,
                 } => {
                     let p = place(self, pos);
-                    if !pressed {
+                    if right(self) {
+                        // the right button's grab goes on
+                    } else if !pressed {
                         self.notes_move(p, modifiers.shift);
                         self.notes_release();
                     } else if menu {
@@ -1042,7 +1091,10 @@ impl App {
                         }
                         let h = height(self.notes.as_ref().map_or(0, |n| n.row));
                         if over && inside(p, (0.0, 0.0, W, h)) {
-                            let grab = self.notes_press(p, modifiers, now);
+                            let grab = match self.press_note_marks(p) {
+                                Some(grab) => grab,
+                                None => self.notes_press(p, modifiers, now),
+                            };
                             if let Some(n) = &mut self.notes {
                                 n.grab = grab;
                                 n.last = p;
@@ -1058,8 +1110,29 @@ impl App {
                     ..
                 } if over => {
                     let p = place(self, pos);
-                    if !self.notes_pattern_menu(p) && !menu {
+                    let free = self.notes.as_ref().is_some_and(|n| n.grab.is_none());
+                    if free && !menu && self.in_note_grid(p) {
+                        // a drag marks, a click is as ever on the release
+                        if let Some(n) = &mut self.notes {
+                            n.grab = Some(Grab::Right(p));
+                            n.right = true;
+                            n.last = p;
+                        }
+                    } else if !self.notes_pattern_menu(p) && !menu {
                         self.drum_right_press(p);
+                    }
+                }
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed: false,
+                    ..
+                } if right(self) => {
+                    let p = place(self, pos);
+                    self.notes_move(p, false);
+                    self.notes_release();
+                    if let Some(n) = &mut self.notes {
+                        n.right = false;
                     }
                 }
                 egui::Event::PointerMoved(pos) => {
@@ -1078,6 +1151,7 @@ impl App {
                 _ => {}
             }
         }
+        let down = if right(self) { secondary } else { primary };
         if down {
             if let Some(pos) = latest {
                 let p = place(self, pos);
@@ -1086,6 +1160,12 @@ impl App {
         } else if let Some(n) = &mut self.notes {
             // a release the window did not see
             n.grab = None;
+            n.right = false;
+        }
+        match self.notes.as_ref().and_then(|n| n.grab) {
+            Some(Grab::Mark(..)) => ctx.set_cursor_icon(egui::CursorIcon::Crosshair),
+            Some(Grab::Marked(_)) => ctx.set_cursor_icon(egui::CursorIcon::Grabbing),
+            _ => {}
         }
     }
 
@@ -1188,6 +1268,11 @@ impl App {
         ];
         let t = t.map(|(x, y)| pt(x, y)).to_vec();
         p.add(egui::Shape::convex_polygon(t, AMBER, Stroke::NONE));
+        if let Some(Grab::Mark(a, b)) = n.grab {
+            let r = Rect::from_two_pos(a, b);
+            let r = at((r.min.x, r.min.y, r.width(), r.height()));
+            crate::arranger::paint_mark(&p.with_clip_rect(at((0.0, 0.0, W, h))), r);
+        }
     }
 
     /// The step row `row` plays.
@@ -1285,10 +1370,15 @@ impl App {
                 continue;
             };
             let y = GRID_Y + h * i as f32;
-            let fill = if st.accent { RED } else { NOTE };
+            let lit = self.note_marked(s, q) == Some(true);
+            let fill = match st.accent {
+                _ if lit => WHITE,
+                true => RED,
+                false => NOTE,
+            };
             p.rect_filled(at((x, y + 0.35, STEP_W, h - 0.7)), corner, fill);
             if h >= 6.0 {
-                let ink = if st.accent { WHITE } else { BLACK };
+                let ink = if st.accent && !lit { WHITE } else { BLACK };
                 let name = KEYS[q as usize % 12];
                 let size = (h * 0.8).min(5.4);
                 word(x + STEP_W / 2.0, y + h / 2.0, mid, name, size, ink);

@@ -233,6 +233,8 @@ pub struct App {
     /// The egui time the panel's animation started at, and the About window's (None until its
     /// first frame after the open).
     pub(crate) logo_start: Option<f64>,
+    /// This frame's egui time, which marked notes and cells blink by (marks.rs).
+    pub(crate) blink_time: f64,
     pub(crate) about_start: Option<f64>,
     pub(crate) about_start_due: bool,
     /// The Mods > Info window (task-106): open, the number of its opens (its id), the file
@@ -320,6 +322,7 @@ impl App {
             audition_tables: None,
             logo_anim: false,
             logo_start: None,
+            blink_time: 0.0,
             about_start: None,
             about_start_due: false,
             mod_info_open: false,
@@ -733,6 +736,7 @@ impl App {
         }
         let view = View::fit(avail, ui.ctx().pixels_per_point());
         let now = ui.input(|i| i.time);
+        self.blink_time = now;
         self.panel.held = None;
         // the state before this frame's input, for Undo (this fork, undo.rs)
         self.undo_frame_start(ui);
