@@ -1330,6 +1330,20 @@ impl App {
             .map(|p| view.to_panel(p))
     }
 
+    /// The position a FLIP face's pan knob shows while its pattern plays, when the hit heard
+    /// last has a pan of its own.
+    fn flip_pan_shown(&self, id: &str) -> Option<i32> {
+        let (sec, name) = id.split_once('.')?;
+        let row = match sec {
+            "tr808f" => 2,
+            "tr909f" => 3,
+            _ => return None,
+        };
+        let inst = name.strip_prefix("pan")?.parse().ok()?;
+        let pan = self.flip_pan_heard(row, inst)?;
+        Some(behavior::knob_from_engine(i32::from(pan)))
+    }
+
     fn knob(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
         let r = self.hit(ui, c, rect);
         let (id, mut g) = Self::gesture(ui, c);
@@ -1367,6 +1381,9 @@ impl App {
 
         let k = art::knob_design(&c.part);
         let p = self.panel.knob(&c.id);
+        // a FLIP face's pan (this fork): while the pattern plays, the pan of the sound's hit heard
+        // last, its own one of PATTERN EDIT's
+        let p = self.flip_pan_shown(&c.id).unwrap_or(p);
         paint_part(ui, &format!("{}_body", k.name), rect);
         if k.ring_r > 0.0 && behavior::is_tune(&c.id) {
             // the 303's TUNE (this fork): 24 fields, 12 each side of the middle, lit from the

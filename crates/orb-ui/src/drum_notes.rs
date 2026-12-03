@@ -77,11 +77,11 @@ const BIG_SIZE: f32 = 13.0;
 /// The R buttons of the pan row and the effects' rows: their left, width and height.
 const DICE: (f32, f32, f32) = (42.5, 9.0, 8.5);
 /// How likely R turns an effect on at a step, and with two others on there already; how likely
-/// it leaves a pan the panel's, and the pans it picks (from the middle out, the middle likelier).
+/// it puts a pan hard left or right, and leaves one the panel's (else any pan).
 const FX_CHANCE: f64 = 0.3;
 const CROWDED_CHANCE: f64 = 0.05;
-const PANEL_PAN_CHANCE: f64 = 0.35;
-const PAN_SPREAD: f64 = 80.0;
+const HARD_PAN_CHANCE: f64 = 0.45;
+const PANEL_PAN_CHANCE: f64 = 0.2;
 /// The row of the pan knobs (as tall as a parameter's, the knob as its buttons), their radius, and
 /// how much a panel pixel of a drag turns one.
 const PAN_DY: f32 = 12.0;
@@ -295,13 +295,13 @@ impl App {
         let len = self.notes_len().unwrap_or(16).min(16);
         for s in 0..len {
             if which == 0 {
-                let pan = match self.rng.chance(PANEL_PAN_CHANCE) {
-                    true => None,
-                    false => {
-                        let u = (self.rng.unit() + self.rng.unit()) / 2.0 - 0.5;
-                        let pan = f64::from(MIDDLE) + u * PAN_SPREAD;
-                        Some(pan.round().clamp(0.0, 127.0) as u8)
-                    }
+                let u = self.rng.unit();
+                let pan = if u < HARD_PAN_CHANCE {
+                    Some(if self.rng.chance(0.5) { 0 } else { 127 })
+                } else if u < HARD_PAN_CHANCE + PANEL_PAN_CHANCE {
+                    None
+                } else {
+                    Some(self.rng.below(128) as u8)
                 };
                 self.put_drum_pan(row, pattern, s, pan);
                 continue;
@@ -399,6 +399,23 @@ impl App {
         let now = now.filter(|_| self.fx_pattern(row) == self.panel.rows[row].pattern)?;
         let before = steps.iter().rev().find(|s| s.0 <= now);
         before.or(steps.last()).map(|s| s.1)
+    }
+
+    /// The pan the FLIP face's knob of sound `inst` shows while its pattern plays: the last hit
+    /// heard's own (PATTERN EDIT's); none when that hit has none, or the pattern is still.
+    pub fn flip_pan_heard(&self, row: usize, inst: usize) -> Option<u8> {
+        let pattern = self.panel.rows[row].pattern;
+        let now = match row {
+            2 => self.panel.playing_step808,
+            _ => self.panel.playing_step909,
+        };
+        let now = now.filter(|_| self.panel.transport.playing)?;
+        let len = self.panel.rows[row].len[pattern as usize % 32].clamp(1, 16) as usize;
+        let hits: Vec<_> = (0..len)
+            .filter(|&s| self.drum_step(row, pattern, inst, s) != 0)
+            .collect();
+        let last = hits.iter().rev().find(|&&s| s <= now).or(hits.last())?;
+        step_own::pan(self.panel.step_own(row, pattern, *last, inst))
     }
 
     /// A press on the FLIP face's lamp: off when every hit goes to the effect, else on, for every

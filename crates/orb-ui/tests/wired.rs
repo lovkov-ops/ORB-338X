@@ -6380,9 +6380,39 @@ fn a_step_of_a_drum_machine_has_its_own_pan() {
     }
 }
 
-/// (this fork, `SVG FILES/ARRANGER/1`) The rhythm edit's R buttons: the chosen sound's pans or
-/// an effect's lamps at random, one undo step each, lit only while held; more than two effects
-/// at a step are seldom.
+/// (this fork) While the pattern plays, a FLIP face's pan knob shows the pan of the sound's hit
+/// heard last, its own (PATTERN EDIT's); still, or a hit without one, the knob's own.
+#[test]
+fn the_flip_pan_knobs_follow_the_steps_pans() {
+    for row in [2, 3] {
+        let mut h = Harness::new_song();
+        h.calls(2);
+        h.click_mode(0);
+        h.calls(2);
+        let sel = h.app.panel.rows[row].pattern;
+        h.app.open_notes(row, None, sel);
+        h.frame(vec![]);
+        h.click_at(Harness::mid(h.app.drum_rect(2, 0).unwrap()));
+        h.wait();
+        let at = Harness::mid(h.app.drum_pan_rect(0).unwrap());
+        h.sweep(&[at, at + Vec2::new(0.0, 200.0)]);
+        assert_eq!(h.app.drum_pan((row, sel), 2, 0), (0, true));
+        assert_eq!(h.app.flip_pan_heard(row, 2), None, "still");
+        h.click("transport.play");
+        let mut seen = false;
+        for _ in 0..60 {
+            h.calls(2);
+            seen |= h.app.flip_pan_heard(row, 2) == Some(0);
+        }
+        assert!(seen);
+        // a sound with no pans of its own: the knob's
+        assert_eq!(h.app.flip_pan_heard(row, 1), None);
+    }
+}
+
+/// (this fork, `SVG FILES/ARRANGER/1`) The rhythm edit's R buttons: the chosen sound's pans
+/// (hard left or right about half the time) or an effect's lamps at random, one undo step each,
+/// lit only while held; more than two effects at a step are seldom.
 #[test]
 fn the_drum_r_buttons_roll_a_row() {
     use orb_engine::step_own::{lamp, pan};
@@ -6411,12 +6441,22 @@ fn the_drum_r_buttons_roll_a_row() {
         assert_eq!(h.app.undo.len(), steps + 1);
         let pans: Vec<_> = (0..len).filter_map(|s| pan(own(&h, s))).collect();
         assert!(!pans.is_empty());
-        assert!(pans.iter().all(|p| (24..=104).contains(p)), "{pans:?}");
         // the other sounds keep theirs
         assert!((0..16).all(|s| h.app.panel.step_own(row, sel, s, 3) == 0));
         h.app.undo();
         h.calls(2);
         assert!((0..len).all(|s| pan(own(&h, s)).is_none()));
+        // hard left or right about half the time
+        let (mut hard, mut all) = (0, 0);
+        for _ in 0..40 {
+            h.click_at(dice(&h, 0));
+            for s in 0..len {
+                hard += usize::from(matches!(pan(own(&h, s)), Some(0 | 127)));
+                all += 1;
+            }
+        }
+        let share = hard as f64 / all as f64;
+        assert!((0.35..0.55).contains(&share), "{share}");
         // the effects, rolled again and again
         let (mut lit, mut crowded, mut all) = (0, 0, 0);
         for _ in 0..40 {

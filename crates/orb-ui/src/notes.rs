@@ -103,11 +103,9 @@ pub(crate) const BLACK: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x1e);
 const NOTE: Color32 = Color32::from_rgb(0xc9, 0xcb, 0xd1);
 pub(crate) const RED: Color32 = generate::RED;
 /// The keyboard's keys of the scale, white and black, a little less bright than the panel's
-/// (this fork, `SVG FILES/ARRANGER/1`), and the ones not in it, gray; a key's edge.
+/// (this fork, `SVG FILES/ARRANGER/1`); the ones not in it white and black as ever; a key's edge.
 const SCALE_WHITE: Color32 = Color32::from_rgb(0x9c, 0xd8, 0xe2);
 const SCALE_BLACK: Color32 = Color32::from_rgb(0x3c, 0x95, 0xa0);
-const OUT_WHITE: Color32 = Color32::from_rgb(0x9a, 0xa8, 0xa6);
-const OUT_BLACK: Color32 = Color32::from_rgb(0x66, 0x74, 0x75);
 const KEY_EDGE: Color32 = Color32::from_rgb(0x8b, 0x90, 0x98);
 /// A chosen scale's and key's name: a light cyan, only just not white.
 const CHOSEN: Color32 = Color32::from_rgb(0xc6, 0xf0, 0xf4);
@@ -1428,12 +1426,11 @@ impl App {
                 false => NOTE,
             };
             p.rect_filled(at((x, y + 0.35, STEP_W, h - 0.7)), corner, fill);
-            if h >= 6.0 {
-                let ink = if st.accent && !lit { WHITE } else { BLACK };
-                let name = KEYS[q as usize % 12];
-                let size = (h * 0.8).min(5.4);
-                word(x + STEP_W / 2.0, y + h / 2.0, mid, name, size, ink);
-            }
+            // named at every zoom
+            let ink = if st.accent && !lit { WHITE } else { BLACK };
+            let name = KEYS[q as usize % 12];
+            let size = (h * 0.8).min(5.4);
+            word(x + STEP_W / 2.0, y + h / 2.0, mid, name, size, ink);
         }
         // the slides, to the next step's note
         for s in (0..15).filter(|&s| steps[s].slide && !steps[s].rest && !steps[s + 1].rest) {
@@ -1508,7 +1505,6 @@ impl App {
             p.rect(r, round, fill, stroke, egui::StrokeKind::Inside);
         };
         let (black_w, name_w) = (KEYS_W * 0.6, KEYS_W - 4.0);
-        let marked = mask.is_some();
         if on {
             // the scale's keys alone, each the whole width
             for (i, &q) in rows.iter().enumerate() {
@@ -1541,7 +1537,6 @@ impl App {
                 let (fill, edge) = match lit(c) {
                     _ if held.map(i32::from) == Some(q) => (GREEN, KEY_EDGE),
                     true => (SCALE_WHITE, KEY_EDGE),
-                    false if marked => (OUT_WHITE, KEY_EDGE),
                     false => (WHITE, KEY_EDGE),
                 };
                 draw(y - up + 0.2, KEYS_W, h + up + down - 0.4, fill, edge);
@@ -1550,26 +1545,22 @@ impl App {
                 let fill = match lit(q) {
                     _ if held == Some(q) => GREEN,
                     true => SCALE_BLACK,
-                    false if marked => OUT_BLACK,
                     false => BLACK,
                 };
                 draw(top(i) + 0.3, black_w, h - 0.6, fill, Color32::BLACK);
             }
         }
-        // the names: all of an octave's, else the C's
+        // the names, the sharps' too, at every zoom
         let size = (h * 0.82).min(5.2);
         for (i, &q) in rows.iter().enumerate() {
             let c = q % 12 == 0;
-            if h < 8.0 && !c {
-                continue;
-            }
             let mut t = KEYS[q as usize % 12].to_string();
             if c {
                 t += &(q / 12 + 1).to_string();
             }
             let ink = match is_black(q) {
                 false => BLACK,
-                true if on || lit(q) || marked => WHITE,
+                true if on || lit(q) => WHITE,
                 true => INK_DIM,
             };
             let x = if is_black(q) && !on {
@@ -1580,7 +1571,7 @@ impl App {
             let y = top(i) + h / 2.0;
             let at = view.rect(n.at.x + KEYS_X + x, n.at.y + y, 0.0, 0.0).min;
             let right = Align2::RIGHT_CENTER;
-            paint_spaced(ui, at, right, &t, size.max(4.2), ink, k);
+            paint_spaced(ui, at, right, &t, size, ink, k);
         }
     }
 }
