@@ -3035,6 +3035,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orb-web"
+version = "1.0.0"
+dependencies = [
+ "orb-engine",
+ "rbm",
+ "rbs",
+]
+
+[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"

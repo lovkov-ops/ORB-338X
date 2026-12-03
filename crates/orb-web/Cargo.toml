@@ -1,0 +1,15 @@
+[package]
+name = "orb-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The engine in a browser (this fork): a WebAssembly module the web page's audio worklet runs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+orb-engine = { path = "../orb-engine" }
+rbs = { path = "../rbs" }
+rbm = { path = "../rbm" }

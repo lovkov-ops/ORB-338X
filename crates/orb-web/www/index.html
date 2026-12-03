@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ORB-338X web: sound test</title>
+<style>
+  body { font: 15px -apple-system, system-ui, sans-serif; background: #1b1c1e; color: #e9e7df;
+         max-width: 640px; margin: 40px auto; padding: 0 16px; }
+  button, select { font: inherit; padding: 6px 14px; margin: 4px 4px 4px 0; }
+  #log { white-space: pre-wrap; background: #25262a; padding: 10px; border-radius: 6px;
+         min-height: 6em; }
+</style>
+</head>
+<body>
+<h2>ORB-338X web: sound test</h2>
+<p>
+  <select id="song"></select>
+  <button id="play">Play</button>
+  <button id="stop">Stop</button>
+  <button id="bench">Speed test</button>
+</p>
+<div id="log"></div>
+<script>
+const SONGS = SONG_LIST;
+const log = (t) => { document.getElementById('log').textContent += t + '\n'; };
+const pick = document.getElementById('song');
+for (const s of SONGS) pick.add(new Option(s.replace(/\.rbs$/, ''), s));
+let wasmBytes, ctx, node;
+
+async function wasm() {
+  if (!wasmBytes) wasmBytes = await (await fetch('orb_web.wasm')).arrayBuffer();
+  return wasmBytes;
+}
+async function song() {
+  return (await fetch('songs/' + encodeURIComponent(pick.value))).arrayBuffer();
+}
+
+// The audio graph: made on the first click, as every browser wants a gesture first.
+async function start() {
+  if (ctx) return;
+  ctx = new AudioContext({ sampleRate: 44100 });
+  await ctx.audioWorklet.addModule('worklet.js');
+  node = new AudioWorkletNode(ctx, 'orb-processor', {
+    outputChannelCount: [2],
+    processorOptions: { wasm: await wasm() },
+  });
+  node.port.onmessage = (e) => {
+    if (e.data.type === 'loaded') {
+      log(e.data.ok ? `loaded in ${e.data.ms} ms` : 'not a song the engine plays');
+      if (e.data.ok) node.port.postMessage({ type: 'play', on: true });
+    }
+  };
+  node.connect(ctx.destination);
+  log(`audio: ${ctx.sampleRate} Hz, ${navigator.userAgent}`);
+}
+
+document.getElementById('play').onclick = async () => {
+  await start();
+  await ctx.resume();
+  node.port.postMessage({ type: 'play', on: false });
+  node.port.postMessage({ type: 'load', song: await song() });
+};
+document.getElementById('stop').onclick = () => {
+  if (node) node.port.postMessage({ type: 'play', on: false });
+};
+
+// The engine's speed here: 60 s of the song rendered on the page's own thread.
+document.getElementById('bench').onclick = async () => {
+  const orb = (await WebAssembly.instantiate(await wasm(), {})).instance.exports;
+  const bytes = new Uint8Array(await song());
+  const ptr = orb.orb_alloc(bytes.length);
+  new Uint8Array(orb.memory.buffer, ptr, bytes.length).set(bytes);
+  if (orb.orb_load(ptr, bytes.length) !== 0) return log('not a song the engine plays');
+  orb.orb_play(1);
+  const frames = 60 * 44100, t0 = performance.now();
+  for (let done = 0; done < frames; done += 128) orb.orb_render(128);
+  const ms = performance.now() - t0;
+  log(`60 s of "${pick.value}" in ${ms.toFixed(0)} ms: ${(ms / 600).toFixed(2)}% of real time`);
+};
+</script>
+</body>
+</html>
