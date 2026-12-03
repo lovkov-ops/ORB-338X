@@ -68,10 +68,20 @@ const HALF_W: f32 = 25.5;
 const PAR_Y: f32 = GRID_Y + 11.0 * ROW_H + 8.0;
 
 const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x24);
-/// The effects' rows, lower than the parameters' by this; their number; the FX box.
+/// The effects' rows, lower than the parameters' by this; their number.
 const FX_GAP: f32 = 3.0;
 const SLOTS: usize = 4;
-const FX_BOX: (f32, f32, f32) = (8.0, 26.0, 46.0);
+/// The chosen sound's big name, left of the effects' rows: its middle (x) and size.
+const BIG_X: f32 = 22.0;
+const BIG_SIZE: f32 = 13.0;
+/// The R buttons of the pan row and the effects' rows: their left, width and height.
+const DICE: (f32, f32, f32) = (42.5, 9.0, 8.5);
+/// How likely R turns an effect on at a step, and with two others on there already; how likely
+/// it leaves a pan the panel's, and the pans it picks (from the middle out, the middle likelier).
+const FX_CHANCE: f64 = 0.3;
+const CROWDED_CHANCE: f64 = 0.05;
+const PANEL_PAN_CHANCE: f64 = 0.35;
+const PAN_SPREAD: f64 = 80.0;
 /// The row of the pan knobs (as tall as a parameter's, the knob as its buttons), their radius, and
 /// how much a panel pixel of a drag turns one.
 const PAN_DY: f32 = 12.0;
@@ -95,6 +105,11 @@ const LAMPS: [Color32; 2] = [
 /// A second press on an effect's button this soon (seconds) is a double one.
 const DOUBLE: f64 = 0.35;
 const ORANGE_EDGE: Color32 = Color32::from_rgb(0xc9, 0x63, 0x2a);
+/// The 808's red: its first sounds' hits and its big name; its light red: the alternate sounds'
+/// hits and the chosen sound's name (`SVG FILES/ARRANGER/1`).
+const RED_808: Color32 = Color32::from_rgb(0xe2, 0x41, 0x3b);
+const SALMON: Color32 = Color32::from_rgb(0xe7, 0x6e, 0x5d);
+const SALMON_EDGE: Color32 = Color32::from_rgb(0xb0, 0x45, 0x3a);
 /// The names' plates and their edges.
 const PLATES: [(Color32, Color32); 2] = [
     (
@@ -136,6 +151,21 @@ fn pan_y(row: usize) -> f32 {
 /// The effects slot parameter `i` is of.
 fn slot_of(row: usize, i: usize) -> Option<usize> {
     i.checked_sub(params(row))
+}
+
+/// The middle (y) of R button `which`'s row: the pan row's (0), else effects slot `which - 1`'s.
+fn dice_y(row: usize, which: usize) -> f32 {
+    let top = match which {
+        0 => pan_y(row),
+        _ => param_y(row, params(row) + which - 1),
+    };
+    top + PAR_H / 2.0
+}
+
+/// R button `which`'s place.
+fn dice_at(row: usize, which: usize) -> (f32, f32, f32, f32) {
+    let (x, w, h) = DICE;
+    (x, dice_y(row, which) - h / 2.0, w, h)
 }
 
 pub(crate) fn height(row: usize) -> f32 {
@@ -244,6 +274,48 @@ impl App {
         let x = GRID_X + STEP_DX * step as f32 + STEP_W / 2.0 - KNOB_R;
         let y = pan_y(row) + PAR_H / 2.0 - KNOB_R;
         self.in_notes((x, y, 2.0 * KNOB_R, 2.0 * KNOB_R))
+    }
+
+    /// R button `which`'s place (0 the pan row's, else an effect's).
+    pub fn drum_dice_rect(&self, which: usize) -> Option<(f32, f32, f32, f32)> {
+        let (row, _) = self.drum_window()?;
+        self.in_notes(dice_at(row, which))
+    }
+
+    /// Whether R button `which` is held, and lit.
+    pub fn drum_dice_lit(&self, which: usize) -> bool {
+        let grab = self.notes.as_ref().and_then(|n| n.grab);
+        grab == Some(Grab::Dice(which))
+    }
+
+    /// R: the chosen sound's pans (`which` 0) or its lamps of an effect, at random, at each step
+    /// of the pattern. An effect is seldom on where two others are already.
+    fn roll_dice(&mut self, row: usize, pattern: u8, which: usize) {
+        let inst = self.drum_chosen(row);
+        let len = self.notes_len().unwrap_or(16).min(16);
+        for s in 0..len {
+            if which == 0 {
+                let pan = match self.rng.chance(PANEL_PAN_CHANCE) {
+                    true => None,
+                    false => {
+                        let u = (self.rng.unit() + self.rng.unit()) / 2.0 - 0.5;
+                        let pan = f64::from(MIDDLE) + u * PAN_SPREAD;
+                        Some(pan.round().clamp(0.0, 127.0) as u8)
+                    }
+                };
+                self.put_drum_pan(row, pattern, s, pan);
+                continue;
+            }
+            let slot = which - 1;
+            let others = (0..SLOTS).filter(|&o| o != slot);
+            let on = |o: &usize| self.drum_lamp((row, pattern), inst, s, *o);
+            let chance = match others.filter(on).count() {
+                0 | 1 => FX_CHANCE,
+                _ => CROWDED_CHANCE,
+            };
+            let on = self.rng.chance(chance);
+            self.put_drum_lamp(row, pattern, s, slot, Some(on));
+        }
     }
 
     /// The pan of a step's hit of sound `inst` (0 left, 127 right), and whether it is the step's
@@ -468,6 +540,13 @@ impl App {
             self.drum_choose(row, inst, !m.shift, None);
             return Some(Grab::Key(inst as u8));
         }
+        let inside = |(x, y, w, h): (f32, f32, f32, f32)| {
+            (x..x + w).contains(&p.x) && (y..y + h).contains(&p.y)
+        };
+        if let Some(which) = (0..=SLOTS).find(|&w| inside(dice_at(row, w))) {
+            self.roll_dice(row, pattern, which);
+            return Some(Grab::Dice(which));
+        }
         let len = self.notes_len()? as f32;
         if !(GRID_X..GRID_X + STEP_DX * len).contains(&p.x) {
             return None;
@@ -603,7 +682,9 @@ impl App {
         let chosen = self.drum_chosen(row);
         for (inst, text) in SOUNDS[row - 2].iter().enumerate().skip(1) {
             let y = GRID_Y + ROW_H * (inst as f32 - 1.0);
-            let (fill, edge) = if inst == chosen {
+            let (fill, edge) = if inst == chosen && row == 2 {
+                (SALMON, SALMON_EDGE)
+            } else if inst == chosen {
                 (ORANGE, ORANGE_EDGE)
             } else {
                 PLATES[row - 2]
@@ -633,9 +714,9 @@ impl App {
                     _ if self.note_marked(s, inst as u8) == Some(true) => WHITE,
                     0 if s / 4 % 2 == 0 => DARK,
                     0 => LIGHT,
-                    // the 808's first sounds red, the alternate ones orange
-                    _ if row == 2 && self.drum_alternate(pattern, s, inst) => ORANGE,
-                    _ if row == 2 => RED,
+                    // the 808's first sounds red, the alternate ones light red
+                    _ if row == 2 && self.drum_alternate(pattern, s, inst) => SALMON,
+                    _ if row == 2 => RED_808,
                     1 => ORANGE,
                     2 => RED,
                     _ => GREEN,
@@ -726,20 +807,28 @@ impl App {
         }
     }
 
-    /// The effects' rows of the chosen sound, and the box that names it.
+    /// The effects' rows of the chosen sound, its big name left of them in the machine's color,
+    /// and the R buttons of these rows and the pan row.
     fn paint_effects(&self, pen: &Pen, (row, pattern): (usize, u8)) {
         let (mid, right) = (Align2::CENTER_CENTER, Align2::RIGHT_CENTER);
         let inst = self.drum_chosen(row);
-        let (x, w, h) = FX_BOX;
-        let y = param_y(row, params(row));
-        pen.key((x, y, w, h), SLATE_DARK, EDGE);
         let name = if self.drum_named_alternate(row, inst) {
             ALTERNATES[inst - 3]
         } else {
             SOUNDS[row - 2][inst]
         };
-        pen.word(x + w / 2.0, y + 16.0, mid, "FX", 6.0, INK_DIM);
-        pen.word(x + w / 2.0, y + 30.0, mid, name, 7.0, ORANGE);
+        let color = if row == 2 { RED_808 } else { ORANGE };
+        // beside the second effect's row, as `SVG FILES/ARRANGER/1` has it
+        pen.word(BIG_X, dice_y(row, 2), mid, name, BIG_SIZE, color);
+        for which in 0..=SLOTS {
+            let (x, y, w, h) = dice_at(row, which);
+            let (fill, ink) = match self.drum_dice_lit(which) {
+                true => (WHITE, BLACK),
+                false => (SLATE_DARK, INK_DIM),
+            };
+            pen.key((x, y, w, h), fill, EDGE);
+            pen.word(x + w / 2.0, y + h / 2.0, mid, "R", 5.0, ink);
+        }
         for slot in 0..SLOTS {
             let y = param_y(row, params(row) + slot);
             let name = self.panel.slot_name(slot);

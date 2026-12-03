@@ -2441,8 +2441,8 @@ fn the_arranger_sets_repeats_and_empties_cells() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// (this fork) A click on a cell opens its picker a double click's time after it, so a double
-/// click zooms without the picker showing in between.
+/// (this fork) A click on a cell opens its picker a little after it, so a double click zooms
+/// without the picker showing in between; with a picker open, at once.
 #[test]
 fn a_cells_picker_waits_for_a_double_click() {
     let mut h = Harness::new_song();
@@ -2464,6 +2464,11 @@ fn a_cells_picker_waits_for_a_double_click() {
     h.press_cell(1, 2, Modifiers::NONE);
     h.wait();
     assert_eq!(h.app.arranger_view().pick, Some((1, 2)));
+    // with a picker open, another cell's opens at once
+    h.press_cell(2, 4, Modifiers::NONE);
+    h.frame(vec![]);
+    assert_eq!(h.app.arranger_view().pick, Some((2, 4)));
+    h.wait();
     // a press under the top bar in the meantime: none
     h.click("pattern4.shuffle");
     h.wait();
@@ -5607,11 +5612,24 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
         assert_eq!(range(&h).0, want, "{y}");
     }
     wheel(&mut h, 12);
-    for want in [(6, 30), (0, 36), (12, 24)] {
-        let p = Harness::mid(h.app.notes_zoom_rect().unwrap());
+    // ZOOM's arrows: up to 3X, down to 1X, none past the ends
+    for (up, want) in [
+        (true, (6, 30)),
+        (true, (0, 36)),
+        (true, (0, 36)),
+        (false, (6, 30)),
+        (false, (12, 24)),
+        (false, (12, 24)),
+    ] {
+        let p = Harness::mid(h.app.notes_zoom_arrow_rect(up).unwrap());
+        h.wait();
         h.click_at(p);
-        assert_eq!(range(&h), want);
+        assert_eq!(range(&h), want, "{up}");
     }
+    // between them nothing
+    let p = Harness::mid(h.app.notes_zoom_rect().unwrap());
+    h.click_at(p);
+    assert_eq!(range(&h), (12, 24));
     // 2X: 1X's octave, whichever it is, and half of one above and below it, where there are notes;
     // the rows share the whole height
     let zoom = |h: &mut Harness, name: &str| {
@@ -6359,6 +6377,69 @@ fn a_step_of_a_drum_machine_has_its_own_pan() {
         let by_panel = sound(None);
         let (left, right) = (sound(Some(200.0)), sound(Some(-200.0)));
         assert!(left != by_panel && right != by_panel && left != right);
+    }
+}
+
+/// (this fork, `SVG FILES/ARRANGER/1`) The rhythm edit's R buttons: the chosen sound's pans or
+/// an effect's lamps at random, one undo step each, lit only while held; more than two effects
+/// at a step are seldom.
+#[test]
+fn the_drum_r_buttons_roll_a_row() {
+    use orb_engine::step_own::{lamp, pan};
+    for row in [2, 3] {
+        let mut h = Harness::new_song();
+        h.calls(2);
+        h.click_mode(0);
+        h.calls(2);
+        let sel = h.app.panel.rows[row].pattern;
+        h.app.open_notes(row, None, sel);
+        h.frame(vec![]);
+        h.click_at(Harness::mid(h.app.drum_rect(2, 0).unwrap()));
+        h.wait();
+        let len = h.app.panel.rows[row].len[sel as usize % 32].clamp(1, 16) as usize;
+        let own = |h: &Harness, s: usize| h.app.panel.step_own(row, sel, s, 2);
+        let dice = |h: &Harness, which: usize| Harness::mid(h.app.drum_dice_rect(which).unwrap());
+        // the pans: some the step's own, none far out; held, lit; one undo step
+        assert!((0..len).all(|s| pan(own(&h, s)).is_none()));
+        let steps = h.app.undo.len();
+        h.move_to(dice(&h, 0));
+        assert!(!h.app.drum_dice_lit(0));
+        h.down(Modifiers::NONE);
+        assert!(h.app.drum_dice_lit(0) && !h.app.drum_dice_lit(1));
+        h.up();
+        assert!(!h.app.drum_dice_lit(0));
+        assert_eq!(h.app.undo.len(), steps + 1);
+        let pans: Vec<_> = (0..len).filter_map(|s| pan(own(&h, s))).collect();
+        assert!(!pans.is_empty());
+        assert!(pans.iter().all(|p| (24..=104).contains(p)), "{pans:?}");
+        // the other sounds keep theirs
+        assert!((0..16).all(|s| h.app.panel.step_own(row, sel, s, 3) == 0));
+        h.app.undo();
+        h.calls(2);
+        assert!((0..len).all(|s| pan(own(&h, s)).is_none()));
+        // the effects, rolled again and again
+        let (mut lit, mut crowded, mut all) = (0, 0, 0);
+        for _ in 0..40 {
+            for which in 1..=4 {
+                h.click_at(dice(&h, which));
+            }
+            for s in 0..len {
+                let on = (0..4)
+                    .filter(|&slot| h.app.drum_lamp((row, sel), 2, s, slot))
+                    .count();
+                lit += on;
+                crowded += usize::from(on > 2);
+                all += 1;
+            }
+        }
+        let share = lit as f64 / (4 * all) as f64;
+        assert!((0.1..0.4).contains(&share), "{share}");
+        assert!((crowded as f64) < 0.12 * all as f64, "{crowded} of {all}");
+        // what R gives is the step's own (unless as the panel's)
+        let s = (0..len)
+            .find(|&s| h.app.drum_lamp((row, sel), 2, s, 0))
+            .unwrap();
+        assert!(lamp(own(&h, s), 0).is_some() || h.app.panel.fx_lamp(row - 2, 2, 0));
     }
 }
 

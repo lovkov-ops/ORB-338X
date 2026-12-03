@@ -583,9 +583,12 @@ pub(crate) fn paint_spaced(
         },
     );
     let galley = ui.painter().layout_job(job);
-    let bold = 0.03 * size * scale;
+    // whole screen pixels: text lands on them, and a part of one made some words bold, some not
+    let ppp = ui.ctx().pixels_per_point();
+    let bold = (0.03 * size * scale * ppp).round().max(1.0) / ppp;
     // the last letter's spacing is not part of the word
     let r = align.anchor_size(at, galley.size() - Vec2::new(spacing - bold, 0.0));
+    let r = Rect::from_min_size((r.min * ppp).round() / ppp, r.size());
     ui.painter().galley(r.min, galley.clone(), color);
     ui.painter()
         .galley(r.min + Vec2::new(bold, 0.0), galley, color);

@@ -13,8 +13,9 @@
 //! - Under each step DOWN, UP, ACCENT and SLIDE; a drag over them gives them all the first's value.
 //! - The line at the pattern's end is dragged: the pattern's STEPS. Steps after it are dim and take
 //!   no clicks.
-//! - ZOOM: an octave (1X), that octave and half of one above and below it, where there are notes
-//!   (2X), three octaves (3X); the rows share the whole height. The wheel moves them by a key.
+//! - ZOOM, its arrows up and down: an octave (1X), that octave and half of one above and below it,
+//!   where there are notes (2X), three octaves (3X); the rows share the whole height. The wheel
+//!   moves them by a key.
 //! - All notes / Scale only (this fork's words): Scale only, only the notes of the scale have rows
 //!   (a green dash is where a note that is not in it would be). It only shows: before a scale and a
 //!   key are chosen it is gray and does nothing, and a window opens with All notes. SCALE and KEY
@@ -70,6 +71,9 @@ const END_HIT: f32 = 3.0;
 const SCALE_AT: (f32, f32, f32, f32) = (8.0, 5.0, 58.0, 16.0);
 const FIELD_AT: [(f32, f32, f32, f32); 2] = [(73.0, 4.0, 85.0, 18.0), (159.0, 4.0, 35.0, 18.0)];
 const ZOOM_AT: (f32, f32, f32, f32) = (8.0, 210.0, 28.0, 46.0);
+/// ZOOM's arrows (this fork, `SVG FILES/ARRANGER/1`): up, the next place (more octaves), and down.
+const ZOOM_UP: (f32, f32, f32, f32) = (14.0, 221.5, 16.0, 10.0);
+const ZOOM_DOWN: (f32, f32, f32, f32) = (14.0, 245.5, 16.0, 10.0);
 const CLOSE_AT: (f32, f32, f32, f32) = (482.0, 3.0, 42.0, 20.0);
 /// The patterns' buttons, the panel's: where the banks' and the patterns' start, how far apart they
 /// are, their top, width and height.
@@ -98,10 +102,15 @@ pub(crate) const WHITE: Color32 = Color32::from_rgb(0xfb, 0xfb, 0xf8);
 pub(crate) const BLACK: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x1e);
 const NOTE: Color32 = Color32::from_rgb(0xc9, 0xcb, 0xd1);
 pub(crate) const RED: Color32 = generate::RED;
-/// A key of the scale: its face and its edge (the panel's), a key not in it.
-const LIT: Color32 = Color32::from_rgb(0xb0, 0xf6, 0xff);
-const LIT_EDGE: Color32 = Color32::from_rgb(0x4f, 0xbf, 0xcb);
+/// The keyboard's keys of the scale, white and black, a little less bright than the panel's
+/// (this fork, `SVG FILES/ARRANGER/1`), and the ones not in it, gray; a key's edge.
+const SCALE_WHITE: Color32 = Color32::from_rgb(0x9c, 0xd8, 0xe2);
+const SCALE_BLACK: Color32 = Color32::from_rgb(0x3c, 0x95, 0xa0);
+const OUT_WHITE: Color32 = Color32::from_rgb(0x9a, 0xa8, 0xa6);
+const OUT_BLACK: Color32 = Color32::from_rgb(0x66, 0x74, 0x75);
 const KEY_EDGE: Color32 = Color32::from_rgb(0x8b, 0x90, 0x98);
+/// A chosen scale's and key's name: a light cyan, only just not white.
+const CHOSEN: Color32 = Color32::from_rgb(0xc6, 0xf0, 0xf4);
 
 /// The parameters' rows: the name and the art's symbol.
 pub const PARAMS: [(&str, &str); 4] = [
@@ -146,6 +155,8 @@ pub(crate) enum Grab {
     Hits(u8, (usize, usize)),
     /// A drum machine's step's pan knob: its step, where it was pressed (y) and its pan then.
     Pan(usize, f32, u8),
+    /// A drum machine's R button, lit while it is held: the pan row's (0) or an effect's.
+    Dice(usize),
     End,
     /// The window, where on it.
     Window(Vec2),
@@ -656,12 +667,35 @@ impl App {
         }
     }
 
-    /// A press on ZOOM: its next place.
-    pub fn press_notes_zoom(&mut self) {
-        self.notes_look.zoom = (self.notes_look.zoom + 1) % ZOOMS.len();
+    /// A press on one of ZOOM's arrows: the next place up (more octaves) or down, none past the
+    /// ends.
+    pub fn press_notes_zoom_by(&mut self, up: bool) {
+        let z = self.notes_look.zoom;
+        let z = if up {
+            (z + 1).min(ZOOMS.len() - 1)
+        } else {
+            z.saturating_sub(1)
+        };
+        if z != self.notes_look.zoom {
+            self.press_notes_zoom_to(z);
+        }
+    }
+
+    fn press_notes_zoom_to(&mut self, z: usize) {
+        self.notes_look.zoom = z;
         if let Some(n) = &mut self.notes {
             n.moved = None;
         }
+    }
+
+    /// ZOOM's arrow up or down.
+    pub fn notes_zoom_arrow_rect(&self, up: bool) -> Option<(f32, f32, f32, f32)> {
+        self.in_notes(if up { ZOOM_UP } else { ZOOM_DOWN })
+    }
+
+    /// ZOOM's next place, round (the tests').
+    pub fn press_notes_zoom(&mut self) {
+        self.press_notes_zoom_to((self.notes_look.zoom + 1) % ZOOMS.len());
     }
 
     /// The keyboard a key up or down: as many rows, one that comes at one end and one that goes
@@ -733,7 +767,11 @@ impl App {
             return Some(Grab::Window(p.to_vec2()));
         }
         if row < 2 && inside(p, ZOOM_AT) {
-            self.press_notes_zoom();
+            if inside(p, ZOOM_UP) {
+                self.press_notes_zoom_by(true);
+            } else if inside(p, ZOOM_DOWN) {
+                self.press_notes_zoom_by(false);
+            }
             return None;
         }
         let len = self.notes_len()?;
@@ -1312,14 +1350,10 @@ impl App {
         let on = self.notes_mask().is_some();
         let (x, y, w, h) = SCALE_AT;
         let c = (x + w / 2.0, y + h / 2.0);
-        if on {
-            key(SCALE_AT, LIT, LIT_EDGE);
-            word(c.0, c.1, mid, "Scale only", 6.4, BLACK);
-        } else {
-            let ink = if mask.is_some() { INK } else { SYMBOL };
-            key(SCALE_AT, SLATE_DARK, EDGE);
-            word(c.0, c.1, mid, "All notes", 6.4, ink);
-        }
+        let ink = if mask.is_some() { INK } else { SYMBOL };
+        key(SCALE_AT, SLATE_DARK, EDGE);
+        let t = if on { "Scale only" } else { "All notes" };
+        word(c.0, c.1, mid, t, 6.4, ink);
         for x in [72.0, 158.0, KEY_END] {
             p.line_segment([pt(x, 6.0), pt(x, 20.0)], line(0.8, LINE));
         }
@@ -1334,7 +1368,7 @@ impl App {
             let usable = generate::usable(&self.scale_keys, n.row, f);
             let (x, y, w, h) = FIELD_AT[f as usize];
             let (t, color) = match chosen {
-                Some(t) => (t, GREEN),
+                Some(t) => (t, CHOSEN),
                 None => (name.to_string(), if usable { INK } else { LINE }),
             };
             word(x + w / 2.0, y + h / 2.0, mid, &t, 7.0, color);
@@ -1350,8 +1384,16 @@ impl App {
                 let r = at((GRID_X + STEP_DX * s as f32, y + 0.35, STEP_W, h - 0.7));
                 let fill = if s / 4 % 2 == 0 { DARK } else { LIGHT };
                 p.rect_filled(r, corner, fill);
-                if is_black(q) && !on {
-                    p.rect_filled(r, corner, Color32::from_black_alpha(51));
+                // all the notes: the ones not in the scale dark, without one the black keys'
+                let dark = match mask {
+                    _ if on => 0,
+                    Some(m) if !key_in(m, q as usize) => 120,
+                    Some(_) => 0,
+                    None if is_black(q) => 51,
+                    None => 0,
+                };
+                if dark > 0 {
+                    p.rect_filled(r, corner, Color32::from_black_alpha(dark));
                 }
             }
         }
@@ -1424,11 +1466,22 @@ impl App {
                 crate::app::paint_part_tinted(ui, symbol, r, if on { WHITE } else { SYMBOL });
             }
         }
-        key(ZOOM_AT, SLATE_DARK, EDGE);
+        // ZOOM: its name, the arrows and the place between them
         let x = ZOOM_AT.0 + ZOOM_AT.2 / 2.0;
-        word(x, PAR_Y + 15.0, mid, "ZOOM", 6.0, INK);
+        word(x, PAR_Y + 5.5, mid, "ZOOM", 5.6, INK);
+        for (r, up) in [(ZOOM_UP, true), (ZOOM_DOWN, false)] {
+            key(r, SLATE_DARK, EDGE);
+            let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+            let (dy, h) = if up { (-1.6, 3.2) } else { (1.6, -3.2) };
+            let t = vec![
+                pt(cx, cy + dy),
+                pt(cx + 2.4, cy + dy + h),
+                pt(cx - 2.4, cy + dy + h),
+            ];
+            p.add(egui::Shape::convex_polygon(t, WHITE, Stroke::NONE));
+        }
         let zoom = ZOOMS[self.notes_look.zoom];
-        word(x, PAR_Y + 30.0, mid, zoom, 8.0, GREEN);
+        word(x, PAR_Y + 29.5, mid, zoom, 6.4, WHITE);
     }
 
     /// The keyboard: with SCALE on the scale's keys, else all, the scale's lit.
@@ -1455,11 +1508,16 @@ impl App {
             p.rect(r, round, fill, stroke, egui::StrokeKind::Inside);
         };
         let (black_w, name_w) = (KEYS_W * 0.6, KEYS_W - 4.0);
+        let marked = mask.is_some();
         if on {
+            // the scale's keys alone, each the whole width
             for (i, &q) in rows.iter().enumerate() {
-                let w = if is_black(q) { black_w } else { KEYS_W };
-                let fill = if held == Some(q) { GREEN } else { LIT };
-                draw(top(i) + 0.3, w, h - 0.6, fill, LIT_EDGE);
+                let fill = match is_black(q) {
+                    _ if held == Some(q) => GREEN,
+                    true => SCALE_BLACK,
+                    false => SCALE_WHITE,
+                };
+                draw(top(i) + 0.3, KEYS_W, h - 0.6, fill, KEY_EDGE);
             }
         } else {
             // the white ones, to the middles of the black ones beside them, also of the ones
@@ -1482,7 +1540,8 @@ impl App {
                 let (up, down) = (half(q + 1), half(q - 1));
                 let (fill, edge) = match lit(c) {
                     _ if held.map(i32::from) == Some(q) => (GREEN, KEY_EDGE),
-                    true => (LIT, LIT_EDGE),
+                    true => (SCALE_WHITE, KEY_EDGE),
+                    false if marked => (OUT_WHITE, KEY_EDGE),
                     false => (WHITE, KEY_EDGE),
                 };
                 draw(y - up + 0.2, KEYS_W, h + up + down - 0.4, fill, edge);
@@ -1490,7 +1549,8 @@ impl App {
             for (i, &q) in rows.iter().enumerate().filter(|(_, q)| is_black(**q)) {
                 let fill = match lit(q) {
                     _ if held == Some(q) => GREEN,
-                    true => LIT_EDGE,
+                    true => SCALE_BLACK,
+                    false if marked => OUT_BLACK,
                     false => BLACK,
                 };
                 draw(top(i) + 0.3, black_w, h - 0.6, fill, Color32::BLACK);
@@ -1507,12 +1567,16 @@ impl App {
             if c {
                 t += &(q / 12 + 1).to_string();
             }
-            let ink = if is_black(q) && !lit(q) {
-                INK_DIM
-            } else {
-                BLACK
+            let ink = match is_black(q) {
+                false => BLACK,
+                true if on || lit(q) || marked => WHITE,
+                true => INK_DIM,
             };
-            let x = if is_black(q) { black_w - 4.0 } else { name_w };
+            let x = if is_black(q) && !on {
+                black_w - 4.0
+            } else {
+                name_w
+            };
             let y = top(i) + h / 2.0;
             let at = view.rect(n.at.x + KEYS_X + x, n.at.y + y, 0.0, 0.0).min;
             let right = Align2::RIGHT_CENTER;

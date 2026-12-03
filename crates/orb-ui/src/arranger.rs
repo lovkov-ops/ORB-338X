@@ -153,6 +153,9 @@ const STILL: f32 = 1.5;
 pub(crate) const BLINK: f64 = 0.25;
 /// A second click on a cell, a point or a line of the list this soon (seconds) is a double one.
 const DOUBLE: f64 = 0.45;
+/// How long a click's picker waits for a second click: a little more than a double click's
+/// usual pace, which a slower one still zooms (shutting the picker).
+const PICK_WAIT: f64 = 0.3;
 /// The wheel's points for a row.
 const WHEEL_ROW: f32 = 24.0;
 
@@ -1845,8 +1848,9 @@ impl App {
         (self.arranger.clicked).is_some_and(|(r, b, t)| (r, b) == (row, bar) && now - t < DOUBLE)
     }
 
-    /// A click on a cell opens its picker when no second one comes (a double click's time after
-    /// it); a second one soon after zooms it. The song plays from the cell's bar at once.
+    /// A click on a cell opens its picker when no second one comes soon (`PICK_WAIT`), at once
+    /// when a picker is open already; a second one soon after zooms it. The song plays from the
+    /// cell's bar at once.
     fn click_cell(&mut self, row: usize, bar: usize, now: f64) {
         if self.clicked_again(row, bar, now) {
             self.arranger.pick_soon = false;
@@ -1855,6 +1859,9 @@ impl App {
             self.panel.start_at(bar);
             self.arranger.clicked = Some((row, bar, now));
             self.arranger.pick_soon = true;
+            if self.arranger.pick.is_some() {
+                self.pick_now();
+            }
         }
     }
 
@@ -1882,14 +1889,14 @@ impl App {
             return;
         }
         match self.arranger.clicked {
-            Some((row, bar, t)) if now - t >= DOUBLE => {
+            Some((row, bar, t)) if now - t >= PICK_WAIT => {
                 self.arranger.pick_soon = false;
                 if self.arranger.zoom.is_none() {
                     self.choose_cell(row, bar);
                 }
             }
             Some((.., t)) => {
-                let wait = DOUBLE - (now - t);
+                let wait = PICK_WAIT - (now - t);
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs_f64(wait));
             }
