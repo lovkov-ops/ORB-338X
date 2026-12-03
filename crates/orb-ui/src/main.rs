@@ -37,6 +37,9 @@
 // panel (task-111). `orb` is not affected (this attribute is in the UI binary only). A debug
 // build keeps the console, for `dbg!` and panics.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// The web app (this fork) has its own entry, `orb_ui::web::start`: the desktop's command line
+// and window are not used there.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -210,6 +213,12 @@ fn attach_parent_console() {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    orb_ui::web::start();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     #[cfg(all(windows, not(debug_assertions)))]
     attach_parent_console();

@@ -701,7 +701,7 @@ mod tests {
                 rest: false,
                 ..Step303::default()
             };
-            let t = std::time::Instant::now();
+            let t = web_time::Instant::now();
             let a = render_note(tables.clone(), &song, synth, 0, note).unwrap();
             assert_eq!(a.len(), FRAMES);
             assert!(peak(&a) > 1000, "synth {synth}: peak {}", peak(&a));

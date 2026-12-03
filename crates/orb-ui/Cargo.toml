@@ -37,11 +37,23 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # The native message box of the crash hook (task-157). No default features: on Linux the
 # box is run by `zenity` at run time (no GTK or other system library to link), and the Wayland
 # window-identifier code is not needed for a box without a parent window.
-rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 # The update check (this fork, update.rs): GitHub's latest release over HTTPS (rustls), and
 # its JSON.
-ureq = "3"
 serde_json = "1"
+# The clock: std's on the desktop, the browser's in the web app (std's panics there).
+web-time = "1"
+
+# The desktop's file dialogs and the update check's HTTP (this fork): not in the web app.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+ureq = "3"
+
+# The web app (this fork, crates/orb-web): the page, the audio worklet and the browser's storage.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Storage", "AudioContext", "AudioContextOptions", "AudioWorklet", "AudioWorkletNode", "AudioWorkletNodeOptions", "AudioNode", "AudioDestinationNode", "MessagePort", "MessageEvent", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "HtmlInputElement", "FileList", "File", "Element", "Event", "EventTarget", "BaseAudioContext", "AudioContextState", "Worklet", "console", "HtmlElement", "CssStyleDeclaration"] }
 
 [dev-dependencies]
 orb-ui-art = { path = "../orb-ui-art" }

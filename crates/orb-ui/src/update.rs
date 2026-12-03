@@ -19,6 +19,7 @@
 //!   release build, to try the offer with an older number.
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use eframe::egui::{self, Context, Key, Modifiers, RichText};
@@ -35,6 +36,7 @@ pub const LATEST_PAGE: &str = "https://github.com/lovkov-ops/ORB-338X/releases/l
 /// without the version, so this link always gives the newest one).
 pub const LATEST_DOWNLOAD: &str = "https://github.com/lovkov-ops/ORB-338X/releases/latest/download";
 /// How long the check may take in all.
+#[cfg(not(target_arch = "wasm32"))]
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Whether `v` is a version number: `YYYY.MMDD.HHMM`, digits only.
@@ -95,7 +97,14 @@ pub fn tag_of(json: &str) -> Result<String, String> {
         .ok_or_else(|| "GitHub's answer has no release tag".to_string())
 }
 
+/// The web app (this fork) is always the latest: it has no update check.
+#[cfg(target_arch = "wasm32")]
+fn fetch() -> Result<String, String> {
+    Err("the web app is always the latest".to_string())
+}
+
 /// Asks GitHub for the latest release's tag (blocking).
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch() -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))

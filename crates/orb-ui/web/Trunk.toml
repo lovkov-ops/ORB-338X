@@ -1,0 +1,5 @@
+# The web app (this fork): `trunk build --release` here puts the page in target/web-app.
+[build]
+target = "index.html"
+dist = "../../../target/web-app"
+public_url = "./"

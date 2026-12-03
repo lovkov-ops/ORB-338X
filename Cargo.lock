@@ -2991,6 +2991,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "triple_buffer",
+ "web-time",
 ]
 
 [[package]]
@@ -3010,6 +3011,7 @@ dependencies = [
  "egui_extras",
  "embed-resource",
  "image",
+ "js-sys",
  "orb-cli",
  "orb-engine",
  "orb-player",
@@ -3024,6 +3026,10 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]

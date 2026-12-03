@@ -39,8 +39,8 @@ impl Rng {
 
     /// A generator seeded from the clock.
     pub fn from_time() -> Self {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let t = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64);
         Self::new(t)
     }

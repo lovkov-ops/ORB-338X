@@ -364,7 +364,7 @@ impl App {
     pub(crate) fn lfo_step(&mut self, ctx: &Context, now: f64) {
         let dt = (now - self.lfo_time.unwrap_or(now)).clamp(0.0, 0.25);
         self.lfo_time = Some(now);
-        self.lfo_stamp = Some(std::time::Instant::now());
+        self.lfo_stamp = Some(web_time::Instant::now());
         let mut running = false;
         for k in 0..2 {
             for p in 0..PARAMS.len() {

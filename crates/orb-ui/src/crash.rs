@@ -135,6 +135,8 @@ pub fn write_log(dir: &Path, secs: i64, text: &str, keep: usize) -> std::io::Res
     };
     file.write_all(text.as_bytes())?;
     file.flush()?;
+    // (a plain value in the web app, where this never runs)
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
     drop(file);
     let _ = rotate(dir, keep);
     Ok(path)
@@ -197,6 +199,7 @@ pub fn box_text(message: &str, location: Option<&str>, log: &Result<PathBuf, Str
 
 /// Whether the box is turned off (`ORB_UI_NO_CRASH_DIALOG` set and not empty or `0`): for
 /// tests, and for a machine with no desktop.
+#[cfg(not(target_arch = "wasm32"))]
 fn no_dialog() -> bool {
     std::env::var_os("ORB_UI_NO_CRASH_DIALOG").is_some_and(|v| !v.is_empty() && v != "0")
 }
@@ -269,6 +272,8 @@ fn handle(version: &str, info: &PanicHookInfo) {
         Ok(p) => say(&format!("ORB-338X: crash log saved to {}", p.display())),
         Err(e) => say(&format!("ORB-338X: the crash log could not be saved: {e}")),
     }
+    // the browser shows the message in its console (this fork's web app)
+    #[cfg(not(target_arch = "wasm32"))]
     if !no_dialog() {
         let _ = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)

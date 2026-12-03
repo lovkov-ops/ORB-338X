@@ -11,6 +11,8 @@ orb-engine = { path = "../orb-engine" }
 cpal = "0.18.2"
 # The lock-free single-producer single-consumer queues between the UI thread and the callback.
 rtrb = "0.4.1"
+# The clock of `output::Health`: std's on the desktop, the browser's in the web app.
+web-time = "1"
 # The lock-free snapshot the callback publishes and the UI thread reads.
 triple_buffer = "9.0.0"
 # The resampler for a device that does not offer 44.1 kHz (sinc only: no FFT resampler).

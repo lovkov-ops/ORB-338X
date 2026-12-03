@@ -45,3 +45,5 @@ pub mod startup;
 pub mod undo;
 pub mod update;
 pub mod version;
+#[cfg(target_arch = "wasm32")]
+pub mod web;

@@ -212,7 +212,7 @@ pub struct App {
     pub(crate) lfo_mode: [[crate::lfo::Mode; 5]; 2],
     pub(crate) lfo_run: [[crate::lfo::Runner; 5]; 2],
     pub(crate) lfo_time: Option<f64>,
-    pub(crate) lfo_stamp: Option<std::time::Instant>,
+    pub(crate) lfo_stamp: Option<web_time::Instant>,
     pub(crate) rng: crate::random::Rng,
     /// This fork: the arranger's cells Copy or Cut took last, the open menu of a right click on
     /// them (cell_menu.rs) and the notes' window (notes.rs).
