@@ -161,6 +161,9 @@ pub struct App {
     pub menu: bool,
     pub(crate) prompt: Option<Then>,
     pub(crate) after_save: Option<Then>,
+    /// The web app's autosave (web.rs).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) web: crate::web::WebState,
     pub(crate) export: Option<Job>,
     pub(crate) mod_list: Option<Result<Vec<ModEntry>, String>>,
     /// The drum machines' own kits (this fork's KIT menu, kit_menu.rs).
@@ -283,6 +286,8 @@ impl App {
             menu: false,
             prompt: None,
             after_save: None,
+            #[cfg(target_arch = "wasm32")]
+            web: Default::default(),
             export: None,
             mod_list: None,
             machine_kit: [None, None],
@@ -909,6 +914,9 @@ impl App {
         self.key_help_ui(&ctx);
         self.mod_info_ui(&ctx);
         self.poll_export(&ctx);
+        // the web app: the files the picker brought, the autosave
+        #[cfg(target_arch = "wasm32")]
+        self.web_frame(&ctx);
         // this frame's edits, one step of Undo (undo.rs)
         self.undo_frame_end(now);
         if let Some(t) = self.clip_text.take() {

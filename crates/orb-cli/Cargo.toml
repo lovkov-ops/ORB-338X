@@ -14,6 +14,8 @@ name = "orb"
 path = "src/main.rs"
 
 [dependencies]
+# The files (this fork): the web app's in-memory disk in the browser.
+orb-fs = { path = "../orb-fs" }
 rbs = { path = "../rbs" }
 orb-engine = { path = "../orb-engine" }
 rbm = { path = "../rbm" }

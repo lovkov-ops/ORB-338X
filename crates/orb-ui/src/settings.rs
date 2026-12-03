@@ -81,16 +81,20 @@ fn home() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
         .map(PathBuf::from)
-        .filter(|p| p.is_dir())
+        .filter(|p| orb_fs::is_dir(p))
 }
 
 /// The user's documents folder: `~/Documents` if it exists, else the home folder, else the
 /// current folder.
 pub fn documents_dir() -> PathBuf {
+    // the web app: its Songs folder
+    #[cfg(target_arch = "wasm32")]
+    return PathBuf::from(crate::web::SONGS);
+    #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
     let home = home();
     home.as_ref()
         .map(|h| h.join("Documents"))
-        .filter(|d| d.is_dir())
+        .filter(|d| orb_fs::is_dir(d))
         .or(home)
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -102,6 +106,10 @@ pub fn home_dir() -> Option<PathBuf> {
 
 /// The settings file's default place (see the module text).
 pub fn default_file() -> Option<PathBuf> {
+    // the web app: on its disk in the browser
+    #[cfg(target_arch = "wasm32")]
+    return Some(PathBuf::from(crate::web::SETTINGS));
+    #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
     if let Some(p) = std::env::var_os("ORB_UI_CONFIG").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
@@ -138,17 +146,17 @@ pub fn carry_over(file: &Path) -> bool {
     let Some(base) = dir.parent() else {
         return false;
     };
-    if file.exists() || dir.file_name().is_none_or(|n| n != "ORB-338X") {
+    if orb_fs::exists(file) || dir.file_name().is_none_or(|n| n != "ORB-338X") {
         return false;
     }
     let Some(old) = OLD_NAMES
         .iter()
         .map(|n| base.join(n).join(name))
-        .find(|p| p.is_file())
+        .find(|p| orb_fs::is_file(p))
     else {
         return false;
     };
-    std::fs::create_dir_all(dir).is_ok() && std::fs::copy(&old, file).is_ok()
+    orb_fs::create_dir_all(dir).is_ok() && orb_fs::copy(&old, file).is_ok()
 }
 
 /// The program's earlier names, newest first ([`carry_over`]).
@@ -205,7 +213,7 @@ impl Settings {
             file: Some(file.to_path_buf()),
             ..Self::default()
         };
-        let Ok(text) = std::fs::read_to_string(file) else {
+        let Ok(text) = orb_fs::read_to_string(file) else {
             return s;
         };
         let Ok(table) = text.parse::<toml::Table>() else {
@@ -283,17 +291,17 @@ impl Settings {
         })
         .map_err(|e| format!("{}: cannot encode: {e}", file.display()))?;
         if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)
+            orb_fs::create_dir_all(dir)
                 .map_err(|e| format!("{}: cannot create: {e}", dir.display()))?;
         }
         // Written next to the file and renamed over it, so a crash never leaves half a file.
         let mut tmp = file.as_os_str().to_owned();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, text)
-            .and_then(|()| std::fs::rename(&tmp, file))
+        orb_fs::write(&tmp, text)
+            .and_then(|()| orb_fs::rename(&tmp, file))
             .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
+                let _ = orb_fs::remove_file(&tmp);
                 format!("{}: cannot write: {e}", file.display())
             })
     }

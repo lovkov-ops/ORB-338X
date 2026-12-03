@@ -2954,6 +2954,7 @@ dependencies = [
  "claxon",
  "flacenc",
  "orb-engine",
+ "orb-fs",
  "orb-player",
  "orb-testkit",
  "rbm",
@@ -2976,6 +2977,10 @@ dependencies = [
  "serde_json",
  "sha2",
 ]
+
+[[package]]
+name = "orb-fs"
+version = "1.0.0"
 
 [[package]]
 name = "orb-player"
@@ -3014,6 +3019,7 @@ dependencies = [
  "js-sys",
  "orb-cli",
  "orb-engine",
+ "orb-fs",
  "orb-player",
  "orb-testkit",
  "orb-ui-art",

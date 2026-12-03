@@ -56,6 +56,8 @@ pub enum Then {
     New,
     /// Close the window.
     Quit,
+    /// The web app: download the song's file (after the save it waits for).
+    Download,
 }
 
 /// The prompt's answers.
@@ -89,6 +91,12 @@ pub enum Cmd {
     ToggleUpdateCheck,
     /// "Choose file..." of the Mods menu: the browser for a mod.
     ChooseModFile,
+    /// The web app: File > "Upload Songs...", the computer's songs into the app's Songs folder.
+    UploadSongs,
+    /// The web app: File > "Download Song", the song's file to the computer.
+    DownloadSong,
+    /// The web app: Mods > "Upload Mods...", the computer's mods into the app's Mods folder.
+    UploadMods,
     /// A kit from the Mods menu (or a mod file the browser chose).
     UseKit(Kit),
     /// A variant in the submenu of mods that share an INFO name (task-151): plays it, or when
@@ -191,7 +199,7 @@ impl App {
     /// folder first, then `ORB_MOD_DIR` and the default places (`ModOpts::mod_dir`).
     pub fn mod_opts(&self) -> ModOpts {
         ModOpts {
-            mod_dir: self.settings.mods_dir.clone().filter(|d| d.is_dir()),
+            mod_dir: self.settings.mods_dir.clone().filter(|d| orb_fs::is_dir(d)),
             ..ModOpts::default()
         }
     }
@@ -456,7 +464,7 @@ impl App {
 
     /// [`App::adopt`] for a song that may have no file (`path` is `None`: Untitled) and may be
     /// given its mod (`forced`: the mod's INFO name and kit) instead of the one it names.
-    fn adopt_as(
+    pub(crate) fn adopt_as(
         &mut self,
         path: Option<PathBuf>,
         opened: session::Opened,
@@ -686,7 +694,7 @@ impl App {
             .map_err(|e| format!("cannot write the song: {e}"))
     }
 
-    fn song_for_save(&mut self) -> Result<rbs::Song, String> {
+    pub(crate) fn song_for_save(&mut self) -> Result<rbs::Song, String> {
         let Some(link) = &mut self.link else {
             return Err("There is no song to save.".into());
         };
@@ -753,6 +761,32 @@ impl App {
         }
     }
 
+    /// File > "Download Song" (the web app): the song's file to the computer. A song with
+    /// unsaved changes, or never saved, is saved first (Save, or Save As).
+    pub fn download_song(&mut self) {
+        if self.doc.path.is_some() && !self.doc.modified {
+            self.download_saved();
+            return;
+        }
+        self.after_save = Some(Then::Download);
+        self.save();
+    }
+
+    /// The song's saved file to the computer.
+    fn download_saved(&mut self) {
+        let Some(path) = self.doc.path.clone() else {
+            return;
+        };
+        match session::read_file(&path) {
+            Ok(_bytes) => {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::download(&path, &_bytes);
+                self.status = Some(format!("Downloaded {}", path.display()));
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
     // ---- exporting ----------------------------------------------------------------------
 
     /// Starts the export of the loop to `path` (the format is its extension) on its own thread:
@@ -796,7 +830,7 @@ impl App {
         let out = path.to_path_buf();
         let label = self.doc.name();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let job = move || {
             let mut r = Renderer::new(mods);
             let result = r
                 .render_to_file(
@@ -809,7 +843,12 @@ impl App {
                 )
                 .map_err(|orb_cli::Fail(_, m)| m);
             let _ = tx.send(result);
-        });
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(job);
+        // the web app has no threads: the export runs now, in this frame
+        #[cfg(target_arch = "wasm32")]
+        job();
         self.status = Some(format!("Exporting {} ...", path.display()));
         self.export = Some(Job {
             rx,
@@ -888,6 +927,9 @@ impl App {
         };
         match job.rx.try_recv() {
             Ok(Ok(())) => {
+                // the web app: the file goes to the computer's downloads
+                #[cfg(target_arch = "wasm32")]
+                crate::web::deliver_export(&job.path);
                 self.status = Some(format!("Exported {}", job.path.display()));
                 self.export = None;
             }
@@ -1030,6 +1072,15 @@ impl App {
                 }
             }
             Cmd::ChooseModFile => self.open_browser(Mode::ChooseMod),
+            Cmd::UploadSongs => {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::pick(crate::web::Kind::Songs);
+            }
+            Cmd::DownloadSong => self.download_song(),
+            Cmd::UploadMods => {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::pick(crate::web::Kind::Mods);
+            }
             Cmd::UseKit(kit) => self.use_kit(kit),
             Cmd::ChooseVariant(p) => self.choose_variant(p),
             Cmd::DemoSong => self.demo_song(),
@@ -1093,6 +1144,7 @@ impl App {
             Then::Demo(p) => self.open_demo_now(&p),
             Then::New => self.new_now(),
             Then::Quit => self.allow_close = true,
+            Then::Download => self.download_saved(),
         }
     }
 
@@ -1135,6 +1187,7 @@ impl App {
             Then::Open(_) | Then::Demo(_) => "before opening another song",
             Then::New => "before starting a new song",
             Then::Quit => "before closing",
+            Then::Download => "before downloading",
         };
         let frame = Frame::new()
             .fill(SLATE_DARK)
@@ -1243,6 +1296,17 @@ impl App {
                             if item(ui, "Save As...", None) {
                                 cmd = Some(Cmd::SaveAs);
                             }
+                            // the web app: songs to and from the computer
+                            if cfg!(target_arch = "wasm32") {
+                                ui.separator();
+                                if item(ui, "Upload Songs...", None) {
+                                    cmd = Some(Cmd::UploadSongs);
+                                }
+                                if item(ui, "Download Song", None) {
+                                    cmd = Some(Cmd::DownloadSong);
+                                }
+                                ui.separator();
+                            }
                             if item(ui, "Info...", None) {
                                 cmd = Some(Cmd::Info);
                             }
@@ -1341,6 +1405,10 @@ impl App {
                             ui.separator();
                             if item(ui, "Choose file...", None) {
                                 cmd = Some(Cmd::ChooseModFile);
+                            }
+                            // the web app: mods from the computer
+                            if cfg!(target_arch = "wasm32") && item(ui, "Upload Mods...", None) {
+                                cmd = Some(Cmd::UploadMods);
                             }
                             if item(ui, "Refresh List", None) {
                                 cmd = Some(Cmd::RefreshMods);

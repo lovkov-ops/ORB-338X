@@ -137,7 +137,7 @@ pub enum ModStatus {
 impl ModStatus {
     /// Reads the mod at `path` the way `orb` does to decide whether it can load its samples.
     pub fn of(path: &Path) -> Self {
-        let data = match std::fs::read(path) {
+        let data = match orb_fs::read(path) {
             Ok(d) => d,
             Err(e) => return ModStatus::Invalid(format!("cannot read: {e}")),
         };
@@ -200,9 +200,16 @@ impl Browser {
         let dir = [last, configured]
             .into_iter()
             .flatten()
-            .find(|d| d.is_dir())
+            .find(|d| orb_fs::is_dir(d))
             .cloned()
             .unwrap_or_else(settings::documents_dir);
+        // the web app: an export passes through its own folder on the way to the downloads
+        #[cfg(target_arch = "wasm32")]
+        let dir = if matches!(mode, Mode::Export) {
+            PathBuf::from(crate::web::EXPORTS)
+        } else {
+            dir
+        };
         let mut b = Self {
             mode,
             dir: dir.clone(),
@@ -230,7 +237,7 @@ impl Browser {
     /// An explicit start-folder override: starts in `dir` when it is a folder, whatever the
     /// settings remember. The app does not use it; tests do.
     pub fn with_dir(mut self, dir: &Path) -> Self {
-        if dir.is_dir() {
+        if orb_fs::is_dir(dir) {
             self.go(dir.to_path_buf());
         }
         self
@@ -373,20 +380,19 @@ impl Browser {
 
     fn read_entries(&self, dir: &Path) -> Result<Vec<Entry>, String> {
         let rd =
-            std::fs::read_dir(dir).map_err(|e| format!("{}: cannot open: {e}", dir.display()))?;
+            orb_fs::read_dir(dir).map_err(|e| format!("{}: cannot open: {e}", dir.display()))?;
         let exts = self.extensions();
         let mut out = Vec::new();
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
+        for e in rd {
+            let Some(name) = e.path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
             if name.starts_with('.') {
                 continue;
             }
-            let path = e.path();
-            // `metadata` follows links, so a link to a folder is a folder.
-            let Ok(md) = std::fs::metadata(&path) else {
-                continue;
-            };
-            let dir = md.is_dir();
+            // (a link to a folder is a folder: `orb_fs::read_dir` follows links)
+            let path = e.path.clone();
+            let dir = e.is_dir;
             if !dir && !self.show_all {
                 let ext = path
                     .extension()
@@ -400,7 +406,7 @@ impl Browser {
                 name,
                 path,
                 dir,
-                size: md.len(),
+                size: e.len,
             });
         }
         out.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
@@ -479,12 +485,12 @@ impl Browser {
         let text = self.path_text.trim();
         let p = expand_home(text);
         let p = if p.is_relative() { self.dir.join(p) } else { p };
-        if p.is_dir() {
+        if orb_fs::is_dir(&p) {
             self.go(p);
             Poll::Open
-        } else if p.is_file() && !self.mode.writes() {
+        } else if orb_fs::is_file(&p) && !self.mode.writes() {
             self.finish(p, settings)
-        } else if p.is_file() {
+        } else if orb_fs::is_file(&p) {
             self.error = Some(format!(
                 "{text} is a file; type its name in the Name field, or enter a folder here."
             ));
@@ -561,22 +567,22 @@ impl Browser {
             }
         };
         if self.mode.writes() {
-            if path.is_dir() {
+            if orb_fs::is_dir(&path) {
                 self.error = Some(format!("{} is a folder.", path.display()));
                 return Poll::Open;
             }
-            if !self.dir.is_dir() {
+            if !orb_fs::is_dir(&self.dir) {
                 self.error = Some(format!(
                     "{}: the folder does not exist.",
                     self.dir.display()
                 ));
                 return Poll::Open;
             }
-            if std::fs::metadata(&self.dir).is_ok_and(|m| m.permissions().readonly()) {
+            if orb_fs::readonly(&self.dir) {
                 self.error = Some(format!("{}: the folder is read-only.", self.dir.display()));
                 return Poll::Open;
             }
-            if path.exists() {
+            if orb_fs::exists(&path) {
                 self.error = None;
                 self.confirm = Some(path);
                 return Poll::Open;
@@ -615,7 +621,7 @@ impl Browser {
                     return Poll::Open;
                 }
             }
-        } else if !self.mode.writes() && !path.is_file() {
+        } else if !self.mode.writes() && !orb_fs::is_file(&path) {
             self.error = Some(format!("{}: no such file.", path.display()));
             return Poll::Open;
         }
@@ -774,6 +780,10 @@ impl Browser {
                     );
                     if self.mode == Mode::Export {
                         for f in ExportFormat::ALL {
+                            // the web app has no Ogg Vorbis encoder (orb-cli's encode.rs)
+                            if cfg!(target_arch = "wasm32") && f == ExportFormat::Ogg {
+                                continue;
+                            }
                             let on = self.format == f;
                             if ui.selectable_label(on, f.extension()).clicked() && !on {
                                 self.set_format(f);
@@ -847,7 +857,13 @@ impl Browser {
                 .unwrap_or_else(settings::documents_dir);
             places.push(("Songs".into(), songs));
             places.push(("Mods".into(), mods));
-            places.push(("Documents".into(), settings::documents_dir()));
+            // the web app's disk has no Documents; its exports pass through their own folder
+            if cfg!(target_arch = "wasm32") {
+                #[cfg(target_arch = "wasm32")]
+                places.push(("Exports".into(), PathBuf::from(crate::web::EXPORTS)));
+            } else {
+                places.push(("Documents".into(), settings::documents_dir()));
+            }
             if let Some(h) = settings::home_dir() {
                 places.push(("Home".into(), h));
             }
