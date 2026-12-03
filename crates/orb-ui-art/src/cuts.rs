@@ -2313,7 +2313,10 @@ fn channel_comp_sc(c: &mut Cuts) {
             .push(part(&format!("ccompsrc_{state}"), x, y, w, w, &svg));
     }
     c.take(&grp(ms, "0.21"));
-    rows(c, "ccomp#.sc_src", x, y);
+    // the 303s' alone (a drum machine's BD is the other one's, no lamp)
+    for ch in 0..2 {
+        c.place(&format!("ccomp{}.sc_src", ch + 1), x, y + 115.0 * ch as f32);
+    }
     let lb = bbox(&grp(ms, "0.19"));
     let (lw, lh) = (SC_LABEL_W, lb.h() + 1.0);
     let (lx, ly) = (lb.cx() - lw / 2.0, lb.y0 - 0.5);
@@ -2325,7 +2328,16 @@ fn channel_comp_sc(c: &mut Cuts) {
             .push(part(&format!("ccompsclbl_{state}"), lx, ly, lw, lh, &svg));
     }
     c.take(&grp(ms, "0.19"));
-    rows(c, "ccomp#.sc_label", lx, ly);
+    // a drum machine's higher, by the knob
+    for ch in 0..4 {
+        let up = if ch < 2 {
+            0.0
+        } else {
+            crate::layout::SC_LABEL_UP
+        };
+        let id = format!("ccomp{}.sc_label", ch + 1);
+        c.place(&id, lx, ly - up + 115.0 * ch as f32);
+    }
     c.background(
         ms,
         "comp-303-a",

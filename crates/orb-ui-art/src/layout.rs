@@ -701,6 +701,10 @@ fn mixer(b: &mut Builder, c: usize) {
     }
 }
 
+/// How much higher a drum machine's COMP face has the sidechain's label, without the lamp
+/// (`SVG FILES/ARRANGER/comp sc 808.svg`, `comp sc 909.svg`).
+pub const SC_LABEL_UP: f32 = 8.0;
+
 /// A mixer channel's COMP face (this fork): its own section over the channel's, which the app
 /// shows instead of the MIX face while the channel's C key has it open: the gain-reduction
 /// LEDs, the ON and OTT lamps, RATIO and THRES, and the back key (the cuts place them; the
@@ -723,12 +727,15 @@ fn channel_comp(b: &mut Builder, c: usize) {
     b.part("ratio_label", "ottlabel", "ccomplbl_ratio_off", 5.0, 90.4);
     b.part("thres_label", "ottlabel", "ccomplbl_thres_off", 41.0, 90.4);
     b.part("back", "trigger", "ccompback_rest", 54.5, 100.0);
-    // every channel (this fork): the sidechain, the SC knob and the lamp of the BD it dips to
-    // (off the 808's, on the 909's; a drum machine's the other one's) with its label (the
-    // background `bg_ccomp_sc`)
+    // every channel (this fork): the sidechain, the SC knob and the BD it dips to, a 303's a
+    // lamp (off the 808's, on the 909's) with its label under it, a drum machine's the other
+    // one's, its label alone, beside the knob (the background `bg_ccomp_sc`)
     b.knob("sc", KNOB_SMALL, 9.5, 92.0, 0.0);
-    b.part("sc_src", "toggle", "ccompsrc_off", 30.0, 95.0);
-    b.part("sc_label", "sclabel", "ccompsclbl_off", 29.0, 107.0);
+    if c < 2 {
+        b.part("sc_src", "toggle", "ccompsrc_off", 30.0, 95.0);
+    }
+    let up = if c < 2 { 0.0 } else { SC_LABEL_UP };
+    b.part("sc_label", "sclabel", "ccompsclbl_off", 29.0, 107.0 - up);
 }
 
 fn master(b: &mut Builder) {

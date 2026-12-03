@@ -1,5 +1,6 @@
-//! This fork: PATTERN EDIT of the drum machines, the window of an 808's or a 909's pattern
-//! (notes.rs has the window itself), drawn after the user's mockups (`SVG FILES/INSERT NOTES`).
+//! This fork: PATTERN EDIT of the drum machines (its title "Rhythm edit"), the window of an
+//! 808's or a 909's pattern (notes.rs has the window itself), drawn after the user's mockups
+//! (`SVG FILES/INSERT NOTES`).
 //!
 //! At the left the sounds, the chosen one orange; a row of sixteen steps for each. They are the
 //! pattern's own steps, the ones the machine's step buttons write.
@@ -17,9 +18,11 @@
 //!   takes the hit away. A hit is red, one of the alternate sound orange, with its name; a pale one
 //!   is of a hit that follows the panel's switch (an old song's, a step button's), as a right click
 //!   lets a hit do again. (`orb_engine::step_own`)
-//! - Under them PAN, a knob for each step of the chosen sound: the pan its hit has, a pale one the
-//!   FLIP face's pan of the sound (it follows the panel). A drag up or down gives the step its own
-//!   pan, which the sound keeps until its next hit; a right click lets it follow the panel again.
+//! - Under them PAN, a knob for each step of the chosen sound: the pan its hit has, with a trail
+//!   from the middle to it (red on the 808, orange on the 909), a pale one the FLIP face's pan of
+//!   the sound (it follows the panel). A drag up or down gives the step its own pan, which the
+//!   sound keeps until its next hit, a double click the middle; a right click lets it follow the
+//!   panel again.
 //! - Under them the four effects slots' LEDs, of the chosen sound (its name in the FX box): whether
 //!   the step's hit goes to the slot's effect, lit or not as the FLIP face's lamp of the sound. A
 //!   click switches the step alone, a double click every step as its first click left this one; a
@@ -28,7 +31,7 @@
 //!   have: lit when all of them go to the effect, pale when some do; while it plays, as the last
 //!   one heard.
 
-use eframe::egui::{Align2, Color32, Modifiers, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{Align2, Color32, Modifiers, Pos2, Rect, Shape, Stroke, Vec2};
 
 use orb_engine::step_own;
 
@@ -72,7 +75,12 @@ const FX_BOX: (f32, f32, f32) = (8.0, 26.0, 46.0);
 /// The row of the pan knobs (as tall as a parameter's, the knob as its buttons), their radius, and
 /// how much a panel pixel of a drag turns one.
 const PAN_DY: f32 = 12.0;
-const KNOB_R: f32 = 5.0;
+const KNOB_R: f32 = 4.0;
+/// How far out of the knob its trail goes; the middle pan, where a double click puts it; the
+/// place a double click on the pan row has as a parameter's.
+const TRAIL_DR: f32 = 1.2;
+const MIDDLE: u8 = 64;
+const PAN_ROW: usize = usize::MAX;
 const PAN_PER_PX: f32 = 2.0;
 /// The effects lamps' LEDs: their radius, and how dark their ring is, lit on the 808 and the
 /// 909, and not lit.
@@ -483,8 +491,18 @@ impl App {
         }
         if (pan_y(row)..pan_y(row) + PAN_DY).contains(&p.y) {
             let inst = self.drum_chosen(row);
+            if inst == 0 {
+                return None;
+            }
+            // a double click: the middle
+            let twice = |(at, then)| at == (step, PAN_ROW) && now - then < DOUBLE;
+            if before.is_some_and(twice) {
+                self.put_drum_pan(row, pattern, step, Some(MIDDLE));
+            } else {
+                self.notes.as_mut()?.pressed = Some(((step, PAN_ROW), now));
+            }
             let pan = self.drum_pan((row, pattern), inst, step).0;
-            return (inst != 0).then_some(Grab::Pan(step, p.y, pan));
+            return Some(Grab::Pan(step, p.y, pan));
         }
         let i = self.drum_param_at(p, row)?;
         let was = self.drum_param(row, pattern, i, step);
@@ -566,6 +584,10 @@ impl App {
                 let pan = f32::from(was) + (y - p.y) * PAN_PER_PX;
                 let pan = pan.round().clamp(0.0, 127.0) as u8;
                 self.put_drum_pan(row, pattern, step, Some(pan));
+                // a drag is no click of a double click
+                if let Some(n) = &mut self.notes {
+                    n.pressed = None;
+                }
                 grab
             }
             g => g,
@@ -683,15 +705,24 @@ impl App {
         for s in 0..16 {
             let (pan, own) = self.drum_pan((row, pattern), inst, s);
             let c = pen.pt(GRID_X + STEP_DX * s as f32 + STEP_W / 2.0, y);
-            let (edge, ink) = match own {
-                true => (ORANGE, WHITE),
-                false => (EDGE, INK_DIM),
+            let (trail, ink) = match own {
+                true => (LAMPS[row - 2], WHITE),
+                false => (LAMPS[row - 2].gamma_multiply(0.35), INK_DIM),
             };
-            p.circle(c, r, SLATE_DARK, Stroke::new(0.9 * pen.k, edge));
+            p.circle(c, r, SLATE_DARK, Stroke::new(0.8 * pen.k, EDGE));
             // from 135 degrees left of the top (0) to 135 right (127)
             let a = (f32::from(pan) / 127.0 - 0.5) * 1.5 * std::f32::consts::PI;
-            let tip = c + Vec2::new(a.sin(), -a.cos()) * (r - 1.2 * pen.k);
-            p.line_segment([c, tip], Stroke::new(1.3 * pen.k, ink));
+            let at = |a: f32, r: f32| c + Vec2::new(a.sin(), -a.cos()) * r;
+            // the trail from the middle (the top) to the pan, left or right, around the knob
+            if a.abs() > 0.02 {
+                let n = (a.abs() / 0.12).ceil() as usize;
+                let trail_r = r + TRAIL_DR * pen.k;
+                let points = (0..=n)
+                    .map(|i| at(a * i as f32 / n as f32, trail_r))
+                    .collect();
+                p.add(Shape::line(points, Stroke::new(1.2 * pen.k, trail)));
+            }
+            p.line_segment([c, at(a, r - 1.0 * pen.k)], Stroke::new(1.2 * pen.k, ink));
         }
     }
 

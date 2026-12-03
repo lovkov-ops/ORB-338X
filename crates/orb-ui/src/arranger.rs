@@ -296,6 +296,9 @@ pub struct Arranger {
     pub arrow: Option<(usize, usize, End)>,
     /// The cell (or a lane's bar) clicked last and when, for a double click.
     clicked: Option<(usize, usize, f64)>,
+    /// Whether that click's picker is still to open: a double click's time after it, when no
+    /// second click zoomed it.
+    pick_soon: bool,
     /// The wheel's movement not shown yet: bars, rows.
     wheel: Vec2,
     /// The position the view followed last.
@@ -967,6 +970,7 @@ impl App {
             return;
         }
         self.follow_position();
+        self.pick_when_due(ui, view, now);
         // the zoomed row is a machine chosen elsewhere; Escape shows the patterns again
         if self.arranger.zoom.is_some() {
             if self.arranger.lane_focus != self.panel.focus {
@@ -1098,6 +1102,8 @@ impl App {
                     if let Some(Grab::Cells { row, from, .. }) =
                         self.grab_at(view.to_panel(pos), false, true)
                     {
+                        self.pick_now();
+                        self.arranger.clicked = None;
                         self.choose_one_more(row, from);
                     }
                 }
@@ -1574,9 +1580,11 @@ impl App {
                 ..
             }) => {
                 if command {
+                    self.pick_now();
                     self.arranger.clicked = None;
                     self.choose_one_more(row, from);
                 } else if shift && from == to {
+                    self.pick_now();
                     self.arranger.clicked = None;
                     self.choose_to(row, from);
                 } else if from != to {
@@ -1593,7 +1601,10 @@ impl App {
                 }
             }
             Some(Grab::Lane(row, bar)) if self.clicked_again(row, bar, now) => self.zoom(row, bar),
-            Some(Grab::Lane(row, bar)) => self.arranger.clicked = Some((row, bar, now)),
+            Some(Grab::Lane(row, bar)) => {
+                self.arranger.pick_soon = false;
+                self.arranger.clicked = Some((row, bar, now));
+            }
             Some(Grab::Steps) => self.unzoom(),
             Some(Grab::New { at, .. }) => self.put_new(at, now),
             // a slow click
@@ -1834,15 +1845,55 @@ impl App {
         (self.arranger.clicked).is_some_and(|(r, b, t)| (r, b) == (row, bar) && now - t < DOUBLE)
     }
 
-    /// A click on a cell opens its picker, a second one soon after zooms it. The song plays from
-    /// the cell's bar.
+    /// A click on a cell opens its picker when no second one comes (a double click's time after
+    /// it); a second one soon after zooms it. The song plays from the cell's bar at once.
     fn click_cell(&mut self, row: usize, bar: usize, now: f64) {
         if self.clicked_again(row, bar, now) {
+            self.arranger.pick_soon = false;
             self.zoom(row, bar);
         } else {
             self.panel.start_at(bar);
-            self.choose_cell(row, bar);
             self.arranger.clicked = Some((row, bar, now));
+            self.arranger.pick_soon = true;
+        }
+    }
+
+    /// The picker of the cell clicked last at once, if it is still to open (a Command or Shift
+    /// click, which chooses more cells with it, comes before its time).
+    pub(crate) fn pick_now(&mut self) {
+        if std::mem::take(&mut self.arranger.pick_soon)
+            && let Some((row, bar, _)) = self.arranger.clicked
+            && self.arranger.zoom.is_none()
+        {
+            self.choose_cell(row, bar);
+        }
+    }
+
+    /// The picker of the cell clicked last, once no second click can come; a click elsewhere
+    /// in the meantime (which forgets the click) leaves it shut.
+    fn pick_when_due(&mut self, ui: &Ui, view: &View, now: f64) {
+        if !self.arranger.pick_soon {
+            return;
+        }
+        // a press under the top bar, as it shuts an open picker
+        let pressed = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()));
+        if pressed.is_some_and(|p| view.to_panel(p).y >= AREA.1 + AREA.3 + 1.0) {
+            self.arranger.pick_soon = false;
+            return;
+        }
+        match self.arranger.clicked {
+            Some((row, bar, t)) if now - t >= DOUBLE => {
+                self.arranger.pick_soon = false;
+                if self.arranger.zoom.is_none() {
+                    self.choose_cell(row, bar);
+                }
+            }
+            Some((.., t)) => {
+                let wait = DOUBLE - (now - t);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            }
+            None => self.arranger.pick_soon = false,
         }
     }
 
@@ -2078,14 +2129,11 @@ impl App {
                     p.rect_filled(view.rect(x, y, STEP_W, CELL_H), round(1.5), fill);
                 }
             }
-            let at = view.rect(
-                STEP_X + BAR_DX * (bar as f32 + 0.5) - 0.5,
-                ROW_Y,
-                0.0,
-                CELL_H,
-            );
+            // the bar's number at its start
+            let (x, ..) = self.step_rect(bar, 0);
+            let at = view.rect(x + 1.0, ROW_Y, 0.0, CELL_H);
             let n = (first + bar + 1).to_string();
-            paint_word(ui, at.center(), Align2::CENTER_CENTER, &n, 5.0, INK_DIM, k);
+            paint_word(ui, at.center(), Align2::LEFT_CENTER, &n, 5.0, INK_DIM, k);
         }
         let Some(par) = chosen else { return };
         let x_of = |tick: i32| self.point_at(tick, 0.0).x;

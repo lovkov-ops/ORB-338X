@@ -202,6 +202,8 @@ impl App {
     /// Opens the menu of cell (`row`, `bar`) at a panel point; an effect's or the master's
     /// (`row` 4 on) has only the loop's items.
     pub fn open_cell_menu(&mut self, row: usize, bar: usize, at: Pos2) {
+        // a click's picker still to open is open for it
+        self.pick_now();
         let bars = match self.chosen_cells() {
             Some((r, bars)) if r == row && bars.contains(&bar) => bars,
             _ => vec![bar],

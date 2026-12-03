@@ -1379,8 +1379,9 @@ impl App {
                 paint_arc(ui, view, c, k, a, b);
             }
         } else if k.ring_r > 0.0 {
-            // a PAN and (this fork) an EQ knob light from the middle
-            let bipolar = c.name() == "pan" || c.name().starts_with("eq_");
+            // a PAN (this fork: the FLIP faces' too, as PATTERN EDIT's) and (this fork) an EQ
+            // knob light from the middle
+            let bipolar = c.name().starts_with("pan") || c.name().starts_with("eq_");
             let a0 = if bipolar { 0.0 } else { -135.0 };
             // while the LFO moves the value, the arc shows where it is now (lfo.rs)
             let arc = self.lfo_arc(&c.id).unwrap_or(p);
@@ -1689,6 +1690,9 @@ fn part_size(name: &str) -> (f32, f32) {
     }
 }
 
+/// The arc of the 808's FLIP face's pan knobs (this fork), the red of its effects lamps.
+const PAN_808: Color32 = Color32::from_rgb(0xff, 0x26, 0x1e);
+
 /// The value arc of a knob from angle `a0` to `a` degrees, painted over the ring track.
 fn paint_arc(ui: &Ui, view: &View, c: &Ctl, k: &KnobDesign, a0: f32, a: f32) {
     if (a - a0).abs() < 0.5 {
@@ -1696,7 +1700,11 @@ fn paint_arc(ui: &Ui, view: &View, c: &Ctl, k: &KnobDesign, a0: f32, a: f32) {
     }
     let center = view.origin + Vec2::new(c.x + k.cx, c.y + k.cy) * view.scale;
     let r = k.ring_r * view.scale;
-    let color = Color32::from_rgb(k.arc[0], k.arc[1], k.arc[2]);
+    let color = match () {
+        // (this fork) the 808's FLIP face's pans red, as PATTERN EDIT's trails (drum_notes.rs)
+        _ if c.id.starts_with("tr808f.pan") => PAN_808,
+        _ => Color32::from_rgb(k.arc[0], k.arc[1], k.arc[2]),
+    };
     // The arcs are three quarters of the panel's vertices: each is tessellated once per look
     // (place, angles, width, color, density, clip) and then drawn as that mesh, which egui
     // passes through unchanged (task-153).

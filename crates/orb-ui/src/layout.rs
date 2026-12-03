@@ -152,8 +152,8 @@ mod tests {
         // effects lamps a sound in place of an FX key, + 66; each mixer channel's C key, + 4,
         // and its COMP face, nine gain-reduction LEDs, ON, OTT, RATIO, THRES, their labels and
         // the back key, + 64; each drum sound's MUTE and SOLO lamps, + 44; the COMP faces'
-        // sidechain knob, lamp and label, + 12)
-        assert_eq!(c.len(), 925);
+        // sidechain knob and label, + 8, and the 303s' lamp, + 2)
+        assert_eq!(c.len(), 923);
         assert!(c.iter().all(|c| c.w > 0.0 && c.h > 0.0));
         let play = c.iter().find(|c| c.id == "transport.play").unwrap();
         // the mockup's play key (this fork, orb-ui-art's cuts.rs)

@@ -1223,7 +1223,7 @@ impl App {
                 paint_button_outline(ui, view, (n.at.x + x, n.at.y + y, w, h));
             }
         }
-        word(W - 10.0, 13.0, right, "CLOSE", 7.0, INK);
+        word(W - 10.0, 13.0, right, "Close", 7.0, INK);
 
         // the steps' numbers, the one that plays white
         let plays = (self.panel.transport.playing && self.panel.rows[n.row].pattern == n.pattern)
@@ -1248,7 +1248,7 @@ impl App {
             self.paint_keys(ui, view, &self.notes_rows(), self.notes_mask().is_some());
         } else {
             let left = Align2::LEFT_CENTER;
-            word(10.0, 13.0, left, "PATTERN EDIT", 7.0, INK_DIM);
+            word(10.0, 13.0, left, "Rhythm edit", 7.0, INK_DIM);
             self.paint_drums(pen);
         }
 
@@ -1324,17 +1324,20 @@ impl App {
             p.line_segment([pt(x, 6.0), pt(x, 20.0)], line(0.8, LINE));
         }
         let fields = [
-            (choice.scale.map(|s| SCALES[s].0), "SCALE"),
-            (choice.key.map(|k| KEYS[k]), "KEY"),
+            (
+                choice.scale.map(|s| generate::title_case(SCALES[s].0)),
+                "Scale",
+            ),
+            (choice.key.map(|k| KEYS[k].to_string()), "Key"),
         ];
         for (f, (chosen, name)) in [Field::Scale, Field::Key].into_iter().zip(fields) {
             let usable = generate::usable(&self.scale_keys, n.row, f);
             let (x, y, w, h) = FIELD_AT[f as usize];
             let (t, color) = match chosen {
                 Some(t) => (t, GREEN),
-                None => (name, if usable { INK } else { LINE }),
+                None => (name.to_string(), if usable { INK } else { LINE }),
             };
-            word(x + w / 2.0, y + h / 2.0, mid, t, 7.0, color);
+            word(x + w / 2.0, y + h / 2.0, mid, &t, 7.0, color);
         }
         let rows = self.notes_rows();
         let h = GRID_H / rows.len().max(1) as f32;

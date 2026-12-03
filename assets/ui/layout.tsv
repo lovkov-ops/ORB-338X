@@ -712,8 +712,7 @@ ccomp3.ratio_label	ccomp3	ottlabel	ccomplbl_ratio_off	461	362.41	24	5
 ccomp3.thres_label	ccomp3	ottlabel	ccomplbl_thres_off	497	362.41	24	5
 ccomp3.back	ccomp3	trigger	ccompback_rest	510.5	380	10	12
 ccomp3.sc	ccomp3	knob	knob_small	465.5	372	14	14
-ccomp3.sc_src	ccomp3	toggle	ccompsrc_off	486	375	10	10
-ccomp3.sc_label	ccomp3	sclabel	ccompsclbl_off	485	386.96	12	5
+ccomp3.sc_label	ccomp3	sclabel	ccompsclbl_off	485	378.96	12	5
 ccomp4.gr1	ccomp4	meter	gr_led_off	459.5	418	7	10
 ccomp4.gr2	ccomp4	meter	gr_led_off	466.5	418	7	10
 ccomp4.gr3	ccomp4	meter	gr_led_off	473.5	418	7	10
@@ -731,8 +730,7 @@ ccomp4.ratio_label	ccomp4	ottlabel	ccomplbl_ratio_off	461	477.41	24	5
 ccomp4.thres_label	ccomp4	ottlabel	ccomplbl_thres_off	497	477.41	24	5
 ccomp4.back	ccomp4	trigger	ccompback_rest	510.5	495	10	12
 ccomp4.sc	ccomp4	knob	knob_small	465.5	487	14	14
-ccomp4.sc_src	ccomp4	toggle	ccompsrc_off	486	490	10	10
-ccomp4.sc_label	ccomp4	sclabel	ccompsclbl_off	485	501.96	12	5
+ccomp4.sc_label	ccomp4	sclabel	ccompsclbl_off	485	493.96	12	5
 master.meter_l	master	meter	meter_15x56_8	542	74	15	56
 master.meter_r	master	meter	meter_15x56_7	577	74	15	56
 master.fader	master	fader	fader_track	559	75	15	54
