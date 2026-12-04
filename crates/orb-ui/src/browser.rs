@@ -860,7 +860,12 @@ impl Browser {
             // the web app's disk has no Documents; its exports pass through their own folder
             if cfg!(target_arch = "wasm32") {
                 #[cfg(target_arch = "wasm32")]
-                places.push(("Exports".into(), PathBuf::from(crate::web::EXPORTS)));
+                {
+                    places.push(("Exports".into(), PathBuf::from(crate::web::EXPORTS)));
+                    if let Some(c) = crate::web::mounted() {
+                        places.insert(0, ("Computer".into(), c));
+                    }
+                }
             } else {
                 places.push(("Documents".into(), settings::documents_dir()));
             }

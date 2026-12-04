@@ -7,6 +7,21 @@
 <link data-trunk rel="rust" href="../Cargo.toml" data-bin="ORB-338X" data-type="main">
 <link data-trunk rel="copy-file" href="fifo-worklet.js">
 <script data-trunk src="orb-io.js"></script>
+<link data-trunk rel="copy-file" href="sw.js">
+<link data-trunk rel="copy-file" href="manifest.webmanifest">
+<link data-trunk rel="copy-dir" href="icons">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-32.png">
+<link rel="apple-touch-icon" href="icons/icon-256.png">
+<meta name="theme-color" content="#1c1c1c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<script>
+  // offline use (sw.js); not on a page opened from a file
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('ORB-338X offline:', e));
+  }
+</script>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1c1c1c; }
   #orb { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }

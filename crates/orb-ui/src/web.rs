@@ -143,9 +143,12 @@ async fn start_sound(audio: Audio, health: Health) -> Result<Sound, JsValue> {
 pub const SONGS: &str = "/Songs";
 pub const MODS: &str = "/Mods";
 pub const EXPORTS: &str = "/Exports";
+/// Where a folder of the computer appears (`/Computer/<its name>`); not kept in the browser:
+/// its files are the computer's.
+pub const COMPUTER: &str = "/Computer";
 /// The settings file (`settings::default_file`).
 pub const SETTINGS: &str = "/Settings/ui.toml";
-/// The song as it was when the page was left (autosave): its file and what it was.
+/// The song as it was when the page was left (autosave): its bytes and what it was.
 const AUTOSAVE_SONG: &str = "/Autosave/song.rbsx";
 const AUTOSAVE_STATE: &str = "/Autosave/state.txt";
 /// How often the song is autosaved (seconds).
@@ -162,9 +165,198 @@ extern "C" {
     #[wasm_bindgen(js_namespace = orbStore, js_name = del)]
     fn store_del(path: &str);
     #[wasm_bindgen(js_namespace = orbFiles, js_name = pick)]
-    fn files_pick(accept: &str, multiple: bool) -> js_sys::Promise;
+    fn files_pick(accept: &str, multiple: bool, folder: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace = orbFiles, js_name = download)]
     fn files_download(name: &str, bytes: js_sys::Uint8Array);
+    #[wasm_bindgen(js_namespace = orbDisk, js_name = supported)]
+    fn disk_supported() -> bool;
+    #[wasm_bindgen(js_namespace = orbDisk, js_name = choose)]
+    fn disk_choose() -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = orbDisk, js_name = restore)]
+    fn disk_restore(ask: bool) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = orbDisk, js_name = rescan)]
+    fn disk_rescan() -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = orbDisk, js_name = write)]
+    fn disk_write(rel: &str, bytes: js_sys::Uint8Array) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = orbDisk, js_name = remove)]
+    fn disk_remove(rel: &str) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = orbDisk, js_name = mkdir)]
+    fn disk_mkdir(rel: &str) -> js_sys::Promise;
+}
+
+/// What the app does on its next frame, from the page's async work.
+enum Event {
+    /// Files the picker brought.
+    Picked {
+        kind: Kind,
+        paths: Vec<PathBuf>,
+        skipped: Vec<String>,
+    },
+    /// A computer folder was read (its place on the disk, its songs).
+    Mounted(PathBuf, usize),
+    /// The browser for a song, after the computer folder was read again.
+    OpenSong,
+    /// An error for the message box.
+    Fail(String),
+}
+
+thread_local! {
+    static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    static CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
+    /// The computer folder on the disk (`/Computer/<name>`), while it is read.
+    static MOUNT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// The name of an earlier visit's computer folder the browser must ask for again.
+    static ASK: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn send(e: Event) {
+    EVENTS.with(|v| v.borrow_mut().push(e));
+    CTX.with(|c| {
+        if let Some(c) = &*c.borrow() {
+            c.request_repaint();
+        }
+    });
+}
+
+/// The computer folder's place on the disk while it is read.
+pub fn mounted() -> Option<PathBuf> {
+    MOUNT.with(|m| m.borrow().clone())
+}
+
+/// Whether the browser can open a folder of the computer (Chrome, Edge).
+pub fn folders_supported() -> bool {
+    disk_supported()
+}
+
+/// The name of an earlier visit's computer folder that needs the browser's permission again.
+pub fn folder_to_reconnect() -> Option<String> {
+    ASK.with(|a| a.borrow().clone())
+}
+
+/// `rel` with only plain names (no root, `.` or `..`); None when nothing is left.
+fn plain(rel: &str) -> Option<PathBuf> {
+    let p: PathBuf = Path::new(rel)
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    (!p.as_os_str().is_empty()).then_some(p)
+}
+
+/// Puts the songs of a computer folder (`entries`: relative path and bytes, or `None` for a
+/// folder) on the disk as `/Computer/<name>`; the songs counted.
+fn mount(name: &str, entries: &JsValue) -> (PathBuf, usize) {
+    let root = Path::new(COMPUTER).join(plain(name).unwrap_or_else(|| "Folder".into()));
+    orb_fs::forget_tree(Path::new(COMPUTER));
+    orb_fs::preload(&root, None);
+    let mut songs = 0;
+    for e in js_sys::Array::from(entries).iter() {
+        let e = js_sys::Array::from(&e);
+        let Some(rel) = e.get(0).as_string().as_deref().and_then(plain) else {
+            continue;
+        };
+        let bytes = e.get(1).dyn_ref::<js_sys::Uint8Array>().map(|a| a.to_vec());
+        songs += usize::from(bytes.is_some());
+        orb_fs::preload(&root.join(rel), bytes);
+    }
+    MOUNT.with(|m| *m.borrow_mut() = Some(root.clone()));
+    ASK.with(|a| *a.borrow_mut() = None);
+    (root, songs)
+}
+
+/// The answer of `orbDisk.choose` or `restore`: mounts a folder that was read, notes one that
+/// needs asking.
+fn take_folder(v: &JsValue) -> Option<(PathBuf, usize)> {
+    if v.is_null() || v.is_undefined() {
+        return None;
+    }
+    let name = js_sys::Reflect::get(v, &"name".into()).ok()?.as_string()?;
+    let entries = js_sys::Reflect::get(v, &"entries".into()).ok()?;
+    if entries.is_undefined() {
+        ASK.with(|a| *a.borrow_mut() = Some(name));
+        return None;
+    }
+    Some(mount(&name, &entries))
+}
+
+/// File > "Open Computer Folder...": the folder the user picks (or, with `reconnect`, the one
+/// of an earlier visit, after the browser asks) becomes the songs' place.
+pub fn open_folder(reconnect: bool) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let p = if reconnect {
+            disk_restore(true)
+        } else {
+            disk_choose()
+        };
+        match JsFuture::from(p).await {
+            Ok(v) => {
+                if let Some((root, n)) = take_folder(&v) {
+                    send(Event::Mounted(root, n));
+                }
+            }
+            Err(e) => send(Event::Fail(format!(
+                "The computer folder could not be opened: {}",
+                js_error(&e)
+            ))),
+        }
+    });
+}
+
+/// File > Open... with a computer folder: reads it again (a song saved there by another
+/// program shows), then opens the browser.
+pub fn open_song_browser() {
+    let Some(root) = mounted() else {
+        send(Event::OpenSong);
+        return;
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(entries) = JsFuture::from(disk_rescan()).await
+            && let Some(name) = root.file_name().and_then(|n| n.to_str())
+        {
+            mount(name, &entries);
+        }
+        send(Event::OpenSong);
+    });
+}
+
+fn js_error(e: &JsValue) -> String {
+    e.as_string()
+        .or_else(|| {
+            js_sys::Reflect::get(e, &"message".into())
+                .ok()
+                .and_then(|m| m.as_string())
+        })
+        .unwrap_or_else(|| format!("{e:?}"))
+}
+
+/// A change of the disk to the computer folder: the write happens in the page, in order; an
+/// error goes to the message box.
+fn to_computer(c: &orb_fs::Change) {
+    let Some(root) = mounted() else { return };
+    let rel = |p: &Path| {
+        p.strip_prefix(&root)
+            .ok()
+            .map(|r| r.to_string_lossy().into_owned())
+    };
+    let promise = match c {
+        orb_fs::Change::Put(p, b) => {
+            rel(p).map(|r| disk_write(&r, js_sys::Uint8Array::from(&b[..])))
+        }
+        orb_fs::Change::Remove(p) => rel(p).map(|r| disk_remove(&r)),
+        orb_fs::Change::Dir(p) => rel(p).filter(|r| !r.is_empty()).map(|r| disk_mkdir(&r)),
+    };
+    if let Some(promise) = promise {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = JsFuture::from(promise).await {
+                send(Event::Fail(format!(
+                    "Writing to the computer folder failed: {}",
+                    js_error(&e)
+                )));
+            }
+        });
+    }
 }
 
 /// Reads the stored disk into `orb_fs` and stores every later change.
@@ -175,8 +367,11 @@ async fn load_disk() {
             let Some(path) = e.get(0).as_string() else {
                 continue;
             };
-            let v = e.get(1);
-            let bytes = v.dyn_ref::<js_sys::Uint8Array>().map(|a| a.to_vec());
+            // (an older page's computer folder is never the browser's)
+            if Path::new(&path).starts_with(COMPUTER) {
+                continue;
+            }
+            let bytes = e.get(1).dyn_ref::<js_sys::Uint8Array>().map(|a| a.to_vec());
             orb_fs::preload(Path::new(&path), bytes);
         }
     }
@@ -184,15 +379,28 @@ async fn load_disk() {
         orb_fs::preload(Path::new(d), None);
         store_mkdir(d);
     }
-    orb_fs::set_hook(Box::new(|c| match c {
-        orb_fs::Change::Put(p, b) => {
-            // an export only passes through the disk on its way to the downloads
-            if !p.starts_with(EXPORTS) {
-                store_put(&p.to_string_lossy(), js_sys::Uint8Array::from(&b[..]));
-            }
+    // the computer folder of an earlier visit, when the browser still allows it
+    if let Ok(v) = JsFuture::from(disk_restore(false)).await {
+        take_folder(&v);
+    }
+    orb_fs::set_hook(Box::new(|c| {
+        let path = match c {
+            orb_fs::Change::Put(p, _) | orb_fs::Change::Remove(p) | orb_fs::Change::Dir(p) => p,
+        };
+        if path.starts_with(COMPUTER) {
+            to_computer(c);
+            return;
         }
-        orb_fs::Change::Remove(p) => store_del(&p.to_string_lossy()),
-        orb_fs::Change::Dir(p) => store_mkdir(&p.to_string_lossy()),
+        match c {
+            orb_fs::Change::Put(p, b) => {
+                // an export only passes through the disk on its way to the downloads
+                if !p.starts_with(EXPORTS) {
+                    store_put(&p.to_string_lossy(), js_sys::Uint8Array::from(&b[..]));
+                }
+            }
+            orb_fs::Change::Remove(p) => store_del(&p.to_string_lossy()),
+            orb_fs::Change::Dir(p) => store_mkdir(&p.to_string_lossy()),
+        }
     }));
 }
 
@@ -201,18 +409,8 @@ async fn load_disk() {
 pub enum Kind {
     Songs,
     Mods,
-}
-
-/// Files the picker brought, for the app's next frame.
-struct Picked {
-    kind: Kind,
-    paths: Vec<PathBuf>,
-    skipped: Vec<String>,
-}
-
-thread_local! {
-    static PICKED: RefCell<Vec<Picked>> = const { RefCell::new(Vec::new()) };
-    static CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
+    /// A folder of songs (Safari, Firefox: a copy in the Songs folder).
+    Folder,
 }
 
 /// Opens the browser's file picker; the files go to the Songs or Mods folder and the app
@@ -220,10 +418,11 @@ thread_local! {
 pub fn pick(kind: Kind) {
     wasm_bindgen_futures::spawn_local(async move {
         let (exts, dir): (&[&str], &str) = match kind {
-            Kind::Songs => (&["rbs", "rbsx"], SONGS),
+            Kind::Songs | Kind::Folder => (&["rbs", "rbsx"], SONGS),
             Kind::Mods => (&["rbm"], MODS),
         };
-        let Ok(list) = JsFuture::from(files_pick("", true)).await else {
+        let folder = kind == Kind::Folder;
+        let Ok(list) = JsFuture::from(files_pick("", true, folder)).await else {
             return;
         };
         let mut paths = Vec::new();
@@ -236,8 +435,12 @@ pub fn pick(kind: Kind) {
                 .extension()
                 .and_then(|x| x.to_str())
                 .map(str::to_ascii_lowercase);
-            // the name only, never a folder the name could climb to
-            let file = Path::new(&name).file_name().map(PathBuf::from);
+            // a file: its name only; a folder's file: its path in the folder, never above it
+            let file = if folder {
+                plain(&name)
+            } else {
+                Path::new(&name).file_name().map(PathBuf::from)
+            };
             match (ext, file) {
                 (Some(x), Some(f)) if exts.contains(&x.as_str()) => {
                     let p = Path::new(dir).join(f);
@@ -252,17 +455,10 @@ pub fn pick(kind: Kind) {
         if paths.is_empty() && skipped.is_empty() {
             return;
         }
-        PICKED.with(|p| {
-            p.borrow_mut().push(Picked {
-                kind,
-                paths,
-                skipped,
-            })
-        });
-        CTX.with(|c| {
-            if let Some(c) = &*c.borrow() {
-                c.request_repaint();
-            }
+        send(Event::Picked {
+            kind,
+            paths,
+            skipped,
         });
     });
 }
@@ -300,8 +496,8 @@ fn autosave_state(app: &App) -> String {
     format!("{what}\n{path}\n")
 }
 
-/// The song the page left, as the app's start opens it: the autosaved song with its file and
-/// unsaved changes, or the file it had.
+/// The song the page left, as the app's start opens it: a saved song from its file when it is
+/// there, else the autosaved song with its file name and its unsaved changes.
 fn restore(app: &mut App) {
     let Ok(state) = orb_fs::read_to_string(AUTOSAVE_STATE) else {
         app.start(None);
@@ -310,24 +506,25 @@ fn restore(app: &mut App) {
     let mut lines = state.lines();
     let modified = lines.next() == Some("modified");
     let path = lines.next().filter(|l| !l.is_empty()).map(PathBuf::from);
-    if modified && let Ok(bytes) = orb_fs::read(AUTOSAVE_SONG) {
+    if !modified
+        && let Some(p) = path.clone().filter(|p| orb_fs::is_file(p))
+        && let Ok(o) = session::open_song(&p)
+    {
+        app.start(Some((p, o)));
+        return;
+    }
+    if let Ok(bytes) = orb_fs::read(AUTOSAVE_SONG) {
         let label = path
             .as_deref()
             .map_or("Untitled".to_string(), |p| p.display().to_string());
         if let Ok(opened) = session::open_bytes(&bytes, &label) {
             app.refresh_mods();
             app.adopt_as(path, opened, None);
-            app.doc.modified = true;
+            app.doc.modified = modified;
             return;
         }
     }
-    match path.filter(|p| orb_fs::is_file(p)) {
-        Some(p) => match session::open_song(&p) {
-            Ok(o) => app.start(Some((p, o))),
-            Err(_) => app.start(None),
-        },
-        None => app.start(None),
-    }
+    app.start(None);
 }
 
 /// The web app's part of a frame: the picked files, and the autosave.
@@ -344,46 +541,83 @@ impl App {
                 *c.borrow_mut() = Some(ctx.clone());
             }
         });
-        for p in PICKED.with(|p| std::mem::take(&mut *p.borrow_mut())) {
-            if !p.skipped.is_empty() {
-                let what = match p.kind {
-                    Kind::Songs => "songs (.rbs, .rbsx)",
-                    Kind::Mods => "mods (.rbm)",
-                };
-                self.fail(format!(
-                    "Not uploaded, not {what}:\n{}",
-                    p.skipped.join("\n")
-                ));
-            }
-            match p.kind {
-                Kind::Songs => {
-                    if let [one] = &p.paths[..] {
-                        self.open_song(one);
-                    } else if !p.paths.is_empty() {
-                        self.status = Some(format!(
-                            "{} songs uploaded to {SONGS}: File > Open... opens them",
-                            p.paths.len()
-                        ));
-                    }
+        for e in EVENTS.with(|v| std::mem::take(&mut *v.borrow_mut())) {
+            match e {
+                Event::Picked {
+                    kind,
+                    paths,
+                    skipped,
+                } => self.picked(kind, paths, skipped),
+                Event::Mounted(root, n) => {
+                    self.settings.last_song_dir = Some(root.clone());
+                    let _ = self.settings.save();
+                    let name = root
+                        .file_name()
+                        .map_or(String::new(), |f| f.to_string_lossy().into());
+                    let songs = if n == 1 { "song" } else { "songs" };
+                    self.status = Some(format!(
+                        "Computer folder {name}: {n} {songs}. Open and Save use it."
+                    ));
+                    self.open_browser(crate::browser::Mode::OpenSong);
                 }
-                Kind::Mods => {
-                    self.refresh_mods();
-                    if let [one] = &p.paths[..] {
-                        self.use_kit(orb_cli::mods::Kit::Mod(one.clone()));
-                    } else if !p.paths.is_empty() {
-                        self.status = Some(format!(
-                            "{} mods uploaded: the Mods menu lists them",
-                            p.paths.len()
-                        ));
-                    }
-                }
+                Event::OpenSong => self.open_browser(crate::browser::Mode::OpenSong),
+                Event::Fail(m) => self.fail(m),
             }
         }
         self.autosave(ctx);
     }
 
+    fn picked(&mut self, kind: Kind, paths: Vec<PathBuf>, skipped: Vec<String>) {
+        if !skipped.is_empty() && kind != Kind::Folder {
+            let what = match kind {
+                Kind::Mods => "mods (.rbm)",
+                _ => "songs (.rbs, .rbsx)",
+            };
+            self.fail(format!("Not uploaded, not {what}:\n{}", skipped.join("\n")));
+        }
+        match kind {
+            Kind::Songs => {
+                if let [one] = &paths[..] {
+                    self.open_song(one);
+                } else if !paths.is_empty() {
+                    self.status = Some(format!(
+                        "{} songs uploaded to {SONGS}: File > Open... opens them",
+                        paths.len()
+                    ));
+                }
+            }
+            Kind::Folder => {
+                // the browser opens in the folder that came
+                let top = paths
+                    .first()
+                    .and_then(|p| p.strip_prefix(SONGS).ok())
+                    .and_then(|r| r.components().next())
+                    .map(|c| Path::new(SONGS).join(c));
+                self.status = Some(format!("{} songs uploaded to {SONGS}", paths.len()));
+                if let Some(t) = top.filter(|t| orb_fs::is_dir(t)) {
+                    self.settings.last_song_dir = Some(t);
+                    self.open_browser(crate::browser::Mode::OpenSong);
+                } else if paths.is_empty() {
+                    self.fail("No songs (.rbs, .rbsx) in that folder.");
+                }
+            }
+            Kind::Mods => {
+                self.refresh_mods();
+                if let [one] = &paths[..] {
+                    self.use_kit(orb_cli::mods::Kit::Mod(one.clone()));
+                } else if !paths.is_empty() {
+                    self.status = Some(format!(
+                        "{} mods uploaded: the Mods menu lists them",
+                        paths.len()
+                    ));
+                }
+            }
+        }
+    }
+
     /// Keeps the song in the browser every few seconds, so a reload or a closed tab loses
-    /// nothing: unsaved changes go to the autosave file, which the next start opens.
+    /// nothing: the song's bytes (whatever its file, which may be a computer folder's that the
+    /// next visit cannot read yet) and whether it had unsaved changes.
     fn autosave(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         if now - self.web.last_save < AUTOSAVE_EVERY {
@@ -394,7 +628,9 @@ impl App {
         if self.link.is_none() || self.browsing() {
             return;
         }
-        if self.doc.modified {
+        let state = autosave_state(self);
+        // a song without changes is written once
+        if self.doc.modified || state != self.web.last_state {
             let gen_state = self.gen_state();
             let bytes = self.song_for_save().and_then(|s| {
                 crate::rbsx::attach(&s, &gen_state)
@@ -407,9 +643,8 @@ impl App {
                 let _ = orb_fs::write(AUTOSAVE_SONG, &b);
                 self.web.last_song = Some(b);
             }
-        } else {
-            self.web.last_song = None;
         }
+        // (saving the song may have found the engine's newer tracks: an edit)
         let state = autosave_state(self);
         if state != self.web.last_state {
             let _ = orb_fs::write(AUTOSAVE_STATE, state.as_bytes());

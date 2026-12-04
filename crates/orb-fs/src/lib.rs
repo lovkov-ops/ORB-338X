@@ -226,6 +226,16 @@ mod imp {
         DISK.with(|d| d.borrow_mut().hook = Some(hook));
     }
 
+    /// See [`super::forget_tree`].
+    pub fn forget_tree(p: &Path) {
+        let Some(k) = norm(p) else { return };
+        DISK.with(|d| {
+            let mut d = d.borrow_mut();
+            d.files.retain(|q, _| !q.starts_with(&k));
+            d.dirs.retain(|q| !q.starts_with(&k));
+        });
+    }
+
     /// See [`super::preload`].
     pub fn preload(p: &Path, bytes: Option<Vec<u8>>) {
         let Some(k) = norm(p) else { return };
@@ -261,6 +271,13 @@ pub enum Change {
 #[cfg(target_arch = "wasm32")]
 pub fn set_hook(hook: Box<dyn Fn(&Change)>) {
     imp::set_hook(hook)
+}
+
+/// The web app: drops a folder and all in it from the disk, without the hook (a computer folder
+/// read again, or let go).
+#[cfg(target_arch = "wasm32")]
+pub fn forget_tree(p: &Path) {
+    imp::forget_tree(p)
 }
 
 /// The web app: puts a stored file (`Some`) or folder (`None`) on the disk, without the hook.

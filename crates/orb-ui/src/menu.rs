@@ -95,6 +95,15 @@ pub enum Cmd {
     UploadSongs,
     /// The web app: File > "Download Song", the song's file to the computer.
     DownloadSong,
+    /// The web app: File > "Open Computer Folder..." (Chrome, Edge): songs open from and save
+    /// to a folder of the computer.
+    OpenComputerFolder,
+    /// The web app: File > "Reconnect ...": the computer folder of an earlier visit, after the
+    /// browser asks again.
+    ReconnectFolder,
+    /// The web app: File > "Upload Folder..." (Safari, Firefox): a folder's songs into the
+    /// app's Songs folder.
+    UploadFolder,
     /// The web app: Mods > "Upload Mods...", the computer's mods into the app's Mods folder.
     UploadMods,
     /// A kit from the Mods menu (or a mod file the browser chose).
@@ -1037,6 +1046,10 @@ impl App {
             Cmd::Undo => self.undo(),
             Cmd::Redo => self.redo(),
             Cmd::New => self.new_song(),
+            // the web app reads its computer folder again first
+            #[cfg(target_arch = "wasm32")]
+            Cmd::Open => crate::web::open_song_browser(),
+            #[cfg(not(target_arch = "wasm32"))]
             Cmd::Open => self.open_browser(Mode::OpenSong),
             Cmd::Save => self.save(),
             Cmd::SaveAs => {
@@ -1077,6 +1090,18 @@ impl App {
                 crate::web::pick(crate::web::Kind::Songs);
             }
             Cmd::DownloadSong => self.download_song(),
+            Cmd::OpenComputerFolder => {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::open_folder(false);
+            }
+            Cmd::ReconnectFolder => {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::open_folder(true);
+            }
+            Cmd::UploadFolder => {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::pick(crate::web::Kind::Folder);
+            }
             Cmd::UploadMods => {
                 #[cfg(target_arch = "wasm32")]
                 crate::web::pick(crate::web::Kind::Mods);
@@ -1297,8 +1322,21 @@ impl App {
                                 cmd = Some(Cmd::SaveAs);
                             }
                             // the web app: songs to and from the computer
-                            if cfg!(target_arch = "wasm32") {
+                            #[cfg(target_arch = "wasm32")]
+                            {
                                 ui.separator();
+                                if crate::web::folders_supported() {
+                                    if let Some(n) = crate::web::folder_to_reconnect()
+                                        && item(ui, &format!("Reconnect Folder \"{n}\""), None)
+                                    {
+                                        cmd = Some(Cmd::ReconnectFolder);
+                                    }
+                                    if item(ui, "Open Computer Folder...", None) {
+                                        cmd = Some(Cmd::OpenComputerFolder);
+                                    }
+                                } else if item(ui, "Upload Folder...", None) {
+                                    cmd = Some(Cmd::UploadFolder);
+                                }
                                 if item(ui, "Upload Songs...", None) {
                                     cmd = Some(Cmd::UploadSongs);
                                 }

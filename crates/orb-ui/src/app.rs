@@ -756,7 +756,7 @@ impl App {
             if shortcuts::consume(ui, &shortcuts::NEW) {
                 self.new_song();
             } else if shortcuts::consume(ui, &shortcuts::OPEN) {
-                self.open_browser(Mode::OpenSong);
+                self.command(crate::menu::Cmd::Open);
             } else if shortcuts::consume(ui, &shortcuts::SAVE) {
                 self.save();
             } else {
