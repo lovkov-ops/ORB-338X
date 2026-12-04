@@ -385,15 +385,15 @@ git push origin v2026.1028.1930
 - The push starts `release.yml`. `prepare` checks the tag against
   `^v[0-9]{4}\.[0-9]{4}\.[0-9]{4}$` (and that the date exists); another tag (`v1`, `vfoo`) fails
   there with a message, the other jobs are skipped and no release is created.
-- When `package`, `dmg`, `installer` and `appimage` all pass, the `release` job:
-  1. downloads `package-*`, `dmg-*`, `installer-*` and `appimage-*`;
-  2. `scripts/release-assets.sh` checks that exactly the 12 files of a release are there (four
+- When `package`, `dmg`, `installer`, `appimage` and `web` all pass, the `release` job:
+  1. downloads `package-*`, `dmg-*`, `installer-*`, `appimage-*` and `web`;
+  2. `scripts/release-assets.sh` checks that exactly the 13 files of a release are there (four
      `.tar.gz`, two `.zip`, the two `.dmg`, the two `-setup.exe`, the two `.AppImage`, all named with
-     the tag's version) and writes `SHA256SUMS.txt` over them (`sha256sum -c` form, sorted);
+     the tag's version, and this fork's web app `ORB-338X-web.zip`, `scripts/web-app.sh`) and writes `SHA256SUMS.txt` over them (`sha256sum -c` form, sorted);
      a missing or foreign file fails the job, so a release never ships without a package;
   3. `scripts/changelog.sh` writes the release body;
   4. creates a draft release with `gh release create --draft --verify-tag`, titled
-     `OpenRB-338 <version>`, with the 12 files and `SHA256SUMS.txt` attached (13 assets).
+     `OpenRB-338 <version>`, with the 13 files and `SHA256SUMS.txt` attached (14 assets).
 - It never publishes. The release is a draft that only the user can see: read the body and the
   assets on the Releases page, then press "Publish release" (or `gh release edit TAG --draft=false`).
   Nothing is signed (Gatekeeper and SmartScreen: "What the system shows for an unsigned

@@ -3,7 +3,7 @@
 #
 #   scripts/release-assets.sh DIR v2026.1028.1930
 #
-# DIR holds the downloaded artifacts of release.yml, flat. The 12 files that a release has
+# DIR holds the downloaded artifacts of release.yml, flat. The 13 files that a release has
 # must all be there, and nothing else (a missing package fails the release instead of
 # shipping without it):
 #   ORB-338X-<version>-<target>.tar.gz   x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu,
@@ -12,6 +12,7 @@
 #   ORB-338X-<version>-<target>.dmg     x86_64-apple-darwin, aarch64-apple-darwin
 #   ORB-338X-<version>-<x64|arm64>-setup.exe
 #   ORB-338X-<version>-<x86_64|aarch64>.AppImage
+#   ORB-338X-web.zip                     this fork: the web app (scripts/web-app.sh)
 # This fork: the six installers then get names without the version, the same in every release
 # (STABLE below), so https://github.com/lovkov-ops/ORB-338X/releases/latest/download/<name>
 # always gives the latest one (the website's download buttons). The archives keep theirs.
@@ -40,6 +41,8 @@ expected=(
     "$p-arm64-setup.exe"
     "$p-x86_64.AppImage"
     "$p-aarch64.AppImage"
+    # this fork: the web app, under the name the website takes from the latest release
+    ORB-338X-web.zip
 )
 
 fail=0

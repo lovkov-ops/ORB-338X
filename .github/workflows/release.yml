@@ -228,6 +228,40 @@ jobs:
           path: dist/${{ matrix.target }}/ORB-338X-*.AppImage
           if-no-files-found: error
 
+  web:
+    # this fork: the web app (scripts/web-app.sh), the zip the website takes from the latest
+    # release (lovkov-ops.github.io/orb-338x/web). trunk is its release binary, checked by its
+    # SHA-256.
+    needs: prepare
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+      ORB_BUILD_BRANCH: ${{ needs.prepare.outputs.build_branch }}
+      TRUNK_VERSION: v0.22.2
+    steps:
+      - name: Refuse an empty build time
+        run: '[ -n "$SOURCE_DATE_EPOCH" ] || { echo "empty SOURCE_DATE_EPOCH from prepare" >&2; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install trunk
+        run: |
+          f=trunk-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$f" \
+            "https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION/$f"
+          echo "$TRUNK_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP" >>"$GITHUB_PATH"
+        env:
+          TRUNK_SHA256: 26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f
+      - name: Build the web app
+        run: scripts/web-app.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: dist/web/ORB-338X-web.zip
+          if-no-files-found: error
+
   release:
     # The draft release (task-113), only for a tag (a run by hand on a branch builds the
     # artifacts and stops here). The one job with `contents: write`. It never publishes:
@@ -235,7 +269,7 @@ jobs:
     # draft of the tag (body and assets); a release already published is not touched.
     name: draft release
     if: github.ref_type == 'tag'
-    needs: [prepare, package, dmg, installer, appimage]
+    needs: [prepare, package, dmg, installer, appimage, web]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -251,7 +285,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          pattern: "{package-*,dmg-*,installer-*,appimage-*}"
+          pattern: "{package-*,dmg-*,installer-*,appimage-*,web}"
           path: release-in
           merge-multiple: true
       - name: Check the packages and write SHA256SUMS.txt
