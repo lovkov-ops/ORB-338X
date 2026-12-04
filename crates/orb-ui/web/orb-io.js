@@ -215,6 +215,31 @@
         input.click();
       });
     },
+    // the browser's own Save dialog (Chrome, Edge): { name, handle }; null when cancelled
+    canSaveAs: function () { return typeof window.showSaveFilePicker === 'function'; },
+    saveAs: async function (suggested, rbsFirst) {
+      const type = (what, ext) => ({ description: what, accept: { 'application/octet-stream': [ext] } });
+      const rbsx = type('ORB-338X song (.rbsx)', '.rbsx');
+      const rbs = type('ReBirth song (.rbs)', '.rbs');
+      try {
+        const h = await window.showSaveFilePicker({
+          id: 'orb-save',
+          suggestedName: suggested,
+          types: rbsFirst ? [rbs, rbsx] : [rbsx, rbs],
+          excludeAcceptAllOption: true,
+        });
+        return { name: h.name, handle: h };
+      } catch (e) {
+        if (e && e.name === 'AbortError') return null;
+        throw e;
+      }
+    },
+    // the bytes into the file the Save dialog chose
+    writeTo: async function (handle, bytes) {
+      const w = await handle.createWritable();
+      await w.write(bytes);
+      await w.close();
+    },
     download: function (name, bytes) {
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
       const a = document.createElement('a');

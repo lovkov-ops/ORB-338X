@@ -413,10 +413,8 @@ impl App {
             Color32::from_rgb(0xb8, 0xd8, 0xc0),
         );
         // Clicks in the browser, the prompt or the box over it do not dismiss it.
-        let blocked = self.browser.is_some()
-            || self.prompt.is_some()
-            || self.format_prompt
-            || self.error_open();
+        let blocked =
+            self.browser.is_some() || self.prompting() || self.format_prompt || self.error_open();
         if !blocked && self.export.is_none() && ui.input(|i| i.pointer.any_click()) {
             self.status = None;
         }
@@ -748,10 +746,7 @@ impl App {
 
         // While the file browser, the prompt or the error box is open the panel takes no keys
         // and no clicks of its own.
-        if self.browser.is_none()
-            && self.prompt.is_none()
-            && !self.format_prompt
-            && !self.error_open()
+        if self.browser.is_none() && !self.prompting() && !self.format_prompt && !self.error_open()
         {
             if shortcuts::consume(ui, &shortcuts::NEW) {
                 self.new_song();
@@ -908,6 +903,8 @@ impl App {
         self.browse(&ctx);
         self.prompt_ui(&ctx);
         self.format_prompt_ui(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.save_as_ui(&ctx);
         self.info_ui(&ctx);
         self.about_ui(&ctx);
         self.update_ui(&ctx);

@@ -168,6 +168,12 @@ extern "C" {
     fn files_pick(accept: &str, multiple: bool, folder: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace = orbFiles, js_name = download)]
     fn files_download(name: &str, bytes: js_sys::Uint8Array);
+    #[wasm_bindgen(js_namespace = orbFiles, js_name = canSaveAs)]
+    fn files_can_save_as() -> bool;
+    #[wasm_bindgen(js_namespace = orbFiles, js_name = saveAs)]
+    fn files_save_as(suggested: &str, rbs_first: bool) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = orbFiles, js_name = writeTo)]
+    fn files_write_to(handle: &JsValue, bytes: js_sys::Uint8Array) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace = orbDisk, js_name = supported)]
     fn disk_supported() -> bool;
     #[wasm_bindgen(js_namespace = orbDisk, js_name = choose)]
@@ -196,6 +202,10 @@ enum Event {
     Mounted(PathBuf, usize),
     /// The browser for a song, after the computer folder was read again.
     OpenSong,
+    /// "Save on Local Machine As...": the name the browser's Save dialog chose and its file.
+    SaveLocal(String, JsValue),
+    /// "Save on Local Machine As...": the app's window for the name (the dialog failed).
+    SaveAsWindow,
     /// An error for the message box.
     Fail(String),
 }
@@ -207,6 +217,11 @@ thread_local! {
     static MOUNT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// The name of an earlier visit's computer folder the browser must ask for again.
     static ASK: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The song "Save on Local Machine As..." put in a file of the computer (Chrome, Edge): its
+    /// place on the disk and that file; each save of the song writes the file too.
+    static LOCAL: RefCell<Option<(PathBuf, JsValue)>> = const { RefCell::new(None) };
+    /// The song "Save on Local Machine As..." is saving for a download (Safari, Firefox).
+    static DOWNLOAD: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 fn send(e: Event) {
@@ -407,6 +422,7 @@ async fn load_disk() {
 /// What the file picker brings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// File > "Open from Local Machine...": one song, opened at once.
     Songs,
     Mods,
     /// A folder of songs (Safari, Firefox: a copy in the Songs folder).
@@ -422,7 +438,8 @@ pub fn pick(kind: Kind) {
             Kind::Mods => (&["rbm"], MODS),
         };
         let folder = kind == Kind::Folder;
-        let Ok(list) = JsFuture::from(files_pick("", true, folder)).await else {
+        let multiple = kind != Kind::Songs;
+        let Ok(list) = JsFuture::from(files_pick("", multiple, folder)).await else {
             return;
         };
         let mut paths = Vec::new();
@@ -444,6 +461,13 @@ pub fn pick(kind: Kind) {
             match (ext, file) {
                 (Some(x), Some(f)) if exts.contains(&x.as_str()) => {
                     let p = Path::new(dir).join(f);
+                    // a file of the same name came: the computer's earlier file is not its
+                    LOCAL.with(|l| {
+                        let mut l = l.borrow_mut();
+                        if l.as_ref().is_some_and(|(q, _)| *q == p) {
+                            *l = None;
+                        }
+                    });
                     match orb_fs::write(&p, &bytes) {
                         Ok(()) => paths.push(p),
                         Err(e) => skipped.push(format!("{name}: {e}")),
@@ -478,6 +502,217 @@ pub fn deliver_export(path: &Path) {
         download(path, &bytes);
     }
     let _ = orb_fs::remove_file(path);
+}
+
+// ---- "Save on Local Machine As..." ---------------------------------------------------
+
+/// A song saved to `path` with `bytes`: when "Save on Local Machine As..." chose a file of the
+/// computer for it, the bytes go there too (or to the downloads); the status line then.
+pub(crate) fn saved(path: &Path, bytes: &[u8]) -> Option<String> {
+    let name = path
+        .file_name()
+        .map_or_else(|| "ORB-338X".into(), |n| n.to_string_lossy().into_owned());
+    if DOWNLOAD.with(|d| d.borrow().as_deref() == Some(path)) {
+        DOWNLOAD.with(|d| d.borrow_mut().take());
+        files_download(&name, js_sys::Uint8Array::from(bytes));
+        return Some(format!("Downloaded {name} to the computer"));
+    }
+    let handle = LOCAL.with(|l| {
+        l.borrow()
+            .as_ref()
+            .filter(|(p, _)| p == path)
+            .map(|(_, h)| h.clone())
+    })?;
+    let promise = files_write_to(&handle, js_sys::Uint8Array::from(bytes));
+    let failed = name.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = JsFuture::from(promise).await {
+            send(Event::Fail(format!(
+                "Saving {failed} on the computer failed: {}",
+                js_error(&e)
+            )));
+        }
+    });
+    Some(format!("Saved {name} on the computer"))
+}
+
+/// The app's window for "Save on Local Machine As..." where the browser has no Save dialog of
+/// its own (Safari, Firefox): the song's name and format; the song goes to the downloads.
+pub(crate) struct SaveAs {
+    name: String,
+    rbs: bool,
+    focus: bool,
+}
+
+/// The extension of a song's file: `rbs` or `rbsx`.
+fn song_ext(p: &Path) -> Option<&'static str> {
+    let e = p.extension()?.to_str()?;
+    if e.eq_ignore_ascii_case("rbs") {
+        Some("rbs")
+    } else if e.eq_ignore_ascii_case(crate::rbsx::EXTENSION) {
+        Some(crate::rbsx::EXTENSION)
+    } else {
+        None
+    }
+}
+
+impl App {
+    /// The song's name without its extension, and whether its file is an `.rbs`.
+    fn local_name(&self) -> (String, bool) {
+        let rbs = self.doc.path.as_deref().and_then(song_ext) == Some("rbs");
+        let name = self.doc.name();
+        let stem = Path::new(&name)
+            .file_stem()
+            .map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
+        (stem, rbs)
+    }
+
+    /// File > "Save on Local Machine As...": the browser's own Save dialog where it has one
+    /// (Chrome, Edge), else the app's window for the name (Safari, Firefox: a download).
+    pub(crate) fn save_local_as(&mut self) {
+        if !files_can_save_as() {
+            self.save_local_as_window();
+            return;
+        }
+        let (stem, rbs) = self.local_name();
+        let ext = if rbs { "rbs" } else { crate::rbsx::EXTENSION };
+        let promise = files_save_as(&format!("{stem}.{ext}"), rbs);
+        wasm_bindgen_futures::spawn_local(async move {
+            match JsFuture::from(promise).await {
+                Ok(v) if v.is_null() || v.is_undefined() => {}
+                Ok(v) => {
+                    let get = |k: &str| js_sys::Reflect::get(&v, &k.into()).ok();
+                    let name = get("name").and_then(|n| n.as_string()).unwrap_or_default();
+                    match get("handle") {
+                        Some(h) => send(Event::SaveLocal(name, h)),
+                        None => send(Event::SaveAsWindow),
+                    }
+                }
+                Err(e) => {
+                    // a dialog the browser did not open: the app's window instead
+                    web_sys::console::warn_1(&e);
+                    send(Event::SaveAsWindow);
+                }
+            }
+        });
+    }
+
+    /// Opens the app's window of "Save on Local Machine As..." on the song's name.
+    fn save_local_as_window(&mut self) {
+        let (name, rbs) = self.local_name();
+        self.web.save_as = Some(SaveAs {
+            name,
+            rbs,
+            focus: true,
+        });
+    }
+
+    /// Saves the song as `name` in the Songs folder, and to the computer: into `handle` (the
+    /// file the browser's Save dialog chose), or else as a download.
+    fn save_local(&mut self, name: &str, handle: Option<JsValue>) {
+        let Some(file) = plain(name).and_then(|p| p.file_name().map(PathBuf::from)) else {
+            self.fail("The song needs a name.");
+            return;
+        };
+        let mut path = Path::new(SONGS).join(&file);
+        if song_ext(&path).is_none() {
+            path = Path::new(SONGS).join(format!(
+                "{}.{}",
+                file.to_string_lossy(),
+                crate::rbsx::EXTENSION
+            ));
+        }
+        match handle {
+            Some(h) => LOCAL.with(|l| *l.borrow_mut() = Some((path.clone(), h))),
+            None => DOWNLOAD.with(|d| *d.borrow_mut() = Some(path.clone())),
+        }
+        self.save_to(&path);
+        // (a save that failed downloads nothing later)
+        DOWNLOAD.with(|d| d.borrow_mut().take());
+    }
+
+    /// Whether the window of "Save on Local Machine As..." is open.
+    pub(crate) fn web_saving(&self) -> bool {
+        self.web.save_as.is_some()
+    }
+
+    /// Draws the window of "Save on Local Machine As..." (Safari, Firefox): Enter saves,
+    /// Escape cancels.
+    pub(crate) fn save_as_ui(&mut self, ctx: &egui::Context) {
+        use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
+        use egui::{Align, Color32, Frame, Id, Key, Layout, Margin, Modal, RichText, Stroke};
+        let Some(mut w) = self.web.save_as.take() else {
+            return;
+        };
+        let mut save = ctx.input(|i| i.key_pressed(Key::Enter));
+        let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+        let frame = Frame::new()
+            .fill(SLATE_DARK)
+            .stroke(Stroke::new(1.0, SLATE_LINE))
+            .inner_margin(Margin::same(12))
+            .corner_radius(3.0);
+        Modal::new(Id::unique("orb_save_local"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(170))
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.label(
+                    RichText::new("Save on Local Machine As")
+                        .color(INK)
+                        .strong()
+                        .size(15.0),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Name:").color(INK));
+                    let r = ui.add(egui::TextEdit::singleline(&mut w.name).desired_width(220.0));
+                    if std::mem::take(&mut w.focus) {
+                        r.request_focus();
+                    }
+                    let ext = if w.rbs { ".rbs" } else { ".rbsx" };
+                    ui.label(RichText::new(ext).color(INK_DIM));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Format:").color(INK));
+                    ui.selectable_value(&mut w.rbs, false, ".rbsx");
+                    ui.selectable_value(&mut w.rbs, true, ".rbs");
+                });
+                ui.label(
+                    RichText::new(
+                        "An .rbsx keeps this app's settings with the song (GENERATE, the \
+                         effects, the automation's points); an .rbs is a plain ReBirth song. \
+                         The song goes to the browser's downloads.",
+                    )
+                    .color(INK_DIM),
+                );
+                ui.add_space(8.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("Save").clicked() {
+                        save = true;
+                    }
+                });
+            });
+        if cancel {
+            return;
+        }
+        // the format chosen, whatever extension the name was given
+        let name = w.name.trim();
+        let stem = match song_ext(Path::new(name)) {
+            Some(_) => Path::new(name)
+                .file_stem()
+                .map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+            None => name.to_string(),
+        };
+        if !save || stem.trim().is_empty() {
+            self.web.save_as = Some(w);
+            return;
+        }
+        let ext = if w.rbs { "rbs" } else { crate::rbsx::EXTENSION };
+        self.save_local(&format!("{stem}.{ext}"), None);
+    }
 }
 
 /// The autosave's state line: how the song was left.
@@ -529,6 +764,8 @@ fn restore(app: &mut App) {
 
 /// The web app's part of a frame: the picked files, and the autosave.
 pub(crate) struct WebState {
+    /// The window of "Save on Local Machine As..." (Safari, Firefox).
+    save_as: Option<SaveAs>,
     last_save: f64,
     last_state: String,
     last_song: Option<Vec<u8>>,
@@ -561,19 +798,30 @@ impl App {
                     self.open_browser(crate::browser::Mode::OpenSong);
                 }
                 Event::OpenSong => self.open_browser(crate::browser::Mode::OpenSong),
+                Event::SaveLocal(name, handle) => self.save_local(&name, Some(handle)),
+                Event::SaveAsWindow => self.save_local_as_window(),
                 Event::Fail(m) => self.fail(m),
             }
         }
+        // another song open: the computer's file is no longer the song's
+        LOCAL.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.as_ref()
+                .is_some_and(|(p, _)| self.doc.path.as_deref() != Some(p))
+            {
+                *l = None;
+            }
+        });
         self.autosave(ctx);
     }
 
     fn picked(&mut self, kind: Kind, paths: Vec<PathBuf>, skipped: Vec<String>) {
         if !skipped.is_empty() && kind != Kind::Folder {
-            let what = match kind {
-                Kind::Mods => "mods (.rbm)",
-                _ => "songs (.rbs, .rbsx)",
+            let (what, how) = match kind {
+                Kind::Mods => ("mods (.rbm)", "uploaded"),
+                _ => ("songs (.rbs, .rbsx)", "opened"),
             };
-            self.fail(format!("Not uploaded, not {what}:\n{}", skipped.join("\n")));
+            self.fail(format!("Not {how}, not {what}:\n{}", skipped.join("\n")));
         }
         match kind {
             Kind::Songs => {
@@ -657,6 +905,7 @@ impl App {
 impl Default for WebState {
     fn default() -> Self {
         WebState {
+            save_as: None,
             last_save: 0.0,
             last_state: String::new(),
             last_song: None,

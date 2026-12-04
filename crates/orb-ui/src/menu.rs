@@ -56,8 +56,6 @@ pub enum Then {
     New,
     /// Close the window.
     Quit,
-    /// The web app: download the song's file (after the save it waits for).
-    Download,
 }
 
 /// The prompt's answers.
@@ -91,10 +89,12 @@ pub enum Cmd {
     ToggleUpdateCheck,
     /// "Choose file..." of the Mods menu: the browser for a mod.
     ChooseModFile,
-    /// The web app: File > "Upload Songs...", the computer's songs into the app's Songs folder.
-    UploadSongs,
-    /// The web app: File > "Download Song", the song's file to the computer.
-    DownloadSong,
+    /// The web app: File > "Open from Local Machine...", a song of the computer (the browser's
+    /// file picker), opened at once.
+    OpenLocal,
+    /// The web app: File > "Save on Local Machine As...", the song to the computer (the
+    /// browser's Save dialog, or a download).
+    SaveLocalAs,
     /// The web app: File > "Open Computer Folder..." (Chrome, Edge): songs open from and save
     /// to a folder of the computer.
     OpenComputerFolder,
@@ -750,15 +750,20 @@ impl App {
                 .write()
                 .map_err(|e| format!("cannot write the song: {e}"))?;
             session::write_file(path, &bytes)?;
-            Ok(song)
+            Ok((song, bytes))
         });
         match result {
-            Ok(song) => {
+            Ok((song, _bytes)) => {
                 self.doc.facts_1x = None;
                 self.doc.source = song;
                 self.doc.path = Some(path.to_path_buf());
                 self.doc.modified = false;
                 self.status = Some(format!("Saved {}", path.display()));
+                // the web app: also to the computer's file of "Save on Local Machine As..."
+                #[cfg(target_arch = "wasm32")]
+                if let Some(s) = crate::web::saved(path, &_bytes) {
+                    self.status = Some(s);
+                }
                 if let Some(t) = self.after_save.take() {
                     self.proceed(t);
                 }
@@ -767,32 +772,6 @@ impl App {
                 self.after_save = None;
                 self.fail(e);
             }
-        }
-    }
-
-    /// File > "Download Song" (the web app): the song's file to the computer. A song with
-    /// unsaved changes, or never saved, is saved first (Save, or Save As).
-    pub fn download_song(&mut self) {
-        if self.doc.path.is_some() && !self.doc.modified {
-            self.download_saved();
-            return;
-        }
-        self.after_save = Some(Then::Download);
-        self.save();
-    }
-
-    /// The song's saved file to the computer.
-    fn download_saved(&mut self) {
-        let Some(path) = self.doc.path.clone() else {
-            return;
-        };
-        match session::read_file(&path) {
-            Ok(_bytes) => {
-                #[cfg(target_arch = "wasm32")]
-                crate::web::download(&path, &_bytes);
-                self.status = Some(format!("Downloaded {}", path.display()));
-            }
-            Err(e) => self.fail(e),
         }
     }
 
@@ -1085,11 +1064,14 @@ impl App {
                 }
             }
             Cmd::ChooseModFile => self.open_browser(Mode::ChooseMod),
-            Cmd::UploadSongs => {
+            Cmd::OpenLocal => {
                 #[cfg(target_arch = "wasm32")]
                 crate::web::pick(crate::web::Kind::Songs);
             }
-            Cmd::DownloadSong => self.download_song(),
+            Cmd::SaveLocalAs => {
+                #[cfg(target_arch = "wasm32")]
+                self.save_local_as();
+            }
             Cmd::OpenComputerFolder => {
                 #[cfg(target_arch = "wasm32")]
                 crate::web::open_folder(false);
@@ -1169,7 +1151,6 @@ impl App {
             Then::Demo(p) => self.open_demo_now(&p),
             Then::New => self.new_now(),
             Then::Quit => self.allow_close = true,
-            Then::Download => self.download_saved(),
         }
     }
 
@@ -1189,8 +1170,13 @@ impl App {
         }
     }
 
-    /// Whether the unsaved-changes prompt is open.
+    /// Whether the unsaved-changes prompt is open (or, in the web app, the window of "Save on
+    /// Local Machine As...").
     pub fn prompting(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if self.web_saving() {
+            return true;
+        }
         self.prompt.is_some()
     }
 
@@ -1212,7 +1198,6 @@ impl App {
             Then::Open(_) | Then::Demo(_) => "before opening another song",
             Then::New => "before starting a new song",
             Then::Quit => "before closing",
-            Then::Download => "before downloading",
         };
         let frame = Frame::new()
             .fill(SLATE_DARK)
@@ -1321,6 +1306,17 @@ impl App {
                             if item(ui, "Save As...", None) {
                                 cmd = Some(Cmd::SaveAs);
                             }
+                            // the web app: a song from and to the computer, as any file
+                            #[cfg(target_arch = "wasm32")]
+                            {
+                                ui.separator();
+                                if item(ui, "Open from Local Machine...", None) {
+                                    cmd = Some(Cmd::OpenLocal);
+                                }
+                                if item(ui, "Save on Local Machine As...", None) {
+                                    cmd = Some(Cmd::SaveLocalAs);
+                                }
+                            }
                             // the web app: songs to and from the computer
                             #[cfg(target_arch = "wasm32")]
                             {
@@ -1336,12 +1332,6 @@ impl App {
                                     }
                                 } else if item(ui, "Upload Folder...", None) {
                                     cmd = Some(Cmd::UploadFolder);
-                                }
-                                if item(ui, "Upload Songs...", None) {
-                                    cmd = Some(Cmd::UploadSongs);
-                                }
-                                if item(ui, "Download Song", None) {
-                                    cmd = Some(Cmd::DownloadSong);
                                 }
                                 ui.separator();
                             }
