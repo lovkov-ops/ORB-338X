@@ -2701,6 +2701,50 @@ fn the_zoomed_arranger_shows_what_the_song_moves() {
     assert!(h.app.lane_curve().is_empty());
 }
 
+/// (this fork) A press held still on the automation's line takes hold of the line: a drag up or
+/// down bends it, and nothing is drawn or moved. Held still beside the line, from the hold on a
+/// drag draws the rectangle that marks points.
+#[test]
+fn a_held_press_bends_the_line_or_marks_points() {
+    use orb_ui::automation::{Shape, value_at};
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 0, 0);
+    h.put(0, 9, 0);
+    h.click("transport.stop");
+    h.calls(2);
+    h.app.zoom(0, 0);
+    h.frame(vec![]);
+    h.app.choose_param(1);
+    h.click_at(h.app.point_at(768, 100.0));
+    h.wait();
+    h.click_at(h.app.point_at(1536, 20.0));
+    h.wait();
+    let ticks = |h: &Harness| h.app.points().iter().map(|q| q.tick).collect::<Vec<_>>();
+    assert_eq!(ticks(&h), [768, 1536]);
+    // held on the line to the second point (not on its square, in the middle), then a drag up
+    let v = value_at(&h.app.lane_curve(), 960);
+    let on = h.app.point_at(960, f32::from(v));
+    h.move_to(on);
+    h.down(Modifiers::NONE);
+    h.wait();
+    h.move_to(on + Vec2::new(0.0, -10.0));
+    h.up();
+    assert_eq!(ticks(&h), [768, 1536], "nothing drawn, nothing moved");
+    assert_eq!(h.app.points()[1].shape, Shape::Line(40));
+    assert_eq!(h.app.points()[0].shape, Shape::Line(0));
+    // held beside it, at the top: a drag marks the points it covers
+    h.wait();
+    h.move_to(h.app.point_at(700, 127.0));
+    h.down(Modifiers::NONE);
+    h.wait();
+    h.move_to(h.app.point_at(1600, 0.0));
+    h.up();
+    assert_eq!(ticks(&h), [768, 1536]);
+    assert_eq!(h.app.marked_points(), [0, 1]);
+}
+
 /// (this fork) The zoomed arranger's points: a press puts one, a drag moves it, a double click
 /// takes it away, an Option drag bends the line to it; each is one step of the undo, heard at
 /// once, and the engine's track is the app's.

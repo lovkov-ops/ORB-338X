@@ -44,7 +44,9 @@
 //!   pointer's height, a double click on it straightens it. So does an Option drag up or down, and
 //!   an Option double click, anywhere on the line. A switch's values do not move in between.
 //! - A press held there a while without a move ([`HOLD`]), or the right button, then a drag draws a
-//!   rectangle: the points in it are marked, they blink. A drag of one of them moves them all, over
+//!   rectangle: the points in it are marked, they blink. Held on the line (this fork, for a touch
+//!   screen, which has no Option) the press takes hold of the line instead: its two points blink
+//!   until the release and a drag up or down bends it. A drag of one of them moves them all, over
 //!   the others, one they come to rest on goes; Delete or Backspace takes them away. A click beside
 //!   them, or Escape, only unmarks them.
 //! - A right click on a machine's cell opens its menu: CUT, COPY, PASTE, DELETE and PATTERN EDIT
@@ -149,6 +151,8 @@ const KEY_H: f32 = 15.0;
 /// points.
 pub const HOLD: f64 = 0.4;
 const STILL: f32 = 1.5;
+/// How near the line a held press takes hold of it (panel pixels).
+const LINE_HIT: f32 = 2.5;
 /// How long what is marked is dark, and light, as it blinks.
 pub(crate) const BLINK: f64 = 0.25;
 /// A second click on a cell, a point or a line of the list this soon (seconds) is a double one.
@@ -182,6 +186,11 @@ fn reach() -> f32 {
         return 4.0;
     }
     0.0
+}
+
+/// How far a press may move and still be held still (panel pixels): a finger trembles more.
+fn still() -> f32 {
+    STILL + reach()
 }
 
 /// Where the bars' scrollbar begins (from the top) and the rows' (from the left): presses there
@@ -846,6 +855,62 @@ impl App {
         (from(&near) <= reach).then_some(near)
     }
 
+    /// A press held still on the zoomed steps for [`HOLD`], from then on (before any move): on
+    /// the line it takes hold of it (a drag bends it, its two points blink); elsewhere a drag
+    /// draws the rectangle that marks points.
+    fn hold_steps(&mut self, ctx: &egui::Context, now: f64) {
+        if matches!(self.arranger.grab, Some(Grab::Bend(..))) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(BLINK / 2.0));
+        }
+        let Some(Grab::New { from, then, at }) = self.arranger.grab else {
+            return;
+        };
+        // moved: it is a point
+        if then == f64::MAX || at.distance(from) >= still() {
+            return;
+        }
+        let left = then + HOLD - now;
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            return;
+        }
+        self.arranger.grab = Some(self.held(from, from));
+    }
+
+    /// What a press at `from` held still for [`HOLD`] becomes, with the pointer at `to`: the bend
+    /// grab of the line there, else the rectangle that marks points.
+    fn held(&self, from: Pos2, to: Pos2) -> Grab {
+        match self.line_under(from) {
+            Some((i, bend)) => Grab::Bend(i, from.y, bend),
+            None => {
+                let held = true;
+                Grab::Mark { from, to, held }
+            }
+        }
+    }
+
+    /// The line of the chosen parameter at a panel point of the steps: the point it goes to and
+    /// its bend. None for a switch (no line between) and past the last point.
+    fn line_under(&self, p: Pos2) -> Option<(usize, i8)> {
+        let par = self.lane_param()?;
+        if par.max - par.min == 1 {
+            return None;
+        }
+        let lane = self.lane()?;
+        let x = (p.x - STEP_X) / BAR_DX + self.arranger.zoom? as f32;
+        let tick = (x.max(0.0) * BAR as f32) as i32;
+        let i = lane.next(tick)?;
+        let y = self.point_at(tick, lane.at(f64::from(tick)) as f32).y;
+        if (y - p.y).abs() > LINE_HIT + reach() {
+            return None;
+        }
+        let bend = match lane.points[i].shape {
+            Shape::Line(b) => b,
+            _ => 0,
+        };
+        Some((i, bend))
+    }
+
     /// The bend of the line to point `i` that has it nearest to the height `y` at `tick`.
     fn bend_to(&self, i: usize, tick: i32, y: f32) -> Option<i8> {
         let mut lane = self.lane()?.clone();
@@ -1097,6 +1162,7 @@ impl App {
             self.arranger.select_from = None;
         }
         self.arranger_input(ui, view, &r, now);
+        self.hold_steps(ui.ctx(), now);
         self.arranger_wheel(ui, view, &r);
         // SELECT MULTIPLE's cell blinks; from the next frame on a press ends it
         if let Some((_, _, armed)) = &mut self.arranger.select_from {
@@ -1266,6 +1332,13 @@ impl App {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn arranger_right_place(&self, p: Pos2) -> bool {
         self.arranging() && (self.on_steps(p) || self.grid_cell(p).is_some())
+    }
+
+    /// Whether a panel point is on the zoomed view's steps (the web app: a finger's long press
+    /// there is the arranger's own hold, not the right button).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn arranger_on_steps(&self, p: Pos2) -> bool {
+        self.arranging() && self.on_steps(p)
     }
 
     fn on_steps(&self, p: Pos2) -> bool {
@@ -1522,10 +1595,9 @@ impl App {
     fn move_grab(&mut self, p: Pos2, now: f64) {
         match self.arranger.grab {
             Some(Grab::New { from, then, at }) => {
-                let still = at.distance(from) < STILL && p.distance(from) < STILL;
+                let still = at.distance(from) < still() && p.distance(from) < still();
                 self.arranger.grab = Some(if still && now - then >= HOLD {
-                    let held = true;
-                    Grab::Mark { from, to: p, held }
+                    self.held(from, p)
                 } else {
                     // a hand that trembles draws no line
                     let at = if still { from } else { p };
@@ -1695,7 +1767,7 @@ impl App {
                 from,
                 to,
                 held: true,
-            }) if from.distance(to) < STILL => self.put_new(from, now),
+            }) if from.distance(to) < still() => self.put_new(from, now),
             Some(Grab::Mark { from, to, .. }) if self.arranger.zoom.is_some() => {
                 self.mark(from, to)
             }
@@ -2293,9 +2365,14 @@ impl App {
                 let c = self.point_at(q.tick, f32::from(q.value));
                 let is_new = new.as_ref().is_some_and(|&(_, j)| j == i);
                 let marked = self.marked_points().iter().position(|&j| j == i);
+                // the line held to bend it: its two points blink, as marked ones
+                let bent =
+                    matches!(self.arranger.grab, Some(Grab::Bend(j, ..)) if j == i || j == i + 1);
                 let (r, color) = match marked {
                     Some(_) if dark => (POINT_R * 1.25, WHITE),
                     Some(_) => (POINT_R * 1.25, CHOSEN),
+                    None if bent && dark => (POINT_R * 1.25, WHITE),
+                    None if bent => (POINT_R * 1.25, CHOSEN),
                     None => (POINT_R, CHOSEN),
                 };
                 p.circle_filled(at(c), r * k, if is_new { LABEL } else { color });

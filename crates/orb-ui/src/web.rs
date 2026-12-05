@@ -797,6 +797,14 @@ fn button(pos: egui::Pos2, right: bool, pressed: bool, modifiers: egui::Modifier
 impl App {
     /// Whether a right press at the screen's point `pos` does something: on a pattern button
     /// (its menu, PATTERN EDIT), on the arranger's cells and steps, in PATTERN EDIT's window.
+    /// Whether a screen point is on the arranger's zoomed steps: a press there waits only for a
+    /// second finger, and a long press is the arranger's own (it marks points, or bends a line).
+    fn on_steps_at(&self, pos: egui::Pos2) -> bool {
+        self.web
+            .view
+            .is_some_and(|v| self.arranger_on_steps(v.to_panel(pos)))
+    }
+
     fn right_place(&self, pos: egui::Pos2) -> bool {
         let Some(view) = self.web.view else {
             return false;
@@ -862,7 +870,7 @@ impl App {
                         pos,
                         t0: now,
                         modifiers,
-                        long: self.right_place(pos),
+                        long: self.right_place(pos) && !self.on_steps_at(pos),
                     };
                 }
                 (Hold::Waiting { pos, modifiers, .. }, Event::PointerMoved(p)) => {
@@ -900,7 +908,7 @@ impl App {
                 out.push(button(pos, false, true, modifiers));
                 self.web.hold = Hold::None;
             } else {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+                self.web.wake = Some(left);
             }
         }
         if let Hold::Waiting {
@@ -917,7 +925,7 @@ impl App {
                 out.push(button(pos, true, false, modifiers));
                 self.web.hold = Hold::Dropped;
             } else {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+                self.web.wake = Some(left);
             }
         }
         raw.events = out;
@@ -979,6 +987,9 @@ pub(crate) struct WebState {
     hold: Hold,
     /// Two fingers are down this frame: the wheel is their scroll (`App::arranger_wheel`).
     pub(crate) fingers: bool,
+    /// The held press's wait ends in this many seconds: a frame then (`App::web_frame`; a
+    /// repaint asked for in the input hook is lost when the frame begins).
+    wake: Option<f64>,
     /// The window of "Save to Local Machine As..." (Safari, Firefox).
     save_as: Option<SaveAs>,
     last_save: f64,
@@ -988,6 +999,9 @@ pub(crate) struct WebState {
 
 impl App {
     pub(crate) fn web_frame(&mut self, ctx: &egui::Context) {
+        if let Some(left) = self.web.wake.take() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
         CTX.with(|c| {
             if c.borrow().is_none() {
                 *c.borrow_mut() = Some(ctx.clone());
@@ -1133,6 +1147,7 @@ impl Default for WebState {
             view: None,
             hold: Hold::None,
             fingers: false,
+            wake: None,
             save_as: None,
             last_save: 0.0,
             last_state: String::new(),
