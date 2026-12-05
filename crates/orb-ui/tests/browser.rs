@@ -792,3 +792,22 @@ fn the_desktop_dialog_keeps_its_places() {
     assert!(b.hit("place:Songs").is_some());
     assert!(b.hit("button:Rename").is_none());
 }
+
+#[test]
+fn the_song_dialogs_top_folder_lists_only_autosave_and_songs() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["Autosave", "Songs", "Mods", "Exports", "Settings"] {
+        fs::create_dir(d.path().join(f)).unwrap();
+    }
+    fs::write(d.path().join("loose.rbs"), b"x").unwrap();
+    fs::write(d.path().join("Songs/a.rbs"), b"x").unwrap();
+    let s = Settings::default();
+    let mut b = Browser::new(Mode::OpenSong, &s)
+        .with_songs_only(true)
+        .with_top(d.path())
+        .with_dir(&d.path().join("Songs"));
+    assert_eq!(b.names(), ["a.rbs"]);
+    b.up();
+    assert_eq!(b.names(), ["Autosave", "Songs"]);
+    assert_eq!(b.selected_name(), Some("Songs"));
+}

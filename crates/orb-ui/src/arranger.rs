@@ -117,6 +117,9 @@ const LIST_Y: f32 = 3.0;
 const LIST_DY: f32 = 5.0;
 pub const LIST_ROWS: usize = 8;
 const LIST_BAR_X: f32 = 327.0;
+/// The lamp of an automated parameter in the list: its middle's place and its radius.
+const AUTO_LAMP_X: f32 = 324.6;
+const AUTO_LAMP_R: f32 = 0.9;
 const STEP_X: f32 = 332.1;
 const STEP_W: f32 = 4.4;
 const STEP_DX: f32 = 5.4;
@@ -758,6 +761,15 @@ impl App {
     /// The chosen parameter's lane's key.
     fn lane_key(&self) -> Option<LaneKey> {
         self.lane_param().map(|p| (p.device.id(), p.ctrl))
+    }
+
+    /// Whether parameter `par` has automation (points): the list lights a green lamp by it.
+    pub fn automated(&self, par: &Param) -> bool {
+        let key = (par.device.id(), par.ctrl);
+        self.link
+            .as_ref()
+            .and_then(|l| l.lanes().get(&key))
+            .is_some_and(|l| !l.points.is_empty())
     }
 
     /// The chosen parameter's lane, if it has points.
@@ -2303,6 +2315,12 @@ impl App {
         for (n, par) in list.iter().skip(top).take(LIST_ROWS).enumerate() {
             let is = chosen.as_ref() == Some(par);
             word(n, &par.label, if is { CHOSEN } else { WHITE });
+            // automated: a green lamp at the right, left of the scrollbar, one under another
+            if self.automated(par) {
+                let (_, y, _, h) = self.param_rect(n);
+                let at = view.rect(AUTO_LAMP_X, y + h / 2.0, 0.0, 0.0).min;
+                p.circle_filled(at, AUTO_LAMP_R * k, crate::generate::GREEN);
+            }
         }
         if list.is_empty() {
             word(3, "NOTHING", INK_DIM);

@@ -2745,6 +2745,28 @@ fn a_held_press_bends_the_line_or_marks_points() {
     assert_eq!(h.app.marked_points(), [0, 1]);
 }
 
+/// (this fork) A parameter with automation has a green lamp in the zoomed view's list; the
+/// others none.
+#[test]
+fn an_automated_parameter_is_marked_in_the_list() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.put(0, 0, 0);
+    h.click("transport.stop");
+    h.calls(2);
+    h.app.zoom(0, 0);
+    h.frame(vec![]);
+    let pars = h.app.lane_params();
+    assert!(pars.iter().all(|p| !h.app.automated(p)));
+    h.app.choose_param(1);
+    h.click_at(h.app.point_at(768, 100.0));
+    h.wait();
+    let on: Vec<_> = pars.iter().map(|p| h.app.automated(p)).collect();
+    assert!(on[1]);
+    assert_eq!(on.iter().filter(|&&a| a).count(), 1);
+}
+
 /// (this fork) The zoomed arranger's points: a press puts one, a drag moves it, a double click
 /// takes it away, an Option drag bends the line to it; each is one step of the undo, heard at
 /// once, and the engine's track is the app's.

@@ -47,6 +47,10 @@ const GOLD: Color32 = Color32::from_rgb(0xcd, 0xb5, 0x4a);
 
 const ROW_H: f32 = 20.0;
 
+/// The folders the song dialogs list in their top folder (the web app's disk: its songs and
+/// the autosaved song; not the mods, the exports or the settings).
+const TOP_FOLDERS: [&str; 2] = ["Autosave", "Songs"];
+
 /// What the browser is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -189,6 +193,8 @@ pub struct Browser {
     /// Only the list of songs (the web app's Open and Save As): no places or recent folders on
     /// the left; a chosen song can be renamed, deleted or shared under the list.
     songs_only: bool,
+    /// The song dialogs' top folder (the web app's `/`): only [`TOP_FOLDERS`] are listed there.
+    top: Option<PathBuf>,
     /// The song being renamed and the name typed for it.
     renaming: Option<(PathBuf, String)>,
     /// Rename has just started: its field takes the keyboard.
@@ -245,6 +251,8 @@ impl Browser {
             hits: Vec::new(),
             songs_only: cfg!(target_arch = "wasm32")
                 && matches!(mode, Mode::OpenSong | Mode::SaveSong),
+            top: (cfg!(target_arch = "wasm32") && matches!(mode, Mode::OpenSong | Mode::SaveSong))
+                .then(|| PathBuf::from("/")),
             renaming: None,
             rename_focus: false,
             deleting: None,
@@ -259,6 +267,14 @@ impl Browser {
     /// song dialogs do this by themselves; tests ask for it).
     pub fn with_songs_only(mut self, on: bool) -> Self {
         self.songs_only = on;
+        self
+    }
+
+    /// The folder where only [`TOP_FOLDERS`] are listed (the web app's `/`; tests choose
+    /// another).
+    pub fn with_top(mut self, dir: &Path) -> Self {
+        self.top = Some(dir.to_path_buf());
+        self.reload();
         self
     }
 
@@ -410,6 +426,7 @@ impl Browser {
         let rd =
             orb_fs::read_dir(dir).map_err(|e| format!("{}: cannot open: {e}", dir.display()))?;
         let exts = self.extensions();
+        let top = self.top.as_deref() == Some(dir);
         let mut out = Vec::new();
         for e in rd {
             let Some(name) = e.path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
@@ -421,6 +438,9 @@ impl Browser {
             // (a link to a folder is a folder: `orb_fs::read_dir` follows links)
             let path = e.path.clone();
             let dir = e.is_dir;
+            if top && !(dir && TOP_FOLDERS.contains(&name.as_str())) {
+                continue;
+            }
             if !dir && !self.show_all {
                 let ext = path
                     .extension()
@@ -934,9 +954,10 @@ impl Browser {
                     .strong()
                     .size(15.0),
             );
-            ui.add_space(4.0);
+            let gap = self.gap();
+            ui.add_space(gap);
             self.path_row(ui, path_id);
-            ui.add_space(4.0);
+            ui.add_space(gap);
             ui.horizontal_top(|ui| {
                 if !self.songs_only {
                     self.sidebar(ui, settings, list_h);
@@ -947,9 +968,10 @@ impl Browser {
                     }
                 });
             });
-            ui.add_space(4.0);
+            ui.add_space(gap);
             if self.songs_only {
                 self.song_actions(ui, rename_id);
+                ui.add_space(gap);
             }
             if self.mode.writes() {
                 ui.horizontal(|ui| {
@@ -998,6 +1020,9 @@ impl Browser {
                 if first {
                     ui.memory_mut(|m| m.request_focus(name_id));
                 }
+                if self.songs_only {
+                    ui.add_space(gap);
+                }
             }
             self.status_and_buttons(ui, settings, &mut poll);
         });
@@ -1005,6 +1030,11 @@ impl Browser {
             return Poll::Cancelled;
         }
         poll
+    }
+
+    /// The space between the dialog's rows: wider in the song dialogs of the web app (fingers).
+    fn gap(&self) -> f32 {
+        if self.songs_only { 10.0 } else { 4.0 }
     }
 
     /// Under the list (the web app's song dialogs): Rename, Delete and Share for the chosen
@@ -1350,7 +1380,7 @@ impl Browser {
             ui.add_space(2.0);
             ui.colored_label(RED, e.as_str());
         }
-        ui.add_space(4.0);
+        ui.add_space(self.gap());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button(self.mode.button()).clicked() {
                 *poll = self.activate(settings);
