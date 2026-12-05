@@ -741,10 +741,11 @@ fn songs_only_lists_songs_and_renames_deletes_and_shares_them() {
     let rename = at(&mut h, &mut b, &mut s, "button:Rename");
     click(&mut h, &mut b, &mut s, rename);
     assert!(b.renaming());
-    // a name taken is refused and the field stays
-    b.set_rename_text("c");
+    // a name taken is refused and the field stays (typed as the file is: "c" would be c.rbs,
+    // the same file as c.RBS only where names ignore case, as on macOS and Windows)
+    b.set_rename_text("c.RBS");
     b.finish_rename();
-    assert_eq!(b.error(), Some("c.rbs already exists."));
+    assert_eq!(b.error(), Some("c.RBS already exists."));
     b.cancel_rename();
     click(&mut h, &mut b, &mut s, rename);
     // the name without its extension is selected: the typed name replaces it
