@@ -544,6 +544,58 @@ impl App {
     }
 
     /// A press at a place of the window, in none of its own buttons.
+    /// The sound a press at place `p` of a drum machine's window would make (its name, a hit
+    /// put on its step), heard now ([`App::notes_hear_at`]). True when something was heard.
+    pub(crate) fn drum_hear_at(&mut self, p: Pos2) -> bool {
+        let Some((row, pattern)) = self.drum_window() else {
+            return false;
+        };
+        if !(GRID_Y..GRID_Y + 11.0 * ROW_H).contains(&p.y) {
+            return false;
+        }
+        let (inst, step) = self.drum_place(p);
+        if (NAME_X..NAME_X + NAME_W).contains(&p.x) {
+            let own = if has_alternate(row, inst) {
+                step_own::with_alternate(0, Some(p.x >= NAME_X + NAME_W / 2.0))
+            } else {
+                0
+            };
+            self.audition_drum(row == 2, inst, own);
+            return true;
+        }
+        let inside = |(x, y, w, h): (f32, f32, f32, f32)| {
+            (x..x + w).contains(&p.x) && (y..y + h).contains(&p.y)
+        };
+        let len = self.notes_len().unwrap_or(16) as f32;
+        if (0..=SLOTS).any(|w| inside(dice_at(row, w)))
+            || !(GRID_X..GRID_X + STEP_DX * len).contains(&p.x)
+        {
+            return false;
+        }
+        // as drum_press puts it: a hit taken away is not heard
+        let was = self.drum_step(row, pattern, inst, step);
+        let value = if row == 2 {
+            let other = has_alternate(row, inst)
+                && self.drum_alternate(pattern, step, inst) != self.drum_pen(inst);
+            u8::from(was == 0 || other)
+        } else {
+            let mods = Mods {
+                ctrl: false,
+                alt: false,
+            };
+            behavior::tr909_step_value(was, false, self.panel.flam_on(), mods)
+        };
+        if value == 0 {
+            return false;
+        }
+        let mut own = self.panel.step_own(row, pattern, step, inst);
+        if has_alternate(row, inst) {
+            own = step_own::with_alternate(own, Some(self.drum_pen(inst)));
+        }
+        self.audition_drum(row == 2, inst, own);
+        true
+    }
+
     pub(crate) fn drum_press(&mut self, p: Pos2, m: Modifiers, now: f64) -> Option<Grab> {
         let (row, pattern) = self.drum_window()?;
         let before = self.notes.as_mut()?.pressed.take();

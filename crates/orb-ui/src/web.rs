@@ -851,6 +851,30 @@ impl App {
                 .any(|c| crate::app::pattern_button(&c.id).is_some() && on(c))
     }
 
+    /// Whether a screen point is on a control whose press is heard at once: a bass synth's key
+    /// or a drum machine's legend or name row. Zoomed in, a press there is not held back for a
+    /// second finger (a two-finger scroll that starts there plays it).
+    fn sound_place(&self, pos: egui::Pos2) -> bool {
+        let Some(view) = self.web.view else {
+            return false;
+        };
+        let p = view.to_panel(pos);
+        let on =
+            |x: f32, y: f32, w: f32, h: f32| p.x >= x && p.y >= y && p.x < x + w && p.y < y + h;
+        let key = |id: &str| {
+            id.split_once('.').is_some_and(|(dev, k)| {
+                dev.starts_with("tb303_")
+                    && k.strip_prefix("key")
+                        .is_some_and(|n| n.parse::<u8>().is_ok())
+            })
+        };
+        self.ctls
+            .iter()
+            .any(|c| key(&c.id) && on(c.x, c.y, c.w, c.h))
+            || (self.instrument_areas().iter())
+                .any(|&(_, o, [x, y, w, h], _)| on(o.0 + x, o.1 + y, w, h))
+    }
+
     /// The input of a frame, before egui reads it: a finger has no right button, so where one
     /// does something a press is held back. Lifted soon it is a tap; moved, the press and the
     /// drag; held still for [`LONG_PRESS`], the right button's press (and its release when
@@ -871,9 +895,14 @@ impl App {
             o.input_options.max_click_dist = dist;
             o.input_options.max_double_click_delay = delay;
         });
+        // a sound heard as the finger came down that the press given last frame did not make
+        if std::mem::take(&mut self.web.given) {
+            self.heard_early = false;
+        }
         // a second finger: a scroll, so the first finger's press (not given yet) never comes
         if matches!(self.web.hold, Hold::Waiting { .. }) && self.web.fingers {
             self.web.hold = Hold::Dropped;
+            self.heard_early = false;
         }
         let mut out = Vec::with_capacity(raw.events.len() + 2);
         for e in std::mem::take(&mut raw.events) {
@@ -894,7 +923,9 @@ impl App {
                         pressed: true,
                         modifiers,
                     },
-                ) if touch_active() && (self.zoom_in || self.right_place(pos)) => {
+                ) if touch_active()
+                    && (self.right_place(pos) || (self.zoom_in && !self.sound_place(pos))) =>
+                {
                     // zoomed in, two fingers scroll the panel: any press waits a moment for a
                     // second finger (the controls under the first one stay as they are)
                     self.web.hold = Hold::Waiting {
@@ -903,11 +934,16 @@ impl App {
                         modifiers,
                         long: self.right_place(pos) && !self.on_steps_at(pos),
                     };
+                    // what the press is going to be waits; its sound does not
+                    if let Some(view) = self.web.view {
+                        self.notes_hear_at(view.to_panel(pos));
+                    }
                 }
                 (Hold::Waiting { pos, modifiers, .. }, Event::PointerMoved(p)) => {
                     if p.distance(pos) > SLOP {
                         out.push(button(pos, false, true, modifiers));
                         self.web.hold = Hold::None;
+                        self.web.given = true;
                     }
                     out.push(Event::PointerMoved(p));
                 }
@@ -922,6 +958,7 @@ impl App {
                     out.push(button(pos, false, true, modifiers));
                     out.push(e);
                     self.web.hold = Hold::None;
+                    self.web.given = true;
                 }
                 (_, e) => out.push(e),
             }
@@ -938,6 +975,7 @@ impl App {
                 out.push(Event::PointerMoved(pos));
                 out.push(button(pos, false, true, modifiers));
                 self.web.hold = Hold::None;
+                self.web.given = true;
             } else {
                 self.web.wake = Some(left);
             }
@@ -955,6 +993,7 @@ impl App {
                 out.push(button(pos, true, true, modifiers));
                 out.push(button(pos, true, false, modifiers));
                 self.web.hold = Hold::Dropped;
+                self.heard_early = false;
             } else {
                 self.web.wake = Some(left);
             }
@@ -1018,6 +1057,9 @@ pub(crate) struct WebState {
     hold: Hold,
     /// Two fingers are down this frame: the wheel is their scroll (`App::arranger_wheel`).
     pub(crate) fingers: bool,
+    /// The press held back was given last frame: a sound heard early that it did not make is
+    /// forgotten (`App::heard_early`).
+    given: bool,
     /// The held press's wait ends in this many seconds: a frame then (`App::web_frame`; a
     /// repaint asked for in the input hook is lost when the frame begins).
     wake: Option<f64>,
@@ -1178,6 +1220,7 @@ impl Default for WebState {
             view: None,
             hold: Hold::None,
             fingers: false,
+            given: false,
             wake: None,
             save_as: None,
             last_save: 0.0,

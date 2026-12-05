@@ -5607,6 +5607,78 @@ fn the_notes_window_writes_the_pattern() {
     assert!(h.app.notes().is_none());
 }
 
+/// (this fork) The web app hears a finger's press in the notes' window as the finger comes down
+/// (`App::notes_hear_at`; the press itself waits to be a tap, a drag or a long press): a key's
+/// note, a note put on an empty place, a drum's name and a hit put. The press given after it is
+/// not heard again; a press on a note (it takes hold of it) and a hit taken away are not heard.
+#[test]
+fn the_notes_window_is_heard_as_the_finger_comes_down() {
+    let drain = orb_ui::audition::DRUM_FRAMES.div_ceil(CALL_FRAMES) + 2;
+    // lets one call render and tells whether a sound started; then drains it
+    let heard = |h: &mut Harness| {
+        h.calls(1);
+        let on = h.audio.preview_position().is_some();
+        h.calls(drain);
+        on
+    };
+    let mut h = Harness::with_notes();
+    h.calls(2);
+    // a press on an empty place is heard (the desktop's way)
+    let p = h.note(2, 15);
+    h.click_at(p);
+    assert!(heard(&mut h));
+    // a key: heard at once, its press then not again
+    let key = Harness::mid(h.app.note_key_rect(17).unwrap());
+    assert!(h.app.notes_hear_at(key));
+    assert!(heard(&mut h));
+    h.click_at(key);
+    assert!(!heard(&mut h));
+    // an empty place: heard at once, the press writes the note unheard
+    let p = h.note(3, 17);
+    assert!(h.app.notes_hear_at(p));
+    assert!(heard(&mut h));
+    h.click_at(p);
+    assert!(!heard(&mut h));
+    h.calls(2);
+    assert_eq!(h.engine_notes(0, 2)[3], Some(17));
+    // a press on the note takes hold of it: nothing is heard
+    assert!(!h.app.notes_hear_at(p));
+    assert!(!heard(&mut h));
+    assert!(!h.app.heard_early);
+
+    // the 808's window
+    let mut h = Harness::new_song();
+    h.calls(2);
+    h.click_mode(0);
+    h.calls(2);
+    let r = Harness::center("pattern3.pattern5");
+    h.move_to(r);
+    for pressed in [true, false] {
+        h.frame(vec![Event::PointerButton {
+            pos: r,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    h.frame(vec![]);
+    h.item(Item::PatternEdit);
+    h.calls(2);
+    let name = Harness::mid(h.app.drum_name_rect(1).unwrap());
+    assert!(h.app.notes_hear_at(name));
+    assert!(heard(&mut h));
+    h.click_at(name);
+    assert!(!heard(&mut h));
+    let at = Harness::mid(h.app.drum_rect(1, 3).unwrap());
+    assert!(h.app.notes_hear_at(at));
+    assert!(heard(&mut h));
+    h.click_at(at);
+    assert!(!heard(&mut h));
+    // the hit is there now: a press takes it away, unheard
+    assert!(!h.app.notes_hear_at(at));
+    assert!(!h.app.heard_early);
+}
+
 /// (this fork) The window's DOWN, UP, ACCENT and SLIDE are the synth's; a drag gives them all the
 /// first one's value. The end line is the pattern's STEPS, also of a pattern not selected.
 #[test]

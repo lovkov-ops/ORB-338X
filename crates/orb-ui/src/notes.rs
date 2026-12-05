@@ -644,6 +644,55 @@ impl App {
         }
     }
 
+    /// The sound a press at panel point `at` would make in the window (a key's note, a note
+    /// written on an empty place, a drum's name or hit), heard now: the web app holds a finger's
+    /// press back until it is known to be a tap, a drag or a long press, but not its sound
+    /// (web.rs). True when something was heard: the press, when it is given, is then not heard
+    /// again ([`App::heard_early`]).
+    pub fn notes_hear_at(&mut self, at: Pos2) -> bool {
+        let heard = self.notes_hear(at);
+        self.heard_early = heard;
+        heard
+    }
+
+    fn notes_hear(&mut self, at: Pos2) -> bool {
+        let Some(n) = &self.notes else {
+            return false;
+        };
+        if n.grab.is_some() || n.marks.is_some() {
+            return false;
+        }
+        let (row, pattern) = (n.row, n.pattern);
+        let p = at - n.at.to_vec2();
+        let Some(len) = self.notes_len() else {
+            return false;
+        };
+        let end = GRID_X + STEP_DX * len as f32 - 0.5;
+        if p.y < TOP || (p.x - end).abs() <= END_HIT {
+            return false;
+        }
+        if row >= 2 {
+            return self.drum_hear_at(p);
+        }
+        if !(GRID_Y..GRID_Y + GRID_H).contains(&p.y) {
+            return false;
+        }
+        let (step, note) = self.note_place(p);
+        if (KEYS_X..KEYS_X + KEYS_W).contains(&p.x) {
+            self.audition_note(row, pattern, with_pitch(&Step303::default(), note));
+            return true;
+        }
+        let Some(steps) = self.notes_steps() else {
+            return false;
+        };
+        // a press on a note takes hold of it, unheard
+        if !(GRID_X..end).contains(&p.x) || (!steps[step].rest && pitch(&steps[step]) == note) {
+            return false;
+        }
+        self.audition_note(row, pattern, with_pitch(&steps[step], note));
+        true
+    }
+
     /// Step `step` is the synth's edit step, and is heard.
     fn note_chosen(&mut self, step: usize, heard: bool) {
         let Some(n) = &self.notes else {

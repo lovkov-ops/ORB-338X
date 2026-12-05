@@ -386,6 +386,9 @@ pub struct App {
     pub(crate) clip_text: Option<String>,
     /// The engine tables the pitch mode's heard notes render with (`audition.rs`), made once.
     pub(crate) audition_tables: Option<std::sync::Arc<orb_engine::tables::Tables>>,
+    /// The web app: the sound of a finger's press held back was heard as the finger came down
+    /// (web.rs), so the press, when it is given, is not heard again.
+    pub heard_early: bool,
     /// Whether the logo plays its startup animation (task-114): the panel once, from the first
     /// frame it is drawn, and the About window at each open. Off by default, so the headless
     /// tests and `--screenshot` see the final state; `enable_logo_anim` turns it on.
@@ -484,6 +487,7 @@ impl App {
             notes_look: Default::default(),
             clip_text: None,
             audition_tables: None,
+            heard_early: false,
             logo_anim: false,
             logo_start: None,
             blink_time: 0.0,
@@ -772,6 +776,9 @@ pub(crate) fn primary_press(i: &egui::InputState) -> Option<Pos2> {
 }
 
 /// Whether a quick click, over in the press's frame, was on `r`.
+/// A drum machine's legend or name row ([`App::instrument_areas`]).
+pub(crate) type InstrumentArea = (bool, (f32, f32), [f32; 4], &'static str);
+
 fn tapped(ui: &Ui, r: &Response) -> bool {
     r.clicked() && ui.input(|i| i.pointer.primary_pressed())
 }
@@ -1812,12 +1819,10 @@ impl App {
         self.ctls = ctls;
     }
 
-    /// The legends and name rows select the instrument; dragging keeps selecting.
-    /// Also draws the selection frames.
-    fn instrument_selection(&mut self, ui: &mut Ui, view: &View) {
+    /// The drum machines' legends and name rows, whose press selects (and plays) a sound: (is
+    /// the 808, section origin, [x y w h] in the section, name).
+    pub(crate) fn instrument_areas(&self) -> [InstrumentArea; 4] {
         let (o8, o9) = (layout::TR808_ORIGIN, layout::TR909_ORIGIN);
-        /// (is the 808, section origin, [x y w h] in the section, name)
-        type Area = (bool, (f32, f32), [f32; 4], &'static str);
         // the 909's FLIP face has KIT over the accent's column (this fork): its header row
         // starts at BD
         let x9 = if self.panel.flipped(1) { 26.0 } else { 4.0 };
@@ -1827,13 +1832,24 @@ impl App {
         } else {
             0.0
         };
-        let areas: [Area; 4] = [
+        [
             (true, o8, [6.0, 75.0, 354.0, 10.0], "legend808"),
             (true, o8, [94.5, 45.5 + dy8, 147.5, 10.0], "upper808"),
             (false, o9, [x9, 4.0, 362.0 - x9, 10.0], "legend909"),
             (false, o9, [26.0, 75.0, 336.0, 10.0], "names909"),
-        ];
-        for (is808, o, [x, y, w, h], name) in areas {
+        ]
+    }
+
+    /// The legends and name rows select the instrument; dragging keeps selecting.
+    /// Also draws the selection frames.
+    fn instrument_selection(&mut self, ui: &mut Ui, view: &View) {
+        let (o8, o9) = (layout::TR808_ORIGIN, layout::TR909_ORIGIN);
+        let dy8 = if self.panel.flipped(0) {
+            behavior::FLIP_UPPER_DY_808
+        } else {
+            0.0
+        };
+        for (is808, o, [x, y, w, h], name) in self.instrument_areas() {
             let rect = view.rect(o.0 + x, o.1 + y, w, h);
             let r = ui.interact(
                 rect,

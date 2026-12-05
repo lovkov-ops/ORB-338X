@@ -165,7 +165,7 @@ impl App {
     /// playing or not), as a step with its `own` (0: as the panel). Nothing for the accent or
     /// without a player.
     pub(crate) fn audition_drum(&mut self, is808: bool, inst: usize, own: u16) {
-        if inst == 0 || self.link.is_none() {
+        if inst == 0 || self.link.is_none() || std::mem::take(&mut self.heard_early) {
             return;
         }
         let Ok(mut song) = self.song_with_fork() else {
@@ -213,13 +213,16 @@ impl App {
         if (self.panel.transport.playing && !any_time) || self.link.is_none() {
             return;
         }
+        if std::mem::take(&mut self.heard_early) {
+            return;
+        }
         let note = self.panel.synth[synth].patterns[pattern as usize][step];
         self.audition_note(synth, pattern, note);
     }
 
     /// 303 `synth`'s note `note`, heard (a key of the notes' window, notes.rs).
     pub(crate) fn audition_note(&mut self, synth: usize, pattern: u8, note: Step303) {
-        if self.link.is_none() {
+        if self.link.is_none() || std::mem::take(&mut self.heard_early) {
             return;
         }
         let Some(song) = self.audition_song() else {
