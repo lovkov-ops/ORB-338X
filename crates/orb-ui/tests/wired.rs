@@ -1731,7 +1731,7 @@ fn the_reverb_reaches_the_engine() {
 }
 
 /// (this fork) The delays' TAPE and the COMPs' OTT: their lamps reach the engine; with the
-/// OTT on the COMP's knobs read BAL and GAIN.
+/// OTT on the COMP's knobs read BAL and MIX.
 #[test]
 fn the_tape_and_ott_lamps_reach_the_engine() {
     use orb_engine::frame::{FX_DELAY, OTT, TAPE};
@@ -1802,7 +1802,7 @@ fn a_channels_c_key_opens_its_compressor() {
     let v = orb_ui::behavior::knob_send(h.app.panel.knob("ccomp2.ratio")) as u8;
     assert_eq!(h.take_log(), vec![dev(Device::Mixer, 145, &[CCOMP + 5, v])]);
     // the C key green with the COMP on; the OTT in its place: the COMP lamp off, the C key
-    // as green, the labels BAL and GAIN
+    // as green, the labels BAL and MIX
     let part = |h: &Harness, id: &str| h.app.panel.part_name(&ctl(id), false, 0.0);
     let lamps = |h: &Harness| [part(h, "ccomp2.on"), part(h, "ccomp2.ott")];
     assert_eq!(part(&h, "mixer2.c"), "mixc_on");

@@ -917,7 +917,7 @@ fn comp(b: &mut Builder, sfx: &str) {
     }
     b.knob("ratio", KNOB_FX, 10.0, 54.0, 0.3);
     b.knob("threshold", KNOB_FX, 51.0, 54.0, 0.6);
-    // this fork: the OTT's lamp, and the knobs' labels (BAL and GAIN while it is on)
+    // this fork: the OTT's lamp, and the knobs' labels (BAL and MIX while it is on)
     b.part("ott", "toggle", "distlamp_off", 34.5, 50.8);
     b.part("ratio_label", "ottlabel", "complbl_ratio_off", 9.0, 79.4);
     b.part("thres_label", "ottlabel", "complbl_thres_off", 50.0, 79.4);

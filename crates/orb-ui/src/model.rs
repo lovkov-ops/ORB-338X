@@ -2233,7 +2233,7 @@ impl Panel {
             }
             "trigger" | "wind" | "repeat" => push(),
             "led" => on_off(self.led_on(c, now)),
-            // the COMP's RATIO and THRES labels (this fork): BAL and GAIN while its OTT is on
+            // the COMP's RATIO and THRES labels (this fork): BAL and MIX while its OTT is on
             // (a channel's COMP face: while its OTT lamp is lit)
             "ottlabel" if sec.starts_with("ccomp") => {
                 on_off(self.ccomp_mode(mixer_channel(sec)) == Some(true))

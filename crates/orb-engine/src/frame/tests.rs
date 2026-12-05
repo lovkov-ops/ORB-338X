@@ -2265,7 +2265,7 @@ fn tape_and_ott() {
     // the OTT on channel 1's COMP: another sound
     let (ott, _) = render(&|e| e.mixer_global(OTT, 1));
     assert_ne!(ott, song);
-    // RATIO (its BALANCE) and THRES (its GAIN) change it
+    // RATIO (its BALANCE) and THRES (its MIX) change it
     let (gain, _) = render(&|e| {
         e.mixer_global(OTT, 1);
         e.frame

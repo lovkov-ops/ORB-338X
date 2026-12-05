@@ -24,7 +24,7 @@ pub const MOD_FACES: [(&str, usize, &str, [&str; 4]); 3] = [
 /// The DIST's kind lamps' keys (this fork): the well and the label below it.
 pub const DIST_LAMP_W: f32 = 14.0;
 pub const DIST_LAMP_H: f32 = 13.0;
-/// The COMP's RATIO and THRES labels' width (this fork: BAL and GAIN while its OTT is on).
+/// The COMP's RATIO and THRES labels' width (this fork: BAL and MIX while its OTT is on).
 pub const OTT_LABEL_W: f32 = 24.0;
 
 /// The shapes of group `chain` (`"1.21"`) of mockup `m`.
@@ -2020,10 +2020,10 @@ fn mixer_and_effects(c: &mut Cuts) {
         let (x, y) = knob22(c, mf, g, None);
         c.place(&format!("comp.{id}"), x - 11.0, y - 11.0);
     }
-    // this fork: the OTT's lamp, and the RATIO and THRES labels, BAL and GAIN while it is on
+    // this fork: the OTT's lamp, and the RATIO and THRES labels, BAL and MIX while it is on
     let (x, y) = lamp_at(bbox(&grp(mf, "24.12")));
     c.place("comp.ott", x, y);
-    for (g, id, alt) in [("24.10", "ratio", "BAL"), ("24.13", "thres", "GAIN")] {
+    for (g, id, alt) in [("24.10", "ratio", "BAL"), ("24.13", "thres", "MIX")] {
         let v = grp(mf, g);
         let lb = bbox(&v);
         c.take(&v);
@@ -2190,10 +2190,10 @@ fn channel_comp(c: &mut Cuts) {
         c.take(&light);
         rows(c, &format!("ccomp#.gr{}", i + 1), wb.x0 - 0.5, wb.y0 - 0.5);
     }
-    // RATIO and THRES, and their labels: BAL and GAIN while the OTT is on
+    // RATIO and THRES, and their labels: BAL and MIX while the OTT is on
     for (g, lg, id, alt) in [
         ("0.21", "0.11", "ratio", "BAL"),
-        ("0.22", "0.16", "thres", "GAIN"),
+        ("0.22", "0.16", "thres", "MIX"),
     ] {
         let (x, y) = knob22(c, mm, g, None);
         rows(c, &format!("ccomp#.{id}"), x - 11.0, y - 11.0);
