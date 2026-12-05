@@ -327,20 +327,35 @@
       window.orbKept = true;
       s.persisted().then((p) => p || s.persist()).catch(() => {});
     },
-    // the browser's own Save dialog (Chrome, Edge): { name, handle }; null when cancelled
+    // the browser's own Save dialog (Chrome, Edge): { name, handle }; null when cancelled.
+    // One format: an .rbsx (Save to Local Machine As) or an .rbs (Export as .rbs). It opens in
+    // the folder of the file saved last in this visit, else where the browser remembers.
     canSaveAs: function () { return typeof window.showSaveFilePicker === 'function'; },
-    saveAs: async function (suggested, rbsFirst) {
-      const type = (what, ext) => ({ description: what, accept: { 'application/octet-stream': [ext] } });
-      const rbsx = type('ORB-338X song (.rbsx)', '.rbsx');
-      const rbs = type('ReBirth song (.rbs)', '.rbs');
-      try {
-        const h = await window.showSaveFilePicker({
-          id: 'orb-save',
-          suggestedName: suggested,
-          types: rbsFirst ? [rbs, rbsx] : [rbsx, rbs],
-          excludeAcceptAllOption: true,
-        });
+    saveAs: async function (suggested, rbs) {
+      const type = rbs
+        ? { description: 'ReBirth song (.rbs)', accept: { 'application/octet-stream': ['.rbs'] } }
+        : { description: 'ORB-338X song (.rbsx)', accept: { 'application/octet-stream': ['.rbsx'] } };
+      const opts = {
+        id: 'orb-save',
+        suggestedName: suggested,
+        types: [type],
+        excludeAcceptAllOption: true,
+      };
+      const pick = async (o) => {
+        const h = await window.showSaveFilePicker(o);
+        window.orbLastSaved = h;
         return { name: h.name, handle: h };
+      };
+      try {
+        if (window.orbLastSaved) {
+          try {
+            return await pick({ ...opts, startIn: window.orbLastSaved });
+          } catch (e) {
+            if (e && e.name === 'AbortError') return null;
+            // (a file since gone: the folder the browser remembers)
+          }
+        }
+        return await pick(opts);
       } catch (e) {
         if (e && e.name === 'AbortError') return null;
         throw e;

@@ -179,7 +179,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace = orbFiles, js_name = keep)]
     fn files_keep();
     #[wasm_bindgen(js_namespace = orbFiles, js_name = saveAs)]
-    fn files_save_as(suggested: &str, rbs_first: bool) -> js_sys::Promise;
+    fn files_save_as(suggested: &str, rbs: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace = orbFiles, js_name = writeTo)]
     fn files_write_to(handle: &JsValue, bytes: js_sys::Uint8Array) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace = orbTouch, js_name = isActive)]
@@ -216,8 +216,11 @@ enum Event {
     OpenSong,
     /// "Save to Local Machine As...": the name the browser's Save dialog chose and its file.
     SaveLocal(String, JsValue),
-    /// "Save to Local Machine As...": the app's window for the name (the dialog failed).
-    SaveAsWindow,
+    /// "Export as .rbs...": the same.
+    ExportLocal(String, JsValue),
+    /// "Save to Local Machine As..." (false) or "Export as .rbs..." (true): the app's window for
+    /// the name (the dialog failed).
+    SaveAsWindow(bool),
     /// An error for the message box.
     Fail(String),
 }
@@ -601,11 +604,12 @@ pub(crate) fn saved(path: &Path, bytes: &[u8]) -> Option<String> {
     Some(format!("Saved {name} on the computer"))
 }
 
-/// The app's window for "Save to Local Machine As..." where the browser has no Save dialog of
-/// its own (Safari, Firefox): the song's name and format; the song goes to the downloads.
+/// The app's window for "Save to Local Machine As..." (an .rbsx) or "Export as .rbs..." where
+/// the browser has no Save dialog of its own (Safari, Firefox): the song's name; the song goes
+/// to the downloads.
 pub(crate) struct SaveAs {
     name: String,
-    rbs: bool,
+    export: bool,
     focus: bool,
 }
 
@@ -622,26 +626,29 @@ fn song_ext(p: &Path) -> Option<&'static str> {
 }
 
 impl App {
-    /// The song's name without its extension, and whether its file is an `.rbs`.
-    fn local_name(&self) -> (String, bool) {
-        let rbs = self.doc.path.as_deref().and_then(song_ext) == Some("rbs");
+    /// The song's name without its extension.
+    fn local_name(&self) -> String {
         let name = self.doc.name();
-        let stem = Path::new(&name)
+        Path::new(&name)
             .file_stem()
-            .map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
-        (stem, rbs)
+            .map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned())
     }
 
-    /// File > "Save to Local Machine As...": the browser's own Save dialog where it has one
-    /// (Chrome, Edge), else the app's window for the name (Safari, Firefox: a download).
-    pub(crate) fn save_local_as(&mut self) {
+    /// File > "Save to Local Machine As..." (an `.rbsx`, the song's file from now on) or, with
+    /// `export`, "Export as .rbs..." (a copy as a plain ReBirth song): the browser's own Save
+    /// dialog where it has one (Chrome, Edge), else the app's window for the name (Safari,
+    /// Firefox: a download; an iPhone's or iPad's home screen app: the Share window).
+    pub(crate) fn save_local_as(&mut self, export: bool) {
         if !files_can_save_as() {
-            self.save_local_as_window();
+            self.save_local_as_window(export);
             return;
         }
-        let (stem, rbs) = self.local_name();
-        let ext = if rbs { "rbs" } else { crate::rbsx::EXTENSION };
-        let promise = files_save_as(&format!("{stem}.{ext}"), rbs);
+        let ext = if export {
+            "rbs"
+        } else {
+            crate::rbsx::EXTENSION
+        };
+        let promise = files_save_as(&format!("{}.{ext}", self.local_name()), export);
         wasm_bindgen_futures::spawn_local(async move {
             match JsFuture::from(promise).await {
                 Ok(v) if v.is_null() || v.is_undefined() => {}
@@ -649,27 +656,58 @@ impl App {
                     let get = |k: &str| js_sys::Reflect::get(&v, &k.into()).ok();
                     let name = get("name").and_then(|n| n.as_string()).unwrap_or_default();
                     match get("handle") {
+                        Some(h) if export => send(Event::ExportLocal(name, h)),
                         Some(h) => send(Event::SaveLocal(name, h)),
-                        None => send(Event::SaveAsWindow),
+                        None => send(Event::SaveAsWindow(export)),
                     }
                 }
                 Err(e) => {
                     // a dialog the browser did not open: the app's window instead
                     web_sys::console::warn_1(&e);
-                    send(Event::SaveAsWindow);
+                    send(Event::SaveAsWindow(export));
                 }
             }
         });
     }
 
-    /// Opens the app's window of "Save to Local Machine As..." on the song's name.
-    fn save_local_as_window(&mut self) {
-        let (name, rbs) = self.local_name();
+    /// Opens the app's window of "Save to Local Machine As..." or "Export as .rbs..." on the
+    /// song's name.
+    fn save_local_as_window(&mut self, export: bool) {
         self.web.save_as = Some(SaveAs {
-            name,
-            rbs,
+            name: self.local_name(),
+            export,
             focus: true,
         });
+    }
+
+    /// "Export as .rbs...": the song as a plain ReBirth song into `handle` (the file the
+    /// browser's Save dialog chose), or else as a download named `name`. The open song stays
+    /// as it is (its file, whether it is modified, the browser's Songs folder).
+    fn export_local(&mut self, name: &str, handle: Option<JsValue>) {
+        let bytes = match self.song_bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                self.fail(e);
+                return;
+            }
+        };
+        let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+        let Some(handle) = handle else {
+            files_download(name, bytes);
+            self.status = Some(format!("Exported {name} to the computer"));
+            return;
+        };
+        let promise = files_write_to(&handle, bytes);
+        let failed = name.to_string();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = JsFuture::from(promise).await {
+                send(Event::Fail(format!(
+                    "Exporting {failed} to the computer failed: {}",
+                    js_error(&e)
+                )));
+            }
+        });
+        self.status = Some(format!("Exported {name} to the computer"));
     }
 
     /// Saves the song as `name` in the Songs folder, and to the computer: into `handle` (the
@@ -701,8 +739,8 @@ impl App {
         self.web.save_as.is_some()
     }
 
-    /// Draws the window of "Save to Local Machine As..." (Safari, Firefox): Enter saves,
-    /// Escape cancels.
+    /// Draws the window of "Save to Local Machine As..." or "Export as .rbs..." (Safari,
+    /// Firefox): Enter saves, Escape cancels.
     pub(crate) fn save_as_ui(&mut self, ctx: &egui::Context) {
         use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
         use egui::{Align, Color32, Frame, Id, Key, Layout, Margin, Modal, RichText, Stroke};
@@ -721,12 +759,12 @@ impl App {
             .backdrop_color(Color32::from_black_alpha(170))
             .show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(
-                    RichText::new("Save to Local Machine As")
-                        .color(INK)
-                        .strong()
-                        .size(15.0),
-                );
+                let title = if w.export {
+                    "Export as .rbs"
+                } else {
+                    "Save to Local Machine As"
+                };
+                ui.label(RichText::new(title).color(INK).strong().size(15.0));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Name:").color(INK));
@@ -734,28 +772,27 @@ impl App {
                     if std::mem::take(&mut w.focus) {
                         r.request_focus();
                     }
-                    let ext = if w.rbs { ".rbs" } else { ".rbsx" };
+                    let ext = if w.export { ".rbs" } else { ".rbsx" };
                     ui.label(RichText::new(ext).color(INK_DIM));
                 });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Format:").color(INK));
-                    ui.selectable_value(&mut w.rbs, false, ".rbsx");
-                    ui.selectable_value(&mut w.rbs, true, ".rbs");
-                });
-                ui.label(
-                    RichText::new(
-                        "An .rbsx keeps this app's settings with the song (GENERATE, the \
-                         effects, the automation's points); an .rbs is a plain ReBirth song. \
-                         The song goes to the browser's downloads.",
-                    )
-                    .color(INK_DIM),
-                );
+                let about = if w.export {
+                    "A plain ReBirth song, without this app's settings (GENERATE, the effects, \
+                     the automation's points). The open song stays as it is. The file goes to \
+                     the browser's downloads."
+                } else {
+                    "An .rbsx keeps this app's settings with the song (GENERATE, the effects, \
+                     the automation's points). The song goes to the browser's downloads."
+                };
+                ui.label(RichText::new(about).color(INK_DIM));
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Cancel").clicked() {
                         cancel = true;
                     }
-                    if ui.button("Save").clicked() {
+                    if ui
+                        .button(if w.export { "Export" } else { "Save" })
+                        .clicked()
+                    {
                         save = true;
                     }
                 });
@@ -775,8 +812,11 @@ impl App {
             self.web.save_as = Some(w);
             return;
         }
-        let ext = if w.rbs { "rbs" } else { crate::rbsx::EXTENSION };
-        self.save_local(&format!("{stem}.{ext}"), None);
+        if w.export {
+            self.export_local(&format!("{stem}.rbs"), None);
+        } else {
+            self.save_local(&format!("{stem}.{}", crate::rbsx::EXTENSION), None);
+        }
     }
 }
 
@@ -1059,7 +1099,8 @@ impl App {
                 }
                 Event::OpenSong => self.open_browser(crate::browser::Mode::OpenSong),
                 Event::SaveLocal(name, handle) => self.save_local(&name, Some(handle)),
-                Event::SaveAsWindow => self.save_local_as_window(),
+                Event::ExportLocal(name, handle) => self.export_local(&name, Some(handle)),
+                Event::SaveAsWindow(export) => self.save_local_as_window(export),
                 Event::Fail(m) => self.fail(m),
             }
         }

@@ -98,6 +98,9 @@ pub enum Cmd {
     /// The web app: File > "Save to Local Machine As...", the song to the computer (the
     /// browser's Save dialog, or a download).
     SaveLocalAs,
+    /// The web app: File > "Export as .rbs...", a copy of the song as a plain ReBirth song to
+    /// the computer.
+    ExportRbs,
     /// The web app: File > "Open Computer Folder..." (Chrome, Edge): songs open from and save
     /// to a folder of the computer.
     OpenComputerFolder,
@@ -1074,7 +1077,11 @@ impl App {
             }
             Cmd::SaveLocalAs => {
                 #[cfg(target_arch = "wasm32")]
-                self.save_local_as();
+                self.save_local_as(false);
+            }
+            Cmd::ExportRbs => {
+                #[cfg(target_arch = "wasm32")]
+                self.save_local_as(true);
             }
             Cmd::OpenComputerFolder => {
                 #[cfg(target_arch = "wasm32")]
@@ -1319,6 +1326,9 @@ impl App {
                                 }
                                 if item(ui, "Save to Local Machine As...", None) {
                                     cmd = Some(Cmd::SaveLocalAs);
+                                }
+                                if item(ui, "Export as .rbs...", None) {
+                                    cmd = Some(Cmd::ExportRbs);
                                 }
                             }
                             // the web app: songs to and from the computer
