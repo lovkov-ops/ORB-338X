@@ -48,8 +48,8 @@ const LAST_Y: f32 = LINE_Y + 4.0;
 const H: f32 = LAST_Y + ITEM_DY + ITEM_Y + 1.0;
 /// Its height without PATTERN EDIT.
 const SHORT_H: f32 = 2.0 * ITEM_Y + 4.0 * ITEM_DY;
-/// The cells' menu: the second line (under PATTERN EDIT and SELECT MULTIPLE), the loop's items'
-/// first top, its height.
+/// The cells' menu (SELECT MULTIPLE under DELETE, so its first line and PATTERN EDIT one item
+/// lower): the second line (under PATTERN EDIT), the loop's items' first top, its height.
 const LINE2_Y: f32 = LAST_Y + 2.0 * ITEM_DY + 3.0;
 const LOOP_Y: f32 = LINE2_Y + 4.0;
 const CELLS_H: f32 = LOOP_Y + 2.0 * ITEM_DY + ITEM_Y;
@@ -136,6 +136,16 @@ impl CellMenu {
         self.pattern.is_none() && self.row >= 4
     }
 
+    /// How much lower its first line and PATTERN EDIT are: the cells' menu has SELECT MULTIPLE
+    /// above them.
+    fn cells_dy(&self) -> f32 {
+        if self.items().contains(&Item::SelectMultiple) {
+            ITEM_DY
+        } else {
+            0.0
+        }
+    }
+
     /// Its height.
     fn height(&self) -> f32 {
         if self.in_notes {
@@ -153,8 +163,8 @@ impl CellMenu {
     fn item_y(&self, item: Item) -> f32 {
         let first = |at: f32, of: Item| at + ITEM_DY * (item as usize - of as usize) as f32;
         match item {
-            Item::PatternEdit => LAST_Y,
-            Item::SelectMultiple => LAST_Y + ITEM_DY,
+            Item::PatternEdit => LAST_Y + self.cells_dy(),
+            Item::SelectMultiple => ITEM_Y + 4.0 * ITEM_DY,
             Item::LoopStart | Item::LoopEnd if self.loop_only() => first(ITEM_Y, Item::LoopStart),
             Item::LoopStart | Item::LoopEnd => first(LOOP_Y, Item::LoopStart),
             _ => first(ITEM_Y, Item::Cut),
@@ -539,7 +549,8 @@ impl App {
                 let p = ui.painter();
                 let round = |px: f32| CornerRadius::same((px * k).round() as u8);
                 p.rect_filled(rect, round(CORNER), Color32::BLACK);
-                let line = |x: f32| view.rect(m.at.0 + x, m.at.1 + LINE_Y, 0.0, 0.0).min;
+                let line_y = LINE_Y + m.cells_dy();
+                let line = |x: f32| view.rect(m.at.0 + x, m.at.1 + line_y, 0.0, 0.0).min;
                 let stroke = Stroke::new((0.8 * k).max(1.0), GRAY);
                 if m.in_notes {
                     // on the window, which is black too

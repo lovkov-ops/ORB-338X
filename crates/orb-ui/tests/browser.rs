@@ -721,3 +721,74 @@ fn save_as_format_buttons_choose_rbsx_or_rbs() {
     let b = Browser::new(Mode::SaveSong, &s).with_song_rbs(true);
     assert_eq!(b.song_extension(), "rbs");
 }
+
+#[test]
+fn songs_only_lists_songs_and_renames_deletes_and_shares_them() {
+    let d = tree();
+    let s = Settings::default();
+    let mut b = Browser::new(Mode::OpenSong, &s)
+        .with_dir(d.path())
+        .with_songs_only(true);
+    let mut s = s;
+    let mut h = Harness::new();
+    h.frame(&mut b, &mut s, vec![]);
+    // no places or recent folders on the left
+    assert!(b.hit("place:Songs").is_none());
+    assert!(b.hit("button:Use as songs folder").is_none());
+    // Rename: the typed name keeps the song's extension
+    let a = at(&mut h, &mut b, &mut s, "row:a.rbs");
+    click(&mut h, &mut b, &mut s, a);
+    let rename = at(&mut h, &mut b, &mut s, "button:Rename");
+    click(&mut h, &mut b, &mut s, rename);
+    assert!(b.renaming());
+    // a name taken is refused and the field stays
+    b.set_rename_text("c");
+    b.finish_rename();
+    assert_eq!(b.error(), Some("c.rbs already exists."));
+    b.cancel_rename();
+    click(&mut h, &mut b, &mut s, rename);
+    // the name without its extension is selected: the typed name replaces it
+    h.frame(&mut b, &mut s, vec![]);
+    h.text(&mut b, &mut s, "song");
+    h.key(&mut b, &mut s, Key::Enter);
+    assert_eq!(b.error(), None);
+    assert!(!b.renaming());
+    assert!(!d.path().join("a.rbs").exists());
+    assert!(d.path().join("song.rbs").exists());
+    assert_eq!(b.selected_name(), Some("song.rbs"));
+    assert_eq!(
+        b.take_moved(),
+        [(d.path().join("a.rbs"), Some(d.path().join("song.rbs")))]
+    );
+    // Share
+    let share = at(&mut h, &mut b, &mut s, "button:Share");
+    click(&mut h, &mut b, &mut s, share);
+    assert_eq!(b.take_shares(), [d.path().join("song.rbs")]);
+    // Delete asks first; Escape keeps it and the dialog stays open
+    let delete = at(&mut h, &mut b, &mut s, "button:Delete");
+    click(&mut h, &mut b, &mut s, delete);
+    assert_eq!(
+        b.pending_delete(),
+        Some(d.path().join("song.rbs").as_path())
+    );
+    assert_eq!(h.key(&mut b, &mut s, Key::Escape), Poll::Open);
+    assert!(b.pending_delete().is_none());
+    assert!(d.path().join("song.rbs").exists());
+    click(&mut h, &mut b, &mut s, delete);
+    let yes = at(&mut h, &mut b, &mut s, "button:Delete song");
+    click(&mut h, &mut b, &mut s, yes);
+    assert!(!d.path().join("song.rbs").exists());
+    assert_eq!(b.take_moved(), [(d.path().join("song.rbs"), None)]);
+    assert!(!b.names().contains(&"song.rbs"));
+}
+
+#[test]
+fn the_desktop_dialog_keeps_its_places() {
+    let d = tree();
+    let (mut b, mut s) = browser(Mode::OpenSong, d.path());
+    let mut h = Harness::new();
+    h.frame(&mut b, &mut s, vec![]);
+    h.frame(&mut b, &mut s, vec![]);
+    assert!(b.hit("place:Songs").is_some());
+    assert!(b.hit("button:Rename").is_none());
+}

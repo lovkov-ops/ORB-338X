@@ -168,6 +168,8 @@ extern "C" {
     fn files_pick(accept: &str, multiple: bool, folder: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace = orbFiles, js_name = download)]
     fn files_download(name: &str, bytes: js_sys::Uint8Array);
+    #[wasm_bindgen(js_namespace = orbFiles, js_name = share)]
+    fn files_share(name: &str, bytes: js_sys::Uint8Array);
     #[wasm_bindgen(js_namespace = orbFiles, js_name = canSaveAs)]
     fn files_can_save_as() -> bool;
     #[wasm_bindgen(js_namespace = orbFiles, js_name = canOpen)]
@@ -517,6 +519,35 @@ pub fn download(path: &Path, bytes: &[u8]) {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "ORB-338X".into());
     files_download(&name, js_sys::Uint8Array::from(bytes));
+}
+
+/// The song dialogs' Share: the song at `path` goes to the system's Share window (a download
+/// where the browser has none).
+pub fn share(path: &Path) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "ORB-338X".into());
+    match orb_fs::read(path) {
+        Ok(bytes) => files_share(&name, js_sys::Uint8Array::from(&bytes[..])),
+        Err(e) => send(Event::Fail(format!(
+            "{}: cannot share: {e}",
+            path.display()
+        ))),
+    }
+}
+
+/// The open song was renamed or deleted in the song dialogs: the computer's file it saved to
+/// (Open from Local Machine) keeps its own name, so it is no longer the song's.
+pub fn song_moved(from: &Path) {
+    for cell in [&LOCAL, &OPENED] {
+        cell.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.as_ref().is_some_and(|(p, _)| p == from) {
+                *c = None;
+            }
+        });
+    }
 }
 
 /// A finished export: the file goes to the downloads and leaves the disk.

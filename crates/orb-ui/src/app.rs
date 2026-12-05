@@ -485,7 +485,19 @@ impl App {
         let poll = b.show(ctx, &mut self.settings);
         // a failed settings write (the recent-folder note, "Use as ... folder"): the box
         let failures = b.take_failures();
+        // the web app's song dialogs: Rename, Delete, Share
+        let moved = b.take_moved();
+        let shares = b.take_shares();
         self.fail_many(failures);
+        for (from, to) in moved {
+            self.song_moved(&from, to);
+        }
+        #[cfg(target_arch = "wasm32")]
+        for p in shares {
+            crate::web::share(&p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(shares);
         // the browser's "Use as mods folder" (task-101)
         if self.settings.mods_dir != mods_dir {
             self.refresh_mods();
@@ -502,6 +514,28 @@ impl App {
                 self.chosen(mode, path);
             }
         }
+    }
+
+    /// A song the browser renamed (to `to`) or deleted (`None`): said on the status line; the
+    /// open song follows it (deleted, it is unsaved again, so nothing of it is lost).
+    fn song_moved(&mut self, from: &std::path::Path, to: Option<PathBuf>) {
+        let name = |p: &std::path::Path| {
+            p.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        };
+        self.status = Some(match &to {
+            Some(to) => format!("Renamed {} to {}", name(from), name(to)),
+            None => format!("Deleted {}", name(from)),
+        });
+        if self.doc.path.as_deref() != Some(from) {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::web::song_moved(from);
+        if to.is_none() {
+            self.doc.modified = true;
+        }
+        self.doc.path = to;
     }
 
     /// The line at the bottom of the window: what was done. Errors are not here, they are in

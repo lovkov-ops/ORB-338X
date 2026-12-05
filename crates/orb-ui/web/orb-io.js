@@ -358,6 +358,17 @@
       await w.write(bytes);
       await w.close();
     },
+    // the song dialogs' Share: the system's Share window, or a download without one
+    share: function (name, bytes) {
+      const file = new File([bytes], name, { type: 'application/octet-stream' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        navigator.share({ files: [file], title: name }).catch((e) => {
+          if (!e || e.name !== 'AbortError') console.warn('ORB-338X share:', e);
+        });
+        return;
+      }
+      window.orbFiles.download(name, bytes);
+    },
     download: function (name, bytes) {
       // the app on an iPhone's or iPad's home screen has no downloads: the Share sheet
       // ("Save to Files") instead

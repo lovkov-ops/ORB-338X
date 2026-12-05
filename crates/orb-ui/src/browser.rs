@@ -186,6 +186,20 @@ pub struct Browser {
     /// Where the widgets were drawn in the last frame, by name (`row:NAME`, `place:LABEL`,
     /// `button:LABEL`): lets tests (and a UI test driver) click them.
     hits: Vec<(String, Rect)>,
+    /// Only the list of songs (the web app's Open and Save As): no places or recent folders on
+    /// the left; a chosen song can be renamed, deleted or shared under the list.
+    songs_only: bool,
+    /// The song being renamed and the name typed for it.
+    renaming: Option<(PathBuf, String)>,
+    /// Rename has just started: its field takes the keyboard.
+    rename_focus: bool,
+    /// The song waiting for the delete confirmation.
+    deleting: Option<PathBuf>,
+    /// The songs renamed (to the new path) or deleted (`None`) since the last
+    /// [`Browser::take_moved`]: the open song may be one of them.
+    moved: Vec<(PathBuf, Option<PathBuf>)>,
+    /// The songs to share since the last [`Browser::take_shares`] (the system's Share window).
+    shares: Vec<PathBuf>,
 }
 
 impl Browser {
@@ -229,9 +243,23 @@ impl Browser {
             scroll_to_selected: false,
             first_frame: true,
             hits: Vec::new(),
+            songs_only: cfg!(target_arch = "wasm32")
+                && matches!(mode, Mode::OpenSong | Mode::SaveSong),
+            renaming: None,
+            rename_focus: false,
+            deleting: None,
+            moved: Vec::new(),
+            shares: Vec::new(),
         };
         b.go(dir);
         b
+    }
+
+    /// Only the list of songs, with Rename, Delete and Share for the chosen one (the web app's
+    /// song dialogs do this by themselves; tests ask for it).
+    pub fn with_songs_only(mut self, on: bool) -> Self {
+        self.songs_only = on;
+        self
     }
 
     /// An explicit start-folder override: starts in `dir` when it is a folder, whatever the
@@ -443,6 +471,8 @@ impl Browser {
         self.selected = Some(i);
         self.scroll_to_selected = true;
         self.confirm = None;
+        self.renaming = None;
+        self.deleting = None;
         self.error = None;
         let e = &self.entries[i];
         if !e.dir && self.mode.writes() {
@@ -604,6 +634,140 @@ impl Browser {
         self.confirm = None;
     }
 
+    /// The chosen song (not a folder).
+    fn chosen_song(&self) -> Option<PathBuf> {
+        let e = &self.entries[self.selected?];
+        (!e.dir).then(|| e.path.clone())
+    }
+
+    /// Rename: the chosen song's name becomes a field to type in.
+    pub fn start_rename(&mut self) {
+        if let Some(p) = self.chosen_song() {
+            let name = p
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into());
+            self.deleting = None;
+            self.error = None;
+            self.renaming = Some((p, name));
+            self.rename_focus = true;
+        }
+    }
+
+    /// The name typed for the song being renamed.
+    pub fn set_rename_text(&mut self, name: &str) {
+        if let Some((_, n)) = &mut self.renaming {
+            *n = name.to_string();
+        }
+    }
+
+    /// Whether a song is being renamed.
+    pub fn renaming(&self) -> bool {
+        self.renaming.is_some()
+    }
+
+    /// Back from Rename, nothing renamed.
+    pub fn cancel_rename(&mut self) {
+        self.renaming = None;
+        self.error = None;
+    }
+
+    /// OK on Rename: the song gets the typed name (its own extension when the name has none of
+    /// a song); a bad name or one taken is shown and the field stays.
+    pub fn finish_rename(&mut self) {
+        let Some((from, typed)) = self.renaming.clone() else {
+            return;
+        };
+        let name = typed.trim();
+        if name.is_empty() {
+            self.error = Some("Type a name.".into());
+            return;
+        }
+        if let Some(c) = name
+            .chars()
+            .find(|c| c.is_control() || "/\\:*?\"<>|".contains(*c))
+        {
+            self.error = Some(format!("The name cannot contain {c:?}."));
+            return;
+        }
+        let song = |e: &str| e.eq_ignore_ascii_case("rbs") || e.eq_ignore_ascii_case("rbsx");
+        let name = match Path::new(name).extension().and_then(|e| e.to_str()) {
+            Some(e) if song(e) => name.to_string(),
+            _ => match from.extension().and_then(|e| e.to_str()) {
+                Some(e) => format!("{name}.{e}"),
+                None => name.to_string(),
+            },
+        };
+        let to = from.with_file_name(&name);
+        if to == from {
+            self.cancel_rename();
+            return;
+        }
+        if orb_fs::exists(&to) {
+            self.error = Some(format!("{name} already exists."));
+            return;
+        }
+        if let Err(e) = orb_fs::rename(&from, &to) {
+            self.error = Some(format!("{}: cannot rename: {e}", from.display()));
+            return;
+        }
+        self.renaming = None;
+        self.error = None;
+        self.moved.push((from, Some(to)));
+        self.go(self.dir.clone());
+        if let Some(i) = self.entries.iter().position(|e| e.name == name) {
+            self.select(i);
+        }
+    }
+
+    /// Delete: asks first.
+    pub fn ask_delete(&mut self) {
+        if let Some(p) = self.chosen_song() {
+            self.renaming = None;
+            self.error = None;
+            self.deleting = Some(p);
+        }
+    }
+
+    /// The song waiting for the delete confirmation, if any.
+    pub fn pending_delete(&self) -> Option<&Path> {
+        self.deleting.as_deref()
+    }
+
+    /// Yes to the delete question: the song is gone.
+    pub fn confirm_delete(&mut self) {
+        let Some(p) = self.deleting.take() else {
+            return;
+        };
+        if let Err(e) = orb_fs::remove_file(&p) {
+            self.error = Some(format!("{}: cannot delete: {e}", p.display()));
+            return;
+        }
+        self.moved.push((p, None));
+        self.go(self.dir.clone());
+    }
+
+    /// No to the delete question.
+    pub fn decline_delete(&mut self) {
+        self.deleting = None;
+    }
+
+    /// Share: the chosen song goes to the system's Share window ([`Browser::take_shares`]).
+    pub fn share(&mut self) {
+        if let Some(p) = self.chosen_song() {
+            self.shares.push(p);
+        }
+    }
+
+    /// The songs renamed (to the new path) or deleted (`None`) since the last call.
+    pub fn take_moved(&mut self) -> Vec<(PathBuf, Option<PathBuf>)> {
+        std::mem::take(&mut self.moved)
+    }
+
+    /// The songs to share since the last call.
+    pub fn take_shares(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.shares)
+    }
+
     fn finish(&mut self, path: PathBuf, settings: &mut Settings) -> Poll {
         if self.mode == Mode::ChooseMod {
             match ModStatus::of(&path) {
@@ -651,6 +815,7 @@ impl Browser {
     pub fn show(&mut self, ctx: &Context, settings: &mut Settings) -> Poll {
         let name_id = Id::unique("orb_browser_name");
         let path_id = Id::unique("orb_browser_path");
+        let rename_id = Id::unique("orb_browser_rename");
         let mut poll = Poll::Open;
         let screen = ctx.content_rect();
         let width = (screen.width() - 24.0).clamp(300.0, 620.0);
@@ -660,9 +825,26 @@ impl Browser {
         // Keys first, so the widgets do not take them.
         let path_focus = ctx.memory(|m| m.has_focus(path_id));
         let name_focus = ctx.memory(|m| m.has_focus(name_id));
-        let typing = path_focus || name_focus;
+        let typing = path_focus || name_focus || self.renaming.is_some();
         let key = |k: Key, m: Modifiers| ctx.input_mut(|i| i.consume_key(m, k));
-        if self.confirm.is_some() {
+        if self.deleting.is_some() {
+            // as the overwrite question: only Y deletes
+            let yes = key(Key::Y, Modifiers::NONE);
+            let no = key(Key::Enter, Modifiers::NONE)
+                || key(Key::Escape, Modifiers::NONE)
+                || key(Key::N, Modifiers::NONE);
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_))));
+            if yes {
+                self.confirm_delete();
+            } else if no {
+                self.decline_delete();
+            }
+        } else if self.renaming.is_some() {
+            // Enter is the field's (`Browser::song_actions`): it ends the typing first
+            if key(Key::Escape, Modifiers::NONE) {
+                self.cancel_rename();
+            }
+        } else if self.confirm.is_some() {
             // The safe answer is the default: Enter, Esc and N go back, only Y replaces. The
             // typed letters must not reach the Name field behind the question.
             let yes = key(Key::Y, Modifiers::NONE);
@@ -756,7 +938,9 @@ impl Browser {
             self.path_row(ui, path_id);
             ui.add_space(4.0);
             ui.horizontal_top(|ui| {
-                self.sidebar(ui, settings, list_h);
+                if !self.songs_only {
+                    self.sidebar(ui, settings, list_h);
+                }
                 ui.vertical(|ui| {
                     if self.draw_list(ui, list_h) {
                         poll = self.activate(settings);
@@ -764,6 +948,9 @@ impl Browser {
                 });
             });
             ui.add_space(4.0);
+            if self.songs_only {
+                self.song_actions(ui, rename_id);
+            }
             if self.mode.writes() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Name").color(INK_DIM));
@@ -818,6 +1005,88 @@ impl Browser {
             return Poll::Cancelled;
         }
         poll
+    }
+
+    /// Under the list (the web app's song dialogs): Rename, Delete and Share for the chosen
+    /// song, or the name field of Rename, or the delete question.
+    fn song_actions(&mut self, ui: &mut Ui, rename_id: Id) {
+        let name = |p: &Path| {
+            p.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into())
+        };
+        if let Some(p) = self.deleting.clone() {
+            ui.colored_label(AMBER, format!("Delete {}? It cannot be undone.", name(&p)));
+            ui.horizontal(|ui| {
+                let yes = ui.button("Delete  (Y)");
+                self.hits.push(("button:Delete song".into(), yes.rect));
+                if yes.clicked() {
+                    self.confirm_delete();
+                }
+                let back = ui.button("Back  (Enter, Esc, N)");
+                self.hits.push(("button:Back".into(), back.rect));
+                if back.clicked() {
+                    self.decline_delete();
+                }
+            });
+            return;
+        }
+        if let Some((p, mut text)) = self.renaming.clone() {
+            let mut done = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Rename {}", name(&p))).color(INK_DIM));
+                let w = (ui.available_width() - 120.0).max(60.0);
+                let r = ui.add(
+                    TextEdit::singleline(&mut text)
+                        .id(rename_id)
+                        .desired_width(w),
+                );
+                if std::mem::take(&mut self.rename_focus) {
+                    r.request_focus();
+                    // the name without its extension is selected: typing replaces it
+                    let stem = Path::new(&text)
+                        .file_stem()
+                        .map_or(0, |s| s.to_string_lossy().chars().count());
+                    let mut st = egui::text_edit::TextEditState::load(ui.ctx(), rename_id)
+                        .unwrap_or_default();
+                    let range = egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(stem),
+                    );
+                    st.cursor.set_char_range(Some(range));
+                    st.store(ui.ctx(), rename_id);
+                }
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let ok = ui.button("OK");
+                self.hits.push(("button:OK".into(), ok.rect));
+                done = ok.clicked() || enter;
+                let back = ui.button("Cancel");
+                self.hits.push(("button:Cancel rename".into(), back.rect));
+                if back.clicked() {
+                    self.renaming = None;
+                }
+            });
+            if self.renaming.is_some() {
+                self.set_rename_text(&text);
+                if done {
+                    self.finish_rename();
+                }
+            }
+            return;
+        }
+        let song = self.chosen_song().is_some();
+        ui.horizontal(|ui| {
+            for label in ["Rename", "Delete", "Share"] {
+                let b = ui.add_enabled(song, egui::Button::new(label));
+                self.hits.push((format!("button:{label}"), b.rect));
+                if b.clicked() {
+                    match label {
+                        "Rename" => self.start_rename(),
+                        "Delete" => self.ask_delete(),
+                        _ => self.share(),
+                    }
+                }
+            }
+        });
     }
 
     fn path_row(&mut self, ui: &mut Ui, path_id: Id) {
