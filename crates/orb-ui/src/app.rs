@@ -103,7 +103,15 @@ impl App {
             && self.notes.is_none()
             && self.generate_list.is_none()
             && !self.arranging();
-        if (free || r.hovered()) && ui.rect_contains_pointer(avail) {
+        if self.fingers_on_panel(ui, avail, scale) {
+            // two fingers move the panel with them, at once (their scroll ends with their
+            // release, where the pointer leaves)
+            let wheel = |e: &egui::Event| match e {
+                egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                _ => None,
+            };
+            self.zoom_scroll -= ui.input(|i| i.raw.events.iter().filter_map(wheel).sum::<f32>());
+        } else if !self.fingers() && (free || r.hovered()) && ui.rect_contains_pointer(avail) {
             self.zoom_scroll -= ui.input(|i| i.smooth_scroll_delta.y);
         }
         self.zoom_scroll = self.zoom_scroll.clamp(0.0, room);
@@ -123,6 +131,34 @@ impl App {
             origin: Pos2::new(avail.min.x, avail.min.y - self.zoom_scroll).round_to_pixels(ppp),
             scale,
         }
+    }
+
+    /// Whether two fingers are down (the web app on a touch screen): the wheel is their scroll.
+    fn fingers(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.web.fingers;
+        #[cfg(not(target_arch = "wasm32"))]
+        false
+    }
+
+    /// Whether two fingers scroll the zoomed panel: they came down on it, not on the arranger,
+    /// PATTERN EDIT, a window, a menu or a list (those scroll themselves).
+    fn fingers_on_panel(&self, ui: &Ui, avail: Rect, scale: f32) -> bool {
+        let Some(p) = ui.input(|i| i.pointer.latest_pos()) else {
+            return false;
+        };
+        let view = View {
+            origin: Pos2::new(avail.min.x, avail.min.y - self.zoom_scroll),
+            scale,
+        };
+        self.fingers()
+            && avail.contains(p)
+            && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+            && !self.browsing()
+            && !self.prompting()
+            && !self.error_open()
+            && self.generate_list.is_none()
+            && !self.on_arranger(view.to_panel(p))
     }
 
     /// The menu's Zoom In and Zoom Out.

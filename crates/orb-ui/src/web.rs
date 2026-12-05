@@ -723,22 +723,30 @@ impl App {
 
 /// How long a finger stays still for the right button (seconds).
 const LONG_PRESS: f64 = 0.45;
+/// How long a finger's press waits for a second finger while the panel is zoomed in (seconds).
+const SECOND_FINGER: f64 = 0.08;
 /// How far a finger may move and still be a tap or a long press (points).
 const SLOP: f32 = 10.0;
+/// How far a finger may move in a tap, and between the two taps of a double tap (points); how
+/// long after the first a second tap makes it a double tap (seconds). A mouse: egui's 6 and 0.3.
+const TAP_DIST: f32 = 14.0;
+const DOUBLE_TAP: f64 = 0.45;
 
 /// A finger's press where the right button does something.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hold {
     None,
-    /// Held back: a tap (the release comes), a drag (the finger moves) or a long press.
+    /// Held back: a tap (the release comes), a drag (the finger moves), a second finger (a
+    /// scroll) or, where a right click does something (`long`), a long press.
     Waiting {
         pos: egui::Pos2,
         t0: f64,
         modifiers: egui::Modifiers,
+        long: bool,
     },
-    /// The long press is the right button, until the finger is lifted.
-    Right,
-    /// Two fingers scroll: the held press is dropped, and its release.
+    /// The held press is dropped, and the finger's release: two fingers scroll, or the long
+    /// press was a right click (its menu opens while the finger is still down, as in a phone's
+    /// apps).
     Dropped,
 }
 
@@ -783,6 +791,17 @@ impl App {
         use egui::{Event, PointerButton};
         let now = raw.time.unwrap_or(0.0);
         self.web.fingers = touch_two();
+        // a finger's two taps are farther apart and slower than a mouse's double click
+        let touch = touch_active();
+        ctx.options_mut(|o| {
+            let (dist, delay) = if touch {
+                (TAP_DIST, DOUBLE_TAP)
+            } else {
+                (6.0, 0.3)
+            };
+            o.input_options.max_click_dist = dist;
+            o.input_options.max_double_click_delay = delay;
+        });
         // a second finger: a scroll, so the first finger's press (not given yet) never comes
         if matches!(self.web.hold, Hold::Waiting { .. }) && self.web.fingers {
             self.web.hold = Hold::Dropped;
@@ -806,11 +825,14 @@ impl App {
                         pressed: true,
                         modifiers,
                     },
-                ) if touch_active() && self.right_place(pos) => {
+                ) if touch_active() && (self.zoom_in || self.right_place(pos)) => {
+                    // zoomed in, two fingers scroll the panel: any press waits a moment for a
+                    // second finger (the controls under the first one stay as they are)
                     self.web.hold = Hold::Waiting {
                         pos,
                         t0: now,
                         modifiers,
+                        long: self.right_place(pos),
                     };
                 }
                 (Hold::Waiting { pos, modifiers, .. }, Event::PointerMoved(p)) => {
@@ -832,27 +854,38 @@ impl App {
                     out.push(e);
                     self.web.hold = Hold::None;
                 }
-                (
-                    Hold::Right,
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: false,
-                        modifiers,
-                    },
-                ) => {
-                    out.push(button(pos, true, false, modifiers));
-                    self.web.hold = Hold::None;
-                }
                 (_, e) => out.push(e),
             }
         }
-        if let Hold::Waiting { pos, t0, modifiers } = self.web.hold {
+        if let Hold::Waiting {
+            pos,
+            t0,
+            modifiers,
+            long: false,
+        } = self.web.hold
+        {
+            let left = t0 + SECOND_FINGER - now;
+            if left <= 0.0 {
+                out.push(Event::PointerMoved(pos));
+                out.push(button(pos, false, true, modifiers));
+                self.web.hold = Hold::None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            }
+        }
+        if let Hold::Waiting {
+            pos,
+            t0,
+            modifiers,
+            long: true,
+        } = self.web.hold
+        {
             let left = t0 + LONG_PRESS - now;
             if left <= 0.0 {
                 out.push(Event::PointerMoved(pos));
                 out.push(button(pos, true, true, modifiers));
-                self.web.hold = Hold::Right;
+                out.push(button(pos, true, false, modifiers));
+                self.web.hold = Hold::Dropped;
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
             }
