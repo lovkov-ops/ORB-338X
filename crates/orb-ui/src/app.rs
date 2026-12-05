@@ -71,30 +71,49 @@ const ZOOM_BAR: f32 = 18.0;
 impl App {
     /// Zoom In's view: the panel as wide as the window less the scroll bar, scrolled by a drag
     /// of the bar (or a press on it) or by the mouse wheel over the panel. A window wide
-    /// enough to show the whole panel at that width shows it as Zoom Out.
+    /// enough to show the whole panel at that width shows it as Zoom Out. A window held upright
+    /// (this fork: one the panel as wide as it leaves room under): the panel as high as the
+    /// window less the bar, at the bottom, scrolled sideways.
     fn zoomed_view(&mut self, ui: &mut Ui, avail: Rect) -> View {
         let ppp = ui.ctx().pixels_per_point();
-        let scale = (avail.width() - ZOOM_BAR).max(1.0) / PANEL_W;
-        let h = PANEL_H * scale;
-        let room = h - avail.height();
+        let side = Self::zoom_sideways(avail);
+        // the device turned: from the start along the other way
+        if side != std::mem::replace(&mut self.zoom_side, side) {
+            self.zoom_scroll = 0.0;
+        }
+        let scale = Self::zoom_scale(avail);
+        let (len, shown) = if side {
+            (PANEL_W * scale, avail.width())
+        } else {
+            (PANEL_H * scale, avail.height())
+        };
+        let room = len - shown;
         if room <= 0.0 {
             self.zoom_scroll = 0.0;
             return View::fit(avail, ppp);
         }
-        let track = Rect::from_min_max(Pos2::new(avail.max.x - ZOOM_BAR, avail.min.y), avail.max);
-        let thumb_h = (track.height() * avail.height() / h).clamp(32.0, track.height());
-        let travel = (track.height() - thumb_h).max(1.0);
+        let track = if side {
+            Rect::from_min_max(Pos2::new(avail.min.x, avail.max.y - ZOOM_BAR), avail.max)
+        } else {
+            Rect::from_min_max(Pos2::new(avail.max.x - ZOOM_BAR, avail.min.y), avail.max)
+        };
+        // along the bar: its length, and a point's or a move's part of it
+        let along = |v: Vec2| if side { v.x } else { v.y };
+        let track_len = along(track.size());
+        let track_min = along(track.min.to_vec2());
+        let thumb_len = (track_len * shown / len).clamp(32.0, track_len);
+        let travel = (track_len - thumb_len).max(1.0);
         let r = ui.interact(
             track,
             egui::Id::unique("orb_zoom_bar"),
             Sense::click_and_drag(),
         );
         if r.dragged() {
-            self.zoom_scroll += r.drag_delta().y * room / travel;
+            self.zoom_scroll += along(r.drag_delta()) * room / travel;
         } else if r.clicked()
             && let Some(p) = r.interact_pointer_pos()
         {
-            self.zoom_scroll = (p.y - track.min.y - thumb_h / 2.0) / travel * room;
+            self.zoom_scroll = (along(p.to_vec2()) - track_min - thumb_len / 2.0) / travel * room;
         }
         // the wheel, unless a window, a list or the arranger takes it
         let free = !self.browsing()
@@ -107,29 +126,60 @@ impl App {
             // two fingers move the panel with them, at once (their scroll ends with their
             // release, where the pointer leaves)
             let wheel = |e: &egui::Event| match e {
-                egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                egui::Event::MouseWheel { delta, .. } => Some(along(*delta)),
                 _ => None,
             };
             self.zoom_scroll -= ui.input(|i| i.raw.events.iter().filter_map(wheel).sum::<f32>());
         } else if !self.fingers() && (free || r.hovered()) && ui.rect_contains_pointer(avail) {
-            self.zoom_scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+            // sideways a mouse's wheel turned either way moves the panel
+            let d = ui.input(|i| i.smooth_scroll_delta);
+            self.zoom_scroll -= if side { d.x + d.y } else { d.y };
         }
         self.zoom_scroll = self.zoom_scroll.clamp(0.0, room);
-        let thumb = Rect::from_min_size(
-            Pos2::new(
-                track.min.x + 3.0,
-                track.min.y + self.zoom_scroll / room * travel,
-            ),
-            Vec2::new(ZOOM_BAR - 6.0, thumb_h),
-        );
+        let at = track_min + self.zoom_scroll / room * travel;
+        let thumb = if side {
+            Rect::from_min_size(
+                Pos2::new(at, track.min.y + 3.0),
+                Vec2::new(thumb_len, ZOOM_BAR - 6.0),
+            )
+        } else {
+            Rect::from_min_size(
+                Pos2::new(track.min.x + 3.0, at),
+                Vec2::new(ZOOM_BAR - 6.0, thumb_len),
+            )
+        };
         let painter = ui.painter();
         painter.rect_filled(track, 0.0, Color32::from_rgb(0x16, 0x16, 0x16));
         let lit = r.hovered() || r.dragged();
         let ink = if lit { 0x8a } else { 0x5c };
         painter.rect_filled(thumb, 4.0, Color32::from_gray(ink));
         View {
-            origin: Pos2::new(avail.min.x, avail.min.y - self.zoom_scroll).round_to_pixels(ppp),
+            origin: self.zoom_origin(avail).round_to_pixels(ppp),
             scale,
+        }
+    }
+
+    /// Whether Zoom In scrolls sideways: the window upright, the panel as wide as it leaves room
+    /// under it.
+    fn zoom_sideways(avail: Rect) -> bool {
+        PANEL_H * (avail.width() - ZOOM_BAR).max(1.0) / PANEL_W < avail.height()
+    }
+
+    /// Zoom In's scale: the panel as wide as the window less the bar, or upright as high.
+    fn zoom_scale(avail: Rect) -> f32 {
+        if Self::zoom_sideways(avail) {
+            (avail.height() - ZOOM_BAR).max(1.0) / PANEL_H
+        } else {
+            (avail.width() - ZOOM_BAR).max(1.0) / PANEL_W
+        }
+    }
+
+    /// Zoom In's panel origin, scrolled down or (upright) sideways.
+    fn zoom_origin(&self, avail: Rect) -> Pos2 {
+        if Self::zoom_sideways(avail) {
+            Pos2::new(avail.min.x - self.zoom_scroll, avail.min.y)
+        } else {
+            Pos2::new(avail.min.x, avail.min.y - self.zoom_scroll)
         }
     }
 
@@ -148,7 +198,7 @@ impl App {
             return false;
         };
         let view = View {
-            origin: Pos2::new(avail.min.x, avail.min.y - self.zoom_scroll),
+            origin: self.zoom_origin(avail),
             scale,
         };
         self.fingers()
@@ -272,6 +322,8 @@ pub struct App {
     /// how far it is scrolled (points).
     pub(crate) zoom_in: bool,
     pub(crate) zoom_scroll: f32,
+    /// Whether Zoom In scrolled sideways at the last frame (this fork: the window upright).
+    zoom_side: bool,
     pub(crate) mod_list: Option<Result<Vec<ModEntry>, String>>,
     /// The drum machines' own kits (this fork's KIT menu, kit_menu.rs).
     pub(crate) machine_kit: [Option<orb_cli::mods::Kit>; 2],
@@ -398,6 +450,7 @@ impl App {
             export: None,
             zoom_in: false,
             zoom_scroll: 0.0,
+            zoom_side: false,
             mod_list: None,
             machine_kit: [None, None],
             voice_mix_seen: Default::default(),
@@ -656,6 +709,34 @@ impl FrameStats {
             ..Self::default()
         };
         Some(line)
+    }
+}
+
+/// (this fork) Zoom In down a window held sideways and along one held upright.
+#[cfg(test)]
+mod zoom_tests {
+    use super::{App, PANEL_H, PANEL_W, ZOOM_BAR};
+    use eframe::egui::{Pos2, Rect, Vec2};
+
+    fn window(w: f32, h: f32) -> Rect {
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))
+    }
+
+    #[test]
+    fn a_wide_window_scrolls_down_and_an_upright_one_sideways() {
+        // a laptop's: as wide as the window less the bar, scrolled down
+        let wide = window(1280.0, 720.0);
+        assert!(!App::zoom_sideways(wide));
+        assert_eq!(App::zoom_scale(wide), (1280.0 - ZOOM_BAR) / PANEL_W);
+        // a phone's held upright: as high as the window less the bar, scrolled sideways
+        let phone = window(390.0, 800.0);
+        assert!(App::zoom_sideways(phone));
+        let s = App::zoom_scale(phone);
+        assert_eq!(s, (800.0 - ZOOM_BAR) / PANEL_H);
+        assert!(PANEL_W * s > 2.0 * 390.0);
+        // a tablet's upright, and on its side
+        assert!(App::zoom_sideways(window(820.0, 1180.0)));
+        assert!(!App::zoom_sideways(window(1180.0, 820.0)));
     }
 }
 

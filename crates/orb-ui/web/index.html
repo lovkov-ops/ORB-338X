@@ -35,16 +35,6 @@
     color: #bbb; font: 15px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
     text-align: center; padding: 2em; white-space: pre-wrap; pointer-events: none;
   }
-  /* a phone or a tablet held upright: the panel is for landscape */
-  #rotate {
-    position: fixed; inset: 0; display: none; flex-direction: column; gap: 18px;
-    align-items: center; justify-content: center; background: #1c1c1c; color: #ddd;
-    font: 17px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; text-align: center;
-    padding: 2em; z-index: 10;
-  }
-  #rotate svg { width: 72px; height: 72px; animation: orb-turn 2.4s ease-in-out infinite; }
-  @keyframes orb-turn { 0%, 30% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
-  @media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
   /* Safari on an iPhone or iPad blurs the page's top edge under its bar (iOS 26): an empty
      strip there, so the app's menu stays sharp */
   html.ios-edge #orb { top: 24px; height: calc(100% - 24px); }
@@ -61,18 +51,5 @@
 <body>
 <canvas id="orb"></canvas>
 <div id="note">Loading ORB-338X…</div>
-<div id="rotate">
-  <svg viewBox="0 0 64 64" fill="none" stroke="#e8902c" stroke-width="3" stroke-linejoin="round">
-    <rect x="18" y="6" width="28" height="52" rx="5"/><line x1="28" y1="51" x2="36" y2="51"/>
-  </svg>
-  <div>Turn your device sideways<br>ORB-338X works in landscape</div>
-</div>
-<script>
-  // where the browser allows it (an installed app, full screen), landscape stays put
-  addEventListener('pointerdown', () => {
-    const o = screen.orientation;
-    if (o && o.lock) o.lock('landscape').catch(() => {});
-  }, { once: true, capture: true });
-</script>
 </body>
 </html>
