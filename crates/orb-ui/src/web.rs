@@ -170,6 +170,12 @@ extern "C" {
     fn files_download(name: &str, bytes: js_sys::Uint8Array);
     #[wasm_bindgen(js_namespace = orbFiles, js_name = canSaveAs)]
     fn files_can_save_as() -> bool;
+    #[wasm_bindgen(js_namespace = orbFiles, js_name = canOpen)]
+    fn files_can_open() -> bool;
+    #[wasm_bindgen(js_namespace = orbFiles, js_name = open)]
+    fn files_open() -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = orbFiles, js_name = keep)]
+    fn files_keep();
     #[wasm_bindgen(js_namespace = orbFiles, js_name = saveAs)]
     fn files_save_as(suggested: &str, rbs_first: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace = orbFiles, js_name = writeTo)]
@@ -224,6 +230,9 @@ thread_local! {
     /// The song "Save to Local Machine As..." put in a file of the computer (Chrome, Edge): its
     /// place on the disk and that file; each save of the song writes the file too.
     static LOCAL: RefCell<Option<(PathBuf, JsValue)>> = const { RefCell::new(None) };
+    /// The song the Open dialog of "Open from Local Machine..." gave (Chrome, Edge), on the disk,
+    /// and its file: once it is the open song, its saves write the file too (as `LOCAL`).
+    static OPENED: RefCell<Option<(PathBuf, JsValue)>> = const { RefCell::new(None) };
     /// The song "Save to Local Machine As..." is saving for a download (Safari, Firefox).
     static DOWNLOAD: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
@@ -443,7 +452,14 @@ pub fn pick(kind: Kind) {
         };
         let folder = kind == Kind::Folder;
         let multiple = kind != Kind::Songs;
-        let Ok(list) = JsFuture::from(files_pick("", multiple, folder)).await else {
+        let accept = exts.iter().map(|x| format!(".{x}")).collect::<Vec<_>>();
+        // a song: the browser's own Open dialog where it has one (its file can be saved again)
+        let promise = if kind == Kind::Songs && files_can_open() {
+            files_open()
+        } else {
+            files_pick(&accept.join(","), multiple, folder)
+        };
+        let Ok(list) = JsFuture::from(promise).await else {
             return;
         };
         let mut paths = Vec::new();
@@ -452,6 +468,7 @@ pub fn pick(kind: Kind) {
             let e = js_sys::Array::from(&e);
             let name = e.get(0).as_string().unwrap_or_default();
             let bytes = js_sys::Uint8Array::new(&e.get(1)).to_vec();
+            let handle = Some(e.get(2)).filter(|h| !h.is_undefined());
             let ext = Path::new(&name)
                 .extension()
                 .and_then(|x| x.to_str())
@@ -465,13 +482,15 @@ pub fn pick(kind: Kind) {
             match (ext, file) {
                 (Some(x), Some(f)) if exts.contains(&x.as_str()) => {
                     let p = Path::new(dir).join(f);
-                    // a file of the same name came: the computer's earlier file is not its
+                    // the Open dialog's file: Save writes it too; any other file of the same name
+                    // that came: the computer's earlier file is not its
                     LOCAL.with(|l| {
                         let mut l = l.borrow_mut();
                         if l.as_ref().is_some_and(|(q, _)| *q == p) {
                             *l = None;
                         }
                     });
+                    OPENED.with(|o| *o.borrow_mut() = handle.map(|h| (p.clone(), h)));
                     match orb_fs::write(&p, &bytes) {
                         Ok(()) => paths.push(p),
                         Err(e) => skipped.push(format!("{name}: {e}")),
@@ -510,9 +529,12 @@ pub fn deliver_export(path: &Path) {
 
 // ---- "Save to Local Machine As..." ---------------------------------------------------
 
-/// A song saved to `path` with `bytes`: when "Save to Local Machine As..." chose a file of the
-/// computer for it, the bytes go there too (or to the downloads); the status line then.
+/// A song saved to `path` with `bytes`: when "Save to Local Machine As..." (or the Open dialog
+/// of "Open from Local Machine...") chose a file of the computer for it, the bytes go there too
+/// (or to the downloads); the status line then. A song only in the browser's disk says so: a
+/// clearing of the site's data takes it.
 pub(crate) fn saved(path: &Path, bytes: &[u8]) -> Option<String> {
+    files_keep();
     let name = path
         .file_name()
         .map_or_else(|| "ORB-338X".into(), |n| n.to_string_lossy().into_owned());
@@ -526,7 +548,15 @@ pub(crate) fn saved(path: &Path, bytes: &[u8]) -> Option<String> {
             .as_ref()
             .filter(|(p, _)| p == path)
             .map(|(_, h)| h.clone())
-    })?;
+    });
+    let Some(handle) = handle else {
+        // a connected folder's song goes to the computer folder as ever
+        return (!path.starts_with(COMPUTER)).then(|| {
+            format!(
+                "Saved {name} in this browser only (a copy: File > Save to Local Machine As...)"
+            )
+        });
+    };
     let promise = files_write_to(&handle, js_sys::Uint8Array::from(bytes));
     let failed = name.clone();
     wasm_bindgen_futures::spawn_local(async move {
@@ -988,6 +1018,16 @@ impl App {
                 Event::Fail(m) => self.fail(m),
             }
         }
+        // the Open dialog's song is open (perhaps after a question): its file is the song's
+        OPENED.with(|o| {
+            let mut o = o.borrow_mut();
+            if o.as_ref()
+                .is_some_and(|(p, _)| self.doc.path.as_deref() == Some(p))
+            {
+                let file = o.take();
+                LOCAL.with(|l| *l.borrow_mut() = file);
+            }
+        });
         // another song open: the computer's file is no longer the song's
         LOCAL.with(|l| {
             let mut l = l.borrow_mut();

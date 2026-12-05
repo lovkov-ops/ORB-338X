@@ -271,10 +271,14 @@
     // the files the user picks, as [name, Uint8Array]; [] when the picker is cancelled
     // with `folder`, a whole folder: each name is its path in the folder ("Songs/a.rbs")
     pick: function (accept, multiple, folder) {
+      // a phone's or a tablet's picker greys out files of extensions it does not know (iOS) or
+      // ignores the filter (Android): there it lists every file, and the app skips the rest
+      const phone = /iPad|iPhone|iPod|Android/.test(navigator.userAgent)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
       return new Promise((resolve) => {
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = accept;
+        if (!phone) input.accept = accept;
         input.multiple = multiple;
         if (folder) input.webkitdirectory = true;
         input.style.display = 'none';
@@ -297,6 +301,32 @@
         input.click();
       });
     },
+    // the browser's own Open dialog (Chrome, Edge): only songs, in the folder the Save dialog
+    // used last (one id: the browser keeps it for this site); [[name, Uint8Array, handle]], []
+    // when cancelled
+    canOpen: function () { return typeof window.showOpenFilePicker === 'function'; },
+    open: async function () {
+      try {
+        const [h] = await window.showOpenFilePicker({
+          id: 'orb-save',
+          types: [{ description: 'Songs (.rbs, .rbsx)', accept: { 'application/octet-stream': ['.rbs', '.rbsx'] } }],
+          excludeAcceptAllOption: true,
+          multiple: false,
+        });
+        const f = await h.getFile();
+        return [[f.name, new Uint8Array(await f.arrayBuffer()), h]];
+      } catch (e) {
+        if (e && e.name === 'AbortError') return [];
+        throw e;
+      }
+    },
+    // the browser keeps the app's files (its disk, the songs saved in it) when it needs room
+    keep: function () {
+      const s = navigator.storage;
+      if (window.orbKept || !s || !s.persist) return;
+      window.orbKept = true;
+      s.persisted().then((p) => p || s.persist()).catch(() => {});
+    },
     // the browser's own Save dialog (Chrome, Edge): { name, handle }; null when cancelled
     canSaveAs: function () { return typeof window.showSaveFilePicker === 'function'; },
     saveAs: async function (suggested, rbsFirst) {
@@ -318,6 +348,12 @@
     },
     // the bytes into the file the Save dialog chose
     writeTo: async function (handle, bytes) {
+      // a file the Open dialog gave may be read only so far: the browser asks once
+      const rw = { mode: 'readwrite' };
+      if (handle.queryPermission && (await handle.queryPermission(rw)) !== 'granted'
+        && (await handle.requestPermission(rw)) !== 'granted') {
+        throw new Error('the browser was not allowed to write it');
+      }
       const w = await handle.createWritable();
       await w.write(bytes);
       await w.close();
