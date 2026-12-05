@@ -361,10 +361,8 @@ pub struct App {
     /// UNDO and REDO steps: the pattern number and its steps (generate.rs).
     pub(crate) generated: [bool; 2],
     pub(crate) gen_undo: [Vec<(u8, [crate::model::Step303; 16])>; 2],
-    /// This fork: the arranger's view, and whether the song is a new one (its first arranging
-    /// empties it, arranger.rs).
+    /// This fork: the arranger's view (arranger.rs).
     pub(crate) arranger: crate::arranger::Arranger,
-    pub(crate) fresh_song: bool,
     /// This fork: the Edit menu's Undo and Redo (undo.rs).
     pub undo: crate::undo::History,
     pub(crate) gen_redo: [Vec<(u8, [crate::model::Step303; 16])>; 2],
@@ -470,7 +468,6 @@ impl App {
             generated: [false; 2],
             gen_undo: [Vec::new(), Vec::new()],
             arranger: Default::default(),
-            fresh_song: false,
             undo: Default::default(),
             gen_redo: [Vec::new(), Vec::new()],
             lfo_mode: [[crate::lfo::Mode::default(); 5]; 2],

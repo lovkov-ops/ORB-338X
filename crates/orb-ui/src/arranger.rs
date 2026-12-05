@@ -354,8 +354,10 @@ pub struct Arranger {
 
 impl App {
     /// The mode switch's places (this fork): 0 pattern, 1 song, 2 the arranger. The arranger's
-    /// first opening on a new song that has no recorded changes empties its bars; any other
-    /// song keeps them.
+    /// first opening on a song whose machines' tracks have nothing after its start empties its
+    /// bars (they would hold the start's pattern to the last bar a song can have): a new song's,
+    /// the app's start's, an autosaved or saved one never arranged, a ReBirth song made in
+    /// pattern mode. A song with bars of its own keeps them.
     pub fn set_mode(&mut self, pos: u8) {
         let song = self.panel.transport.song_mode;
         if pos == 0 {
@@ -371,7 +373,7 @@ impl App {
             && !link.arranged()
         {
             link.forward(&mut self.panel);
-            let empty = self.fresh_song && link.untouched();
+            let empty = link.untouched();
             let cells: &[u8] = if empty { &[EMPTY; ARRANGE_BARS] } else { &[] };
             for row in 0..4 {
                 link.arrange(row, 0, cells);

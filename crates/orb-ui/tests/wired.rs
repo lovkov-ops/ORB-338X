@@ -2348,6 +2348,28 @@ fn the_arranger_opens_empty_on_a_new_song() {
     for r in 0..4 {
         assert!(h.app.panel.toggle_on(&format!("pattern{}.on", r + 1)));
     }
+    // the app's start's song (no File > New), and a new song saved and opened again (the web
+    // app's autosave): empty too
+    let mut h = Harness::new();
+    h.click_mode(2);
+    h.calls(2);
+    for r in 0..4 {
+        assert_eq!(h.cells(r, 999), [EMPTY; 999], "the start's");
+    }
+    let dir = std::env::temp_dir().join(format!("orb-arr-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("never arranged.rbsx");
+    let mut h = Harness::new_song();
+    h.app.save_to(&path);
+    assert!(!h.app.doc.modified, "saved");
+    let mut h2 = Harness::with_song(path.to_str().unwrap());
+    h2.click_mode(2);
+    h2.calls(2);
+    for r in 0..4 {
+        assert_eq!(h2.cells(r, 999), [EMPTY; 999], "a saved one's");
+        assert_eq!(h2.engine_cells(r, 999), [EMPTY; 999]);
+    }
+    std::fs::remove_dir_all(&dir).ok();
     // a song with bars of its own keeps them
     let mut h = Harness::with_song("tests/songs/shipped/Calm.rbs");
     let was: Vec<_> = (0..4).map(|r| h.cells(r, 999)).collect();

@@ -611,7 +611,6 @@ impl App {
             kit,
         };
         self.events_seen = 0;
-        self.fresh_song = false;
         self.arranger = Default::default();
         self.panel.transport.start = None;
     }
@@ -661,7 +660,6 @@ impl App {
             Kit::Standard,
         );
         self.set_gen_state(Default::default());
-        self.fresh_song = true;
     }
 
     /// File > New: with unsaved changes first asks what to do with them.
