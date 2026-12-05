@@ -6,6 +6,11 @@
 //! the cell alone (it is outlined). A press beside it and Escape close it. (A Mac's Ctrl click,
 //! which is a right click there, chooses one more cell instead: arranger.rs.)
 //!
+//! SELECT MULTIPLE (this fork; a touch screen has no Shift) closes it and the cell's green outline
+//! blinks: a press on another cell of its row chooses the cells from the one to the other, and
+//! the menu opens again for them with only CUT, COPY, PASTE and DELETE (the rest gray). A press on
+//! another row, beside the cells, or Escape stops it (the scrollbars still scroll).
+//!
 //! Under them, SET LOOP START and SET LOOP END (this fork) put the loop's start at the bar's
 //! beginning or its end at the bar's end; when that would cross the other side, that one goes too,
 //! a bar left between. On an effect's or the master's cell the menu has only these two.
@@ -43,8 +48,9 @@ const LAST_Y: f32 = LINE_Y + 4.0;
 const H: f32 = LAST_Y + ITEM_DY + ITEM_Y + 1.0;
 /// Its height without PATTERN EDIT.
 const SHORT_H: f32 = 2.0 * ITEM_Y + 4.0 * ITEM_DY;
-/// The cells' menu: the second line, the loop's items' first top, its height.
-const LINE2_Y: f32 = LAST_Y + ITEM_DY + 3.0;
+/// The cells' menu: the second line (under PATTERN EDIT and SELECT MULTIPLE), the loop's items'
+/// first top, its height.
+const LINE2_Y: f32 = LAST_Y + 2.0 * ITEM_DY + 3.0;
 const LOOP_Y: f32 = LINE2_Y + 4.0;
 const CELLS_H: f32 = LOOP_Y + 2.0 * ITEM_DY + ITEM_Y;
 /// The menu with only the loop's items.
@@ -64,17 +70,19 @@ pub enum Item {
     Paste,
     Delete,
     PatternEdit,
+    SelectMultiple,
     LoopStart,
     LoopEnd,
 }
 
 impl Item {
-    pub const ALL: [Item; 7] = [
+    pub const ALL: [Item; 8] = [
         Item::Cut,
         Item::Copy,
         Item::Paste,
         Item::Delete,
         Item::PatternEdit,
+        Item::SelectMultiple,
         Item::LoopStart,
         Item::LoopEnd,
     ];
@@ -87,6 +95,7 @@ impl Item {
             Item::Paste => "Paste",
             Item::Delete => "Delete",
             Item::PatternEdit => "Pattern Edit",
+            Item::SelectMultiple => "Select Multiple",
             Item::LoopStart => "Set Loop Start",
             Item::LoopEnd => "Set Loop End",
         }
@@ -104,6 +113,8 @@ pub struct CellMenu {
     pub pattern: Option<(u8, (f32, f32, f32, f32))>,
     /// It is of PATTERN EDIT's window.
     pub(crate) in_notes: bool,
+    /// It is of the cells SELECT MULTIPLE chose: only CUT, COPY, PASTE and DELETE do something.
+    pub(crate) multiple: bool,
 }
 
 impl CellMenu {
@@ -114,7 +125,7 @@ impl CellMenu {
         } else if self.pattern.is_some() {
             &Item::ALL[..5]
         } else if self.loop_only() {
-            &Item::ALL[5..]
+            &Item::ALL[6..]
         } else {
             &Item::ALL
         }
@@ -143,6 +154,7 @@ impl CellMenu {
         let first = |at: f32, of: Item| at + ITEM_DY * (item as usize - of as usize) as f32;
         match item {
             Item::PatternEdit => LAST_Y,
+            Item::SelectMultiple => LAST_Y + ITEM_DY,
             Item::LoopStart | Item::LoopEnd if self.loop_only() => first(ITEM_Y, Item::LoopStart),
             Item::LoopStart | Item::LoopEnd => first(LOOP_Y, Item::LoopStart),
             _ => first(ITEM_Y, Item::Cut),
@@ -204,6 +216,7 @@ impl App {
     pub fn open_cell_menu(&mut self, row: usize, bar: usize, at: Pos2) {
         // a click's picker still to open is open for it
         self.pick_now();
+        self.stop_select();
         let bars = match self.chosen_cells() {
             Some((r, bars)) if r == row && bars.contains(&bar) => bars,
             _ => vec![bar],
@@ -215,6 +228,29 @@ impl App {
             bar,
             pattern: None,
             in_notes: false,
+            multiple: false,
+        };
+        m.at = menu_at(at, m.height());
+        self.cell_menu = Some(m);
+    }
+
+    /// Opens the menu of the cells `bars` of row `row` that SELECT MULTIPLE chose, the last
+    /// pressed `bar`, at a panel point.
+    pub(crate) fn open_multiple_menu(
+        &mut self,
+        row: usize,
+        bars: Vec<usize>,
+        bar: usize,
+        at: Pos2,
+    ) {
+        let mut m = CellMenu {
+            at: (0.0, 0.0),
+            row,
+            bars,
+            bar,
+            pattern: None,
+            in_notes: false,
+            multiple: true,
         };
         m.at = menu_at(at, m.height());
         self.cell_menu = Some(m);
@@ -235,6 +271,7 @@ impl App {
             bar: 0,
             pattern: Some((pattern, button)),
             in_notes: false,
+            multiple: false,
         });
     }
 
@@ -265,7 +302,10 @@ impl App {
         let Some(m) = (self.cell_menu.as_ref()).filter(|m| m.items().contains(&item)) else {
             return false;
         };
-        if let Item::LoopStart | Item::LoopEnd = item {
+        if m.multiple && !matches!(item, Item::Cut | Item::Copy | Item::Paste | Item::Delete) {
+            return false;
+        }
+        if let Item::LoopStart | Item::LoopEnd | Item::SelectMultiple = item {
             return true;
         }
         if m.pattern.is_some() {
@@ -279,7 +319,7 @@ impl App {
             Item::Cut | Item::Copy | Item::Delete => m.bars.iter().any(|b| cell(b) != EMPTY),
             Item::Paste => self.cell_clip.as_ref().is_some_and(|c| c.row == m.row),
             Item::PatternEdit => cell(&m.bar) != EMPTY,
-            Item::LoopStart | Item::LoopEnd => true,
+            Item::LoopStart | Item::LoopEnd | Item::SelectMultiple => true,
         }
     }
 
@@ -295,6 +335,10 @@ impl App {
             self.loop_at_bar(item == Item::LoopEnd, m.bar);
             return;
         }
+        if item == Item::SelectMultiple {
+            self.start_select(m.row, m.bar);
+            return;
+        }
         if let Some((p, _)) = m.pattern {
             match item {
                 Item::Cut => self.pattern_copy_at(m.row, p, true),
@@ -307,7 +351,7 @@ impl App {
                     }
                     self.open_notes(m.row, None, p);
                 }
-                Item::LoopStart | Item::LoopEnd => {}
+                Item::SelectMultiple | Item::LoopStart | Item::LoopEnd => {}
             }
             return;
         }
@@ -321,7 +365,7 @@ impl App {
                     self.open_notes(m.row, Some(m.bar), p);
                 }
             }
-            Item::LoopStart | Item::LoopEnd => {}
+            Item::SelectMultiple | Item::LoopStart | Item::LoopEnd => {}
         }
     }
 

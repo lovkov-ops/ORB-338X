@@ -313,6 +313,9 @@ pub struct Arranger {
     cell_marks: Option<CellMarks>,
     /// The end of a pattern the pointer is at, or drags: its row and bar.
     pub arrow: Option<(usize, usize, End)>,
+    /// SELECT MULTIPLE's first cell (row, bar), blinking until a press on another cell of its row
+    /// (cell_menu.rs); whether it takes presses yet (not the one that chose it).
+    select_from: Option<(usize, usize, bool)>,
     /// The cell (or a lane's bar) clicked last and when, for a double click.
     clicked: Option<(usize, usize, f64)>,
     /// Whether that click's picker is still to open: a double click's time after it, when no
@@ -562,6 +565,41 @@ impl App {
         };
         let on = on(AREA) || self.picker_rect().is_some_and(on);
         (self.arranging() && on) || self.on_cell_menu(p) || self.on_notes(p)
+    }
+
+    /// SELECT MULTIPLE (cell_menu.rs): cell (`row`, `bar`) blinks, the first of the cells to
+    /// choose; the picker closes.
+    pub(crate) fn start_select(&mut self, row: usize, bar: usize) {
+        self.arranger.pick = None;
+        self.arranger.more.clear();
+        self.arranger.select_from = Some((row, bar, false));
+    }
+
+    /// SELECT MULTIPLE stops (another menu opens).
+    pub(crate) fn stop_select(&mut self) {
+        self.arranger.select_from = None;
+    }
+
+    /// A press at `p` (`here`: on the arranger) while SELECT MULTIPLE waits: on a cell of its row
+    /// the cells from the first to it are chosen and their menu opens; a scrollbar scrolls; any
+    /// other press stops it.
+    fn select_to(&mut self, p: Pos2, here: bool) {
+        let Some((row, first, _)) = self.arranger.select_from else {
+            return;
+        };
+        if here && let Some(grab @ (Grab::Bars(_) | Grab::Rows(_))) = self.grab_at(p, false, false)
+        {
+            self.arranger.grab = Some(grab);
+            return;
+        }
+        self.arranger.select_from = None;
+        match self.grid_cell(p).filter(|_| here) {
+            Some((r, bar)) if r == row => {
+                let bars = (first.min(bar)..=first.max(bar)).collect();
+                self.open_multiple_menu(row, bars, bar, p);
+            }
+            _ => {}
+        }
     }
 
     /// The first bar shown and how many are.
@@ -983,9 +1021,13 @@ impl App {
         if self.browsing() || self.prompting() || self.error_open() {
             self.arranger.pick = None;
         }
+        if self.browsing() || self.prompting() || self.error_open() {
+            self.arranger.select_from = None;
+        }
         if !self.arranging() {
             self.arranger.pick = None;
             self.arranger.grab = None;
+            self.arranger.select_from = None;
             return;
         }
         self.follow_position();
@@ -1048,8 +1090,20 @@ impl App {
             egui::Id::unique("orb_arranger"),
             Sense::click_and_drag(),
         );
+        if self.arranger.zoom.is_some()
+            || self.arranger.select_from.is_some()
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.arranger.select_from = None;
+        }
         self.arranger_input(ui, view, &r, now);
         self.arranger_wheel(ui, view, &r);
+        // SELECT MULTIPLE's cell blinks; from the next frame on a press ends it
+        if let Some((_, _, armed)) = &mut self.arranger.select_from {
+            *armed = true;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(BLINK / 2.0));
+        }
         let grid = self.arranger.zoom.is_none() && r.hovered();
         let over = r.hover_pos().map(|p| view.to_panel(p));
         let over = over.filter(|p| grid && p.y < bar_edges().0 && self.bracket_near(*p).is_some());
@@ -1153,6 +1207,8 @@ impl App {
                     } else if !pressed {
                         self.move_grab(p, now);
                         self.release(now);
+                    } else if self.arranger.select_from.is_some_and(|s| s.2) {
+                        self.select_to(p, here);
                     } else if let Some(grab) = self.press_cell_marks(p, here) {
                         self.arranger.grab = grab;
                     } else if let Some(grab) = self.press_marked(p, steps) {
@@ -2096,6 +2152,17 @@ impl App {
                     let color = if dark { WHITE } else { CHOSEN };
                     let stroke = Stroke::new((1.3 * k).max(1.5), color);
                     p.rect_stroke(rect, round(2.0), stroke, egui::StrokeKind::Inside);
+                    continue;
+                }
+                if self
+                    .arranger
+                    .select_from
+                    .is_some_and(|(r, b, _)| (r, b) == (row, bar))
+                {
+                    if self.blink_time % (2.0 * BLINK) >= BLINK {
+                        let stroke = Stroke::new((1.0 * k).max(1.2), CHOSEN);
+                        p.rect_stroke(rect, round(2.0), stroke, egui::StrokeKind::Inside);
+                    }
                     continue;
                 }
                 let pick = self.arranger.pick;

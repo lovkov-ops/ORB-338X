@@ -6946,6 +6946,62 @@ fn a_step_of_the_808_has_its_own_alternate_sound() {
     assert!(h.app.panel.pattern_own(2, sel + 1).is_empty());
 }
 
+/// (this fork) SELECT MULTIPLE closes the cells' menu; a press on another cell of the row chooses
+/// the cells from the one to the other and opens their menu, where only CUT, COPY, PASTE and
+/// DELETE do something. A press on another row's cell, or Escape, stops it.
+#[test]
+fn select_multiple_chooses_a_rows_cells() {
+    let mut h = Harness::new_song();
+    h.click_mode(2);
+    h.calls(2);
+    h.frame(vec![]);
+    h.app.arrange(0, 2, &[3, 4, 5, 6]);
+    h.frame(vec![]);
+    let select = |h: &mut Harness, bar: usize| {
+        h.right_click(0, bar);
+        assert!(h.app.cell_menu_usable(Item::SelectMultiple));
+        h.item(Item::SelectMultiple);
+        assert!(h.app.cell_menu().is_none());
+    };
+    select(&mut h, 5);
+    let p = h.cell(0, 2);
+    h.click_at(p);
+    h.frame(vec![]);
+    let m = h.app.cell_menu().unwrap();
+    assert_eq!((m.row, m.bars.clone()), (0, vec![2, 3, 4, 5]));
+    for i in Item::ALL {
+        let on = matches!(i, Item::Cut | Item::Copy | Item::Delete);
+        assert_eq!(
+            h.app.cell_menu_usable(i),
+            on,
+            "{i:?} (nothing copied: no Paste)"
+        );
+    }
+    h.item(Item::Delete);
+    assert!(h.app.cell_menu().is_none());
+    h.calls(2);
+    assert!(h.app.cells(0)[2..6].iter().all(|&c| c == EMPTY));
+    // another row's cell stops it, and Escape
+    h.app.arrange(0, 2, &[3, 4]);
+    h.frame(vec![]);
+    select(&mut h, 2);
+    let p = h.cell(1, 4);
+    h.click_at(p);
+    h.frame(vec![]);
+    assert!(h.app.cell_menu().is_none());
+    let p = h.cell(0, 3);
+    h.click_at(p);
+    h.frame(vec![]);
+    assert!(h.app.cell_menu().is_none(), "stopped");
+    h.key(egui::Key::Escape);
+    select(&mut h, 2);
+    h.key(egui::Key::Escape);
+    let p = h.cell(0, 3);
+    h.click_at(p);
+    h.frame(vec![]);
+    assert!(h.app.cell_menu().is_none(), "stopped by Escape");
+}
+
 /// (this fork) The cells' menu sets the loop's start at a bar's beginning and its end at its end;
 /// the other side goes too when it would be crossed. An effect's cell has a menu of only these
 /// two. Each is one step of Undo.
