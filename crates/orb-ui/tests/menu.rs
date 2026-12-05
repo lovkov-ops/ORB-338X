@@ -1321,7 +1321,8 @@ fn refresh_list_reads_the_mods_folder_again() {
     // mod, and open it again
     std::fs::copy(&msm2, folder.join("MSM2.rbm")).unwrap();
     let mut mods_at = None;
-    for x in (10..200).step_by(6) {
+    // (past Zoom In, this fork's)
+    for x in (10..320).step_by(6) {
         let p = Pos2::new(x as f32, MENU_H / 2.0);
         h.frame(vec![Event::PointerMoved(p)]);
         let down = |pressed| Event::PointerButton {
@@ -2350,7 +2351,8 @@ fn the_mod_info_window_shows_a_mod_files_facts() {
 #[test]
 fn the_mods_menu_has_an_info_item() {
     let mut h = Harness::with_menu();
-    for x in (10..200).step_by(6) {
+    // (past Zoom In, this fork's)
+    for x in (10..320).step_by(6) {
         let p = Pos2::new(x as f32, MENU_H / 2.0);
         h.frame(vec![Event::PointerMoved(p)]);
         let down = |pressed| Event::PointerButton {

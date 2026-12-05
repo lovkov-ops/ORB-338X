@@ -174,6 +174,10 @@ extern "C" {
     fn files_save_as(suggested: &str, rbs_first: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace = orbFiles, js_name = writeTo)]
     fn files_write_to(handle: &JsValue, bytes: js_sys::Uint8Array) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = orbTouch, js_name = isActive)]
+    pub(crate) fn touch_active() -> bool;
+    #[wasm_bindgen(js_namespace = orbTouch, js_name = isTwo)]
+    fn touch_two() -> bool;
     #[wasm_bindgen(js_namespace = orbDisk, js_name = supported)]
     fn disk_supported() -> bool;
     #[wasm_bindgen(js_namespace = orbDisk, js_name = choose)]
@@ -202,9 +206,9 @@ enum Event {
     Mounted(PathBuf, usize),
     /// The browser for a song, after the computer folder was read again.
     OpenSong,
-    /// "Save on Local Machine As...": the name the browser's Save dialog chose and its file.
+    /// "Save to Local Machine As...": the name the browser's Save dialog chose and its file.
     SaveLocal(String, JsValue),
-    /// "Save on Local Machine As...": the app's window for the name (the dialog failed).
+    /// "Save to Local Machine As...": the app's window for the name (the dialog failed).
     SaveAsWindow,
     /// An error for the message box.
     Fail(String),
@@ -217,10 +221,10 @@ thread_local! {
     static MOUNT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// The name of an earlier visit's computer folder the browser must ask for again.
     static ASK: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// The song "Save on Local Machine As..." put in a file of the computer (Chrome, Edge): its
+    /// The song "Save to Local Machine As..." put in a file of the computer (Chrome, Edge): its
     /// place on the disk and that file; each save of the song writes the file too.
     static LOCAL: RefCell<Option<(PathBuf, JsValue)>> = const { RefCell::new(None) };
-    /// The song "Save on Local Machine As..." is saving for a download (Safari, Firefox).
+    /// The song "Save to Local Machine As..." is saving for a download (Safari, Firefox).
     static DOWNLOAD: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
@@ -504,9 +508,9 @@ pub fn deliver_export(path: &Path) {
     let _ = orb_fs::remove_file(path);
 }
 
-// ---- "Save on Local Machine As..." ---------------------------------------------------
+// ---- "Save to Local Machine As..." ---------------------------------------------------
 
-/// A song saved to `path` with `bytes`: when "Save on Local Machine As..." chose a file of the
+/// A song saved to `path` with `bytes`: when "Save to Local Machine As..." chose a file of the
 /// computer for it, the bytes go there too (or to the downloads); the status line then.
 pub(crate) fn saved(path: &Path, bytes: &[u8]) -> Option<String> {
     let name = path
@@ -536,7 +540,7 @@ pub(crate) fn saved(path: &Path, bytes: &[u8]) -> Option<String> {
     Some(format!("Saved {name} on the computer"))
 }
 
-/// The app's window for "Save on Local Machine As..." where the browser has no Save dialog of
+/// The app's window for "Save to Local Machine As..." where the browser has no Save dialog of
 /// its own (Safari, Firefox): the song's name and format; the song goes to the downloads.
 pub(crate) struct SaveAs {
     name: String,
@@ -567,7 +571,7 @@ impl App {
         (stem, rbs)
     }
 
-    /// File > "Save on Local Machine As...": the browser's own Save dialog where it has one
+    /// File > "Save to Local Machine As...": the browser's own Save dialog where it has one
     /// (Chrome, Edge), else the app's window for the name (Safari, Firefox: a download).
     pub(crate) fn save_local_as(&mut self) {
         if !files_can_save_as() {
@@ -597,7 +601,7 @@ impl App {
         });
     }
 
-    /// Opens the app's window of "Save on Local Machine As..." on the song's name.
+    /// Opens the app's window of "Save to Local Machine As..." on the song's name.
     fn save_local_as_window(&mut self) {
         let (name, rbs) = self.local_name();
         self.web.save_as = Some(SaveAs {
@@ -631,12 +635,12 @@ impl App {
         DOWNLOAD.with(|d| d.borrow_mut().take());
     }
 
-    /// Whether the window of "Save on Local Machine As..." is open.
+    /// Whether the window of "Save to Local Machine As..." is open.
     pub(crate) fn web_saving(&self) -> bool {
         self.web.save_as.is_some()
     }
 
-    /// Draws the window of "Save on Local Machine As..." (Safari, Firefox): Enter saves,
+    /// Draws the window of "Save to Local Machine As..." (Safari, Firefox): Enter saves,
     /// Escape cancels.
     pub(crate) fn save_as_ui(&mut self, ctx: &egui::Context) {
         use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
@@ -657,7 +661,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.label(
-                    RichText::new("Save on Local Machine As")
+                    RichText::new("Save to Local Machine As")
                         .color(INK)
                         .strong()
                         .size(15.0),
@@ -715,6 +719,148 @@ impl App {
     }
 }
 
+// ---- a long press: the right button ---------------------------------------------------
+
+/// How long a finger stays still for the right button (seconds).
+const LONG_PRESS: f64 = 0.45;
+/// How far a finger may move and still be a tap or a long press (points).
+const SLOP: f32 = 10.0;
+
+/// A finger's press where the right button does something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hold {
+    None,
+    /// Held back: a tap (the release comes), a drag (the finger moves) or a long press.
+    Waiting {
+        pos: egui::Pos2,
+        t0: f64,
+        modifiers: egui::Modifiers,
+    },
+    /// The long press is the right button, until the finger is lifted.
+    Right,
+    /// Two fingers scroll: the held press is dropped, and its release.
+    Dropped,
+}
+
+fn button(pos: egui::Pos2, right: bool, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+    let button = if right {
+        egui::PointerButton::Secondary
+    } else {
+        egui::PointerButton::Primary
+    };
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers,
+    }
+}
+
+impl App {
+    /// Whether a right press at the screen's point `pos` does something: on a pattern button
+    /// (its menu, PATTERN EDIT), on the arranger's cells and steps, in PATTERN EDIT's window.
+    fn right_place(&self, pos: egui::Pos2) -> bool {
+        let Some(view) = self.web.view else {
+            return false;
+        };
+        let p = view.to_panel(pos);
+        let on =
+            |c: &crate::layout::Ctl| p.x >= c.x && p.y >= c.y && p.x < c.x + c.w && p.y < c.y + c.h;
+        self.over_notes(p)
+            || self.arranger_right_place(p)
+            || self
+                .ctls
+                .iter()
+                .any(|c| crate::app::pattern_button(&c.id).is_some() && on(c))
+    }
+
+    /// The input of a frame, before egui reads it: a finger has no right button, so where one
+    /// does something a press is held back. Lifted soon it is a tap; moved, the press and the
+    /// drag; held still for [`LONG_PRESS`], the right button's press (and its release when
+    /// the finger is lifted, its drag in between). A second finger first: a scroll (the page
+    /// sends the wheel), no press.
+    pub(crate) fn web_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        use egui::{Event, PointerButton};
+        let now = raw.time.unwrap_or(0.0);
+        self.web.fingers = touch_two();
+        // a second finger: a scroll, so the first finger's press (not given yet) never comes
+        if matches!(self.web.hold, Hold::Waiting { .. }) && self.web.fingers {
+            self.web.hold = Hold::Dropped;
+        }
+        let mut out = Vec::with_capacity(raw.events.len() + 2);
+        for e in std::mem::take(&mut raw.events) {
+            match (self.web.hold, e) {
+                (
+                    Hold::Dropped,
+                    Event::PointerButton {
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    },
+                ) => self.web.hold = Hold::None,
+                (
+                    Hold::None,
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers,
+                    },
+                ) if touch_active() && self.right_place(pos) => {
+                    self.web.hold = Hold::Waiting {
+                        pos,
+                        t0: now,
+                        modifiers,
+                    };
+                }
+                (Hold::Waiting { pos, modifiers, .. }, Event::PointerMoved(p)) => {
+                    if p.distance(pos) > SLOP {
+                        out.push(button(pos, false, true, modifiers));
+                        self.web.hold = Hold::None;
+                    }
+                    out.push(Event::PointerMoved(p));
+                }
+                (
+                    Hold::Waiting { pos, modifiers, .. },
+                    e @ Event::PointerButton {
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    },
+                ) => {
+                    out.push(button(pos, false, true, modifiers));
+                    out.push(e);
+                    self.web.hold = Hold::None;
+                }
+                (
+                    Hold::Right,
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    },
+                ) => {
+                    out.push(button(pos, true, false, modifiers));
+                    self.web.hold = Hold::None;
+                }
+                (_, e) => out.push(e),
+            }
+        }
+        if let Hold::Waiting { pos, t0, modifiers } = self.web.hold {
+            let left = t0 + LONG_PRESS - now;
+            if left <= 0.0 {
+                out.push(Event::PointerMoved(pos));
+                out.push(button(pos, true, true, modifiers));
+                self.web.hold = Hold::Right;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            }
+        }
+        raw.events = out;
+    }
+}
+
 /// The autosave's state line: how the song was left.
 fn autosave_state(app: &App) -> String {
     let path = app
@@ -764,7 +910,13 @@ fn restore(app: &mut App) {
 
 /// The web app's part of a frame: the picked files, and the autosave.
 pub(crate) struct WebState {
-    /// The window of "Save on Local Machine As..." (Safari, Firefox).
+    /// Where the panel was drawn in the last frame (a long press looks there).
+    pub(crate) view: Option<crate::app::View>,
+    /// A finger's press held back for a long press (`App::web_raw_input`).
+    hold: Hold,
+    /// Two fingers are down this frame: the wheel is their scroll (`App::arranger_wheel`).
+    pub(crate) fingers: bool,
+    /// The window of "Save to Local Machine As..." (Safari, Firefox).
     save_as: Option<SaveAs>,
     last_save: f64,
     last_state: String,
@@ -905,6 +1057,9 @@ impl App {
 impl Default for WebState {
     fn default() -> Self {
         WebState {
+            view: None,
+            hold: Hold::None,
+            fingers: false,
             save_as: None,
             last_save: 0.0,
             last_state: String::new(),

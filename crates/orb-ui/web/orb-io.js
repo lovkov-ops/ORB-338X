@@ -69,6 +69,88 @@
     }
   }, true);
 
+  // ---- touch screens -----------------------------------------------------------------------
+  // A finger comes to the page twice, as pointer events (pointerType "touch") and as touch
+  // events, and eframe reads both: the app saw each tap twice (a menu opened and closed at
+  // once). The app keeps the pointer events (a press and a release, run in the browser's user
+  // gesture, which file pickers and downloads need) and the touch moves (a finger's drag); the
+  // touch starts and ends no longer reach it. Only the first finger counts.
+  // `orbTouch.active`: whether the last press was a finger's (web.rs: a long press is the right
+  // button). `orbTouch.two`: two fingers are down, a scroll (web.rs drops the first finger's
+  // press): their moves are the mouse wheel's, at the point between them.
+  window.orbTouch = {
+    active: false,
+    two: false,
+    isActive: () => window.orbTouch.active,
+    isTwo: () => window.orbTouch.two,
+  };
+  const canvas = () => document.getElementById('orb');
+  // the fingers' middle as they moved last, and where they came down: their scroll goes to what
+  // is there (the arranger is a thin strip they soon leave)
+  let between = null;
+  let anchor = null;
+  const middle = (t) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
+  window.addEventListener('touchmove', (e) => {
+    if (!window.orbTouch.two) return;
+    e.stopPropagation();
+    if (e.cancelable) e.preventDefault();
+    if (e.touches.length < 2 || !between || !anchor) return;
+    const m = middle(e.touches);
+    const c = canvas();
+    if (c) {
+      const at = { clientX: anchor.x, clientY: anchor.y, bubbles: true };
+      document.dispatchEvent(new MouseEvent('mousemove', at));
+      c.dispatchEvent(new WheelEvent('wheel', {
+        ...at, deltaX: between.x - m.x, deltaY: between.y - m.y, deltaMode: 0, cancelable: true,
+      }));
+    }
+    between = m;
+  }, { capture: true, passive: false });
+  for (const type of ['touchstart', 'touchend', 'touchcancel']) {
+    window.addEventListener(type, (e) => {
+      if (e.target !== canvas()) return;
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+      if (type === 'touchstart' && e.touches.length >= 2) {
+        window.orbTouch.two = true;
+        between = middle(e.touches);
+        if (e.touches.length === 2) anchor = between;
+      } else if (type !== 'touchstart' && e.touches.length < 2) {
+        between = null;
+        // the two-finger mode ends with the last finger (after its release, which web.rs drops,
+        // and the frame with their last scroll)
+        if (e.touches.length === 0) setTimeout(() => { window.orbTouch.two = false; }, 100);
+      }
+      // iOS opens its keyboard only in a touch's own event: the app's text field again
+      const a = document.activeElement;
+      if (type === 'touchend' && a && a !== canvas() && /^(INPUT|TEXTAREA)$/.test(a.tagName)) {
+        a.blur();
+        a.focus();
+      }
+    }, { capture: true, passive: false });
+  }
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+    window.addEventListener(type, (e) => {
+      if (type === 'pointerdown') window.orbTouch.active = e.pointerType === 'touch';
+      if (e.pointerType !== 'touch') return;
+      if (!e.isPrimary) {
+        e.stopPropagation();
+        return;
+      }
+      if (type === 'pointercancel') {
+        // eframe has no pointercancel: the finger's release
+        document.dispatchEvent(new PointerEvent('pointerup', {
+          pointerId: e.pointerId, pointerType: 'touch', isPrimary: true, button: 0, buttons: 0,
+          clientX: e.clientX, clientY: e.clientY, bubbles: true,
+        }));
+      }
+      if (type === 'pointerup' || type === 'pointercancel') {
+        // a lifted finger hovers nowhere (eframe's touch end did this)
+        setTimeout(() => { const c = canvas(); if (c) c.dispatchEvent(new MouseEvent('mouseleave')); }, 0);
+      }
+    }, true);
+  }
+
   // ---- a folder of the computer (Chrome, Edge: the File System Access API) ----------------
   // The app reads the folder's songs into its disk under /Computer/<name> (web.rs) and writes
   // each change back here, one at a time in order.
@@ -241,6 +323,20 @@
       await w.close();
     },
     download: function (name, bytes) {
+      // the app on an iPhone's or iPad's home screen has no downloads: the Share sheet
+      // ("Save to Files") instead
+      const ios = /iPad|iPhone|iPod/.test(navigator.userAgent)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      const home = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+      if (ios && home && navigator.canShare) {
+        const file = new File([bytes], name, { type: 'application/octet-stream' });
+        if (navigator.canShare({ files: [file] })) {
+          navigator.share({ files: [file] }).catch((e) => {
+            if (!e || e.name !== 'AbortError') console.warn('ORB-338X share:', e);
+          });
+          return;
+        }
+      }
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
       const a = document.createElement('a');
       a.href = url;

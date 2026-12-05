@@ -174,6 +174,22 @@ const LOOP: [Color32; 2] = [
 const THUMB: Color32 = Color32::from_rgb(0x5f, 0x68, 0x76);
 
 /// A row's color: its header, and a machine's cells.
+/// How much farther from a scrollbar a press still takes hold of it (panel pixels): a finger
+/// is wider than the mouse's arrow (the web app on a touch screen).
+fn reach() -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    if crate::web::touch_active() {
+        return 4.0;
+    }
+    0.0
+}
+
+/// Where the bars' scrollbar begins (from the top) and the rows' (from the left): presses there
+/// take hold of them.
+fn bar_edges() -> (f32, f32) {
+    (HBAR.1 - 1.5 - reach(), VBAR.0 - 0.5 - reach())
+}
+
 fn color(row: usize) -> Color32 {
     match row {
         0 | 1 => Color32::from_rgb(0xc9, 0xcb, 0xd1),
@@ -1036,7 +1052,7 @@ impl App {
         self.arranger_wheel(ui, view, &r);
         let grid = self.arranger.zoom.is_none() && r.hovered();
         let over = r.hover_pos().map(|p| view.to_panel(p));
-        let over = over.filter(|p| grid && p.y < HBAR.1 - 1.5 && self.bracket_near(*p).is_some());
+        let over = over.filter(|p| grid && p.y < bar_edges().0 && self.bracket_near(*p).is_some());
         if over.is_some() || matches!(self.arranger.grab, Some(Grab::Loop { .. })) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -1189,11 +1205,18 @@ impl App {
     }
 
     /// Whether a place is on the zoomed view's steps.
+    /// Whether a right press at the panel's point `p` does something in the arranger: on the
+    /// zoomed steps or on the cells (the web app's long press, web.rs).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn arranger_right_place(&self, p: Pos2) -> bool {
+        self.arranging() && (self.on_steps(p) || self.grid_cell(p).is_some())
+    }
+
     fn on_steps(&self, p: Pos2) -> bool {
         self.arranger.zoom.is_some()
             && p.x >= LIST.0 + LIST.2
-            && p.x < VBAR.0 - 0.5
-            && p.y < HBAR.1 - 1.5
+            && p.x < bar_edges().1
+            && p.y < bar_edges().0
     }
 
     /// A press while points are marked: on one of them it takes hold of them all, beside them it
@@ -1221,7 +1244,8 @@ impl App {
 
     /// The cell (row, bar) of any row at a place of the grid's cells, not zoomed.
     fn grid_cell(&self, p: Pos2) -> Option<(usize, usize)> {
-        let on = p.x >= CELL_X - 0.5 && p.x < VBAR.0 - 0.5 && p.y < HBAR.1 - 1.5;
+        let (bottom, right) = bar_edges();
+        let on = p.x >= CELL_X - 0.5 && p.x < right && p.y < bottom;
         (on && self.arranger.zoom.is_none()).then(|| self.cell_at(p))
     }
 
@@ -1665,7 +1689,8 @@ impl App {
 
     /// What a press at `p` takes hold of.
     fn grab_at(&self, p: Pos2, shift: bool, command: bool) -> Option<Grab> {
-        if p.y >= HBAR.1 - 1.5 {
+        let (bottom, right) = bar_edges();
+        if p.y >= bottom {
             let (x, w, _) = self.bars_thumb();
             let on = if (x..x + w).contains(&p.x) {
                 p.x - x
@@ -1674,7 +1699,7 @@ impl App {
             };
             return Some(Grab::Bars(on));
         }
-        if p.x >= VBAR.0 - 0.5 {
+        if p.x >= right {
             let (y, h) = self.rows_thumb();
             let on = if (y..y + h).contains(&p.y) {
                 p.y - y
@@ -1687,7 +1712,7 @@ impl App {
             return Some(Grab::Head(self.cell_at(p).0));
         }
         if self.arranger.zoom.is_some() {
-            if p.x >= LIST_BAR_X {
+            if p.x >= LIST_BAR_X - reach() {
                 let (y, h) = self.list_thumb()?;
                 let on = if (y..y + h).contains(&p.y) {
                     p.y - y
@@ -1909,7 +1934,26 @@ impl App {
             self.arranger.wheel = Vec2::ZERO;
             return;
         }
-        let d = ui.input(|i| i.smooth_scroll_delta());
+        // two fingers move the rows and the bars with them, at once (not smoothed: their scroll
+        // ends with their release, where the pointer leaves)
+        #[cfg(target_arch = "wasm32")]
+        let fingers = self.web.fingers;
+        #[cfg(not(target_arch = "wasm32"))]
+        let fingers = false;
+        let d = ui.input(|i| {
+            if !fingers {
+                return i.smooth_scroll_delta();
+            }
+            let wheel = |e: &egui::Event| match e {
+                egui::Event::MouseWheel { delta, .. } => Some(*delta),
+                _ => None,
+            };
+            i.raw
+                .events
+                .iter()
+                .filter_map(wheel)
+                .fold(Vec2::ZERO, |a, b| a + b)
+        });
         let room = self.bars_thumb().2 as i32;
         let (first, _) = self.shown();
         // over the zoomed view's list the wheel scrolls the list
@@ -1921,7 +1965,12 @@ impl App {
         let (line, lines) = self.list_top();
         let lane = self.arranger.lane;
         let a = &mut self.arranger;
-        a.wheel -= d / Vec2::new(r.rect.width() * CELL_DX / AREA.2, WHEEL_ROW);
+        let row = match (fingers, list) {
+            (false, _) => WHEEL_ROW,
+            (true, false) => ROW_DY * view.scale,
+            (true, true) => LIST_DY * view.scale,
+        };
+        a.wheel -= d / Vec2::new(r.rect.width() * CELL_DX / AREA.2, row);
         let (dx, dy) = (a.wheel.x.trunc(), a.wheel.y.trunc());
         a.wheel -= Vec2::new(dx, dy);
         if dx != 0.0 {

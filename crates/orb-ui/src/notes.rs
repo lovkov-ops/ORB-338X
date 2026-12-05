@@ -216,6 +216,17 @@ fn pattern_at(i: usize) -> (f32, f32, f32, f32) {
     (PATTERN_X + PICK_DX * i as f32, PICK_Y, PICK_W, PICK_H)
 }
 
+impl App {
+    /// Whether the panel's point `p` is in the open PATTERN EDIT window.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn over_notes(&self, p: Pos2) -> bool {
+        self.notes.as_ref().is_some_and(|n| {
+            let q = p - n.at.to_vec2();
+            q.x >= 0.0 && q.y >= 0.0 && q.x < W && q.y < height(n.row)
+        })
+    }
+}
+
 /// The height of row `row`'s window, and its end line's bottom.
 pub(crate) fn height(row: usize) -> f32 {
     if row < 2 { H } else { drum_notes::height(row) }

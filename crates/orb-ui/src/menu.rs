@@ -89,10 +89,13 @@ pub enum Cmd {
     ToggleUpdateCheck,
     /// "Choose file..." of the Mods menu: the browser for a mod.
     ChooseModFile,
+    /// The menu bar's Zoom In (the panel as wide as the window) and Zoom Out (the whole panel),
+    /// one button that says the other.
+    Zoom(bool),
     /// The web app: File > "Open from Local Machine...", a song of the computer (the browser's
     /// file picker), opened at once.
     OpenLocal,
-    /// The web app: File > "Save on Local Machine As...", the song to the computer (the
+    /// The web app: File > "Save to Local Machine As...", the song to the computer (the
     /// browser's Save dialog, or a download).
     SaveLocalAs,
     /// The web app: File > "Open Computer Folder..." (Chrome, Edge): songs open from and save
@@ -759,7 +762,7 @@ impl App {
                 self.doc.path = Some(path.to_path_buf());
                 self.doc.modified = false;
                 self.status = Some(format!("Saved {}", path.display()));
-                // the web app: also to the computer's file of "Save on Local Machine As..."
+                // the web app: also to the computer's file of "Save to Local Machine As..."
                 #[cfg(target_arch = "wasm32")]
                 if let Some(s) = crate::web::saved(path, &_bytes) {
                     self.status = Some(s);
@@ -1064,6 +1067,7 @@ impl App {
                 }
             }
             Cmd::ChooseModFile => self.open_browser(Mode::ChooseMod),
+            Cmd::Zoom(z) => self.set_zoom(z),
             Cmd::OpenLocal => {
                 #[cfg(target_arch = "wasm32")]
                 crate::web::pick(crate::web::Kind::Songs);
@@ -1313,7 +1317,7 @@ impl App {
                                 if item(ui, "Open from Local Machine...", None) {
                                     cmd = Some(Cmd::OpenLocal);
                                 }
-                                if item(ui, "Save on Local Machine As...", None) {
+                                if item(ui, "Save to Local Machine As...", None) {
                                     cmd = Some(Cmd::SaveLocalAs);
                                 }
                             }
@@ -1371,6 +1375,13 @@ impl App {
                                 cmd = Some(Cmd::Pattern(c));
                             }
                         });
+                        // this fork: one place that switches between the panel as wide as the
+                        // window (Zoom In) and the whole panel (Zoom Out)
+                        let zoom = self.zoom_in;
+                        let label = if zoom { "Zoom Out" } else { "Zoom In" };
+                        if ui.button(label).clicked() {
+                            cmd = Some(Cmd::Zoom(!zoom));
+                        }
                         ui.menu_button("Mods", |ui| {
                             let (std_on, checked) = match &self.mod_list {
                                 Some(Ok(l)) => self.mod_checks(l),

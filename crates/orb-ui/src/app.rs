@@ -65,6 +65,73 @@ impl View {
     }
 }
 
+/// The width of Zoom In's scroll bar at the window's right (points).
+const ZOOM_BAR: f32 = 18.0;
+
+impl App {
+    /// Zoom In's view: the panel as wide as the window less the scroll bar, scrolled by a drag
+    /// of the bar (or a press on it) or by the mouse wheel over the panel. A window wide
+    /// enough to show the whole panel at that width shows it as Zoom Out.
+    fn zoomed_view(&mut self, ui: &mut Ui, avail: Rect) -> View {
+        let ppp = ui.ctx().pixels_per_point();
+        let scale = (avail.width() - ZOOM_BAR).max(1.0) / PANEL_W;
+        let h = PANEL_H * scale;
+        let room = h - avail.height();
+        if room <= 0.0 {
+            self.zoom_scroll = 0.0;
+            return View::fit(avail, ppp);
+        }
+        let track = Rect::from_min_max(Pos2::new(avail.max.x - ZOOM_BAR, avail.min.y), avail.max);
+        let thumb_h = (track.height() * avail.height() / h).clamp(32.0, track.height());
+        let travel = (track.height() - thumb_h).max(1.0);
+        let r = ui.interact(
+            track,
+            egui::Id::unique("orb_zoom_bar"),
+            Sense::click_and_drag(),
+        );
+        if r.dragged() {
+            self.zoom_scroll += r.drag_delta().y * room / travel;
+        } else if r.clicked()
+            && let Some(p) = r.interact_pointer_pos()
+        {
+            self.zoom_scroll = (p.y - track.min.y - thumb_h / 2.0) / travel * room;
+        }
+        // the wheel, unless a window, a list or the arranger takes it
+        let free = !self.browsing()
+            && !self.prompting()
+            && !self.error_open()
+            && self.notes.is_none()
+            && self.generate_list.is_none()
+            && !self.arranging();
+        if (free || r.hovered()) && ui.rect_contains_pointer(avail) {
+            self.zoom_scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+        }
+        self.zoom_scroll = self.zoom_scroll.clamp(0.0, room);
+        let thumb = Rect::from_min_size(
+            Pos2::new(
+                track.min.x + 3.0,
+                track.min.y + self.zoom_scroll / room * travel,
+            ),
+            Vec2::new(ZOOM_BAR - 6.0, thumb_h),
+        );
+        let painter = ui.painter();
+        painter.rect_filled(track, 0.0, Color32::from_rgb(0x16, 0x16, 0x16));
+        let lit = r.hovered() || r.dragged();
+        let ink = if lit { 0x8a } else { 0x5c };
+        painter.rect_filled(thumb, 4.0, Color32::from_gray(ink));
+        View {
+            origin: Pos2::new(avail.min.x, avail.min.y - self.zoom_scroll).round_to_pixels(ppp),
+            scale,
+        }
+    }
+
+    /// The menu's Zoom In and Zoom Out.
+    pub(crate) fn set_zoom(&mut self, zoom_in: bool) {
+        self.zoom_in = zoom_in;
+        self.zoom_scroll = 0.0;
+    }
+}
+
 /// Per-control gesture state, kept in egui's memory.
 #[derive(Clone, Default)]
 struct Gesture {
@@ -165,6 +232,10 @@ pub struct App {
     #[cfg(target_arch = "wasm32")]
     pub(crate) web: crate::web::WebState,
     pub(crate) export: Option<Job>,
+    /// The menu's Zoom In: the panel as wide as the window, scrolled by the bar at the right;
+    /// how far it is scrolled (points).
+    pub(crate) zoom_in: bool,
+    pub(crate) zoom_scroll: f32,
     pub(crate) mod_list: Option<Result<Vec<ModEntry>, String>>,
     /// The drum machines' own kits (this fork's KIT menu, kit_menu.rs).
     pub(crate) machine_kit: [Option<orb_cli::mods::Kit>; 2],
@@ -289,6 +360,8 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             web: Default::default(),
             export: None,
+            zoom_in: false,
+            zoom_scroll: 0.0,
             mod_list: None,
             machine_kit: [None, None],
             voice_mix_seen: Default::default(),
@@ -454,6 +527,12 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.hidden_tick(ctx);
+    }
+
+    // the web app: a finger's long press is the right button (web.rs)
+    #[cfg(target_arch = "wasm32")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.web_raw_input(ctx, raw_input);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -737,7 +816,18 @@ impl App {
             // the panel takes the window below the menu bar
             avail.min.y += MENU_H;
         }
-        let view = View::fit(avail, ui.ctx().pixels_per_point());
+        let view = if self.zoom_in {
+            self.zoomed_view(ui, avail)
+        } else {
+            View::fit(avail, ui.ctx().pixels_per_point())
+        };
+        // a scrolled panel stays below the menu bar
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(avail.intersect(clip));
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.web.view = Some(view);
+        }
         let now = ui.input(|i| i.time);
         self.blink_time = now;
         self.panel.held = None;
@@ -893,6 +983,7 @@ impl App {
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f64(t - now));
         }
+        ui.set_clip_rect(clip);
         self.status_bar(ui);
         let ctx = ui.ctx().clone();
         // before everything that takes keys, which it takes away (the box is drawn above all)
@@ -1688,7 +1779,7 @@ impl App {
 }
 
 /// The row (0..=3) and the button (0..=7) of a pattern button's id (`pattern2.pattern5`).
-fn pattern_button(id: &str) -> Option<(usize, u8)> {
+pub(crate) fn pattern_button(id: &str) -> Option<(usize, u8)> {
     let (sec, name) = id.split_once('.')?;
     let row: usize = sec.strip_prefix("pattern")?.parse().ok()?;
     let b: u8 = name.strip_prefix("pattern")?.parse().ok()?;
