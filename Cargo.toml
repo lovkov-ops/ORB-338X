@@ -25,3 +25,11 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# The web app's build (this fork, crates/orb-ui/web/index.html): link-time optimization drops
+# the code the app never calls, the download about 9.4 -> 6.7 MB (gzip). The speed is the
+# release's (no optimizing for size: the sound is computed live in the browser).
+[profile.web]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
