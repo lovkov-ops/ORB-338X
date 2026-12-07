@@ -30,12 +30,20 @@ pub const DRUM_FRAMES: usize = 66_150;
 /// How much of a heard drum's end is faded out.
 const FADE: usize = 8_820;
 
+/// How long the stopped engine runs before a heard note or drum, in frames (128 blocks of 64):
+/// the mixer reaches its channels' levels in small steps, one a block, so without it a muted
+/// channel's drums are heard in the first tenth of a second (a 909 BD under an 808 hi-hat).
+const SETTLE_FRAMES: usize = 128 * 64;
+
 /// `engine`'s pattern-mode playback from the start, `frames` long, mono (left and right
-/// averaged).
+/// averaged), after the mixer has settled.
 fn play_mono(engine: &mut Engine, frames: usize) -> Vec<i16> {
+    let mut buf = vec![0i16; 2 * REALTIME_FRAMES];
+    for _ in 0..SETTLE_FRAMES / REALTIME_FRAMES {
+        engine.render(&mut buf, REALTIME_FRAMES);
+    }
     engine.locate(0);
     engine.play();
-    let mut buf = vec![0i16; 2 * REALTIME_FRAMES];
     let mut out = Vec::with_capacity(frames);
     while out.len() < frames {
         let n = REALTIME_FRAMES.min(frames - out.len());
@@ -284,6 +292,30 @@ mod tests {
 
     /// (this fork) A step's own alternate sound is the one the panel's switch gives, whatever
     /// the switch says; a step without its own follows it.
+    /// The other drum machine is not heard under a hit, though it has a step at the same
+    /// place (an 808 hi-hat heard with a 909 BD under it).
+    #[test]
+    fn a_hit_is_heard_without_the_other_drum_machine() {
+        let tables = Arc::new(Tables::new());
+        let kit = Some(rbm::standard::builtin_samples());
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/songs/shipped/Silent Default Song.rbs");
+        let mut parsed = rbs::Song::parse(&std::fs::read(p).unwrap()).unwrap();
+        let alone = orb_engine::load::convert(&parsed).unwrap();
+        for st in &mut parsed.tr909.patterns[0].steps {
+            st[1] = 1;
+        }
+        let with_bd = orb_engine::load::convert(&parsed).unwrap();
+        let hat = |song: &Song| render_drum(tables.clone(), kit.clone(), song, true, 0, 11, 0);
+        let (a, b) = (hat(&alone).unwrap(), hat(&with_bd).unwrap());
+        let most = a
+            .iter()
+            .zip(&b)
+            .map(|(x, y)| (*x as i32 - *y as i32).abs())
+            .max();
+        assert!(most.unwrap() <= 2, "the 909 heard: {most:?}");
+    }
+
     #[test]
     fn a_step_plays_its_own_alternate_sound() {
         let _one_at_a_time = drum_gain_lock();
@@ -310,7 +342,11 @@ mod tests {
     fn the_drum_machines_take_the_forks_gains() {
         let _one_at_a_time = drum_gain_lock();
         let tables = Arc::new(Tables::new());
-        let song = song();
+        // the channels lower, so the louder hit does not reach full scale
+        let mut song = song();
+        for ch in &mut song.mixer.channels {
+            ch.level = 70;
+        }
         let kit = Some(rbm::standard::builtin_samples());
         for (is808, gain) in [(true, 1.79), (false, 1.44)] {
             let render = |on: bool| {
