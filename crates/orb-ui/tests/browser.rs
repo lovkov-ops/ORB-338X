@@ -196,8 +196,11 @@ fn save_asks_before_replacing_a_file() {
 fn at(h: &mut Harness, b: &mut Browser, s: &mut Settings, name: &str) -> Pos2 {
     // A pause, so that the next click is not the second of a double click.
     h.time += 2.0;
-    h.frame(b, s, vec![]);
-    h.frame(b, s, vec![]);
+    // (and three frames: a dialog that changed its height measures its parts, gives its list
+    // the rest and is centered again)
+    for _ in 0..3 {
+        h.frame(b, s, vec![]);
+    }
     b.hit(name).unwrap_or_else(|| panic!("no {name}")).center()
 }
 
@@ -242,9 +245,8 @@ fn mouse_click_and_double_click_on_rows_and_places() {
     assert_eq!(s.recent, [d.path().join("sub")]);
     let (mut b, _) = browser(Mode::OpenSong, d.path().join("sub").as_path());
     h.frame(&mut b, &mut s, vec![]);
-    let recent = at(&mut h, &mut b, &mut s, "recent:sub");
     b.go(d.path().to_path_buf());
-    h.frame(&mut b, &mut s, vec![]);
+    let recent = at(&mut h, &mut b, &mut s, "recent:sub");
     click(&mut h, &mut b, &mut s, recent);
     assert_eq!(b.dir(), d.path().join("sub"));
     // A Place: Documents.
@@ -327,7 +329,20 @@ fn a_panel_control_does_not_react_while_the_browser_is_open() {
     app.open_browser(Mode::OpenSong);
     run(&mut app, vec![]);
     press(&mut app, &mut run);
-    // The click on the backdrop goes to the browser (it closes it), not to the Play button.
+    // The click goes to the browser (on its backdrop it closes it), not to the Play button.
+    assert!(app.panel.events.is_empty(), "{:?}", app.panel.events);
+    // (the dialog of the user's styling covers the Play button at the panel's size: a click
+    // on the backdrop's corner closes it)
+    let corner = Pos2::new(2.0, 2.0);
+    let at_corner = |pressed| Event::PointerButton {
+        pos: corner,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    run(&mut app, vec![Event::PointerMoved(corner)]);
+    run(&mut app, vec![at_corner(true)]);
+    run(&mut app, vec![at_corner(false)]);
     assert!(app.panel.events.is_empty(), "{:?}", app.panel.events);
     assert!(!app.browsing());
     // A click inside the dialog does not dismiss the app's status line.
@@ -631,6 +646,41 @@ fn the_browser_draws_at_small_sizes() {
         });
         out.textures_delta.clear();
         assert!(!out.shapes.is_empty());
+    }
+}
+
+/// The user's dialogs: only the list gives, the dialog is at most 80% of the screen high (with
+/// room for its fixed parts and its side panel) and never over the screen.
+#[test]
+fn the_browser_is_at_most_80_percent_of_the_screen_high() {
+    let d = tree();
+    for mode in [Mode::OpenSong, Mode::SaveSong, Mode::Export] {
+        let (mut b, mut s) = browser(mode, d.path());
+        let mut h = Harness::new();
+        for size in [
+            Vec2::new(800.0, 450.0),
+            Vec2::new(624.0, 510.0),
+            Vec2::new(1400.0, 900.0),
+        ] {
+            for _ in 0..3 {
+                let input = h.input(vec![], size);
+                let ctx = h.ctx.clone();
+                let mut out = h.ctx.run_ui(input, |_| {
+                    b.show(&ctx, &mut s);
+                });
+                out.textures_delta.clear();
+            }
+            let r = b.rect();
+            // (a low screen has no room for the fixed parts and the side panel in 80%: only
+            // within it)
+            if size.y > 600.0 {
+                assert!(r.height() <= size.y * 0.8 + 1.0, "{mode:?} {size:?}: {r:?}");
+            }
+            assert!(
+                r.top() >= 0.0 && r.bottom() <= size.y,
+                "{mode:?} {size:?}: {r:?}"
+            );
+        }
     }
 }
 

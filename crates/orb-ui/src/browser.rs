@@ -34,18 +34,36 @@ use eframe::egui::{
     RichText, Sense, Stroke, TextEdit, Ui, Vec2,
 };
 
-use crate::palette::{AMBER, BG, INK, INK_DIM, SLATE_DARK, SLATE_LINE};
+use crate::dialog_style as style;
+use crate::palette::AMBER;
 use crate::settings::{self, Settings};
 use crate::shortcuts;
 
 // The art's palette (crates/orb-ui-art/src/svg.rs `pal`); the colors the windows share are in
 // `crate::palette`.
-const SLATE: Color32 = Color32::from_rgb(0x3b, 0x46, 0x56);
 const RED: Color32 = Color32::from_rgb(0xe2, 0x41, 0x3b);
-const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x24);
-const GOLD: Color32 = Color32::from_rgb(0xcd, 0xb5, 0x4a);
 
-const ROW_H: f32 = 20.0;
+/// A row of the list and of the side panel (`line-height: 32px`).
+const ROW_H: f32 = 32.0;
+/// The path row: the Up button and the path field.
+const PATH_H: f32 = 30.0;
+/// The margin of the dialog's parts.
+const PAD: f32 = style::PAD as f32;
+/// The side panel's width (`.side-panel`) and the space between it and the list.
+const SIDE_W: f32 = 130.0;
+/// The space between two rows of the list and of the side panel.
+const ROW_GAP: f32 = 2.0;
+/// A side panel's section title ("Places") and the space before the second one.
+const SECTION_H: f32 = 30.0;
+const SECTION_GAP: f32 = 8.0;
+/// The side panel's folder buttons, the space above them and between them.
+const SIDE_BUTTON_H: f32 = 46.0;
+/// The side panel's parts that keep their size: its top (10), the space above the buttons (20),
+/// the buttons and its bottom (20).
+const SIDE_FIXED: f32 = 10.0 + 20.0 + 2.0 * SIDE_BUTTON_H + 8.0 + 20.0;
+/// The small texts: the extensions beside All files, the side panel's section titles.
+const SMALL: f32 = 9.5;
+const SECTION: f32 = 11.0;
 
 /// The folders the song dialogs list in their top folder (the web app's disk: its songs and
 /// the autosaved song; not the mods, the exports or the settings).
@@ -185,6 +203,11 @@ pub struct Browser {
     mods: HashMap<PathBuf, ModStatus>,
     scroll: f32,
     view_h: f32,
+    /// The dialog's height without the list's (the header, the path, the options, the
+    /// buttons), from the last frame: the list takes the rest of 80% of the screen.
+    fixed_h: Option<f32>,
+    /// Where the dialog was drawn in the last frame.
+    card: Rect,
     scroll_to_selected: bool,
     first_frame: bool,
     /// Where the widgets were drawn in the last frame, by name (`row:NAME`, `place:LABEL`,
@@ -246,6 +269,8 @@ impl Browser {
             mods: HashMap::new(),
             scroll: 0.0,
             view_h: 0.0,
+            fixed_h: None,
+            card: Rect::NOTHING,
             scroll_to_selected: false,
             first_frame: true,
             hits: Vec::new(),
@@ -339,6 +364,11 @@ impl Browser {
 
     /// The rectangle a widget had in the last frame (`row:NAME`, `place:LABEL`,
     /// `recent:LABEL`, `button:LABEL`).
+    /// Where the dialog was drawn in the last frame.
+    pub fn rect(&self) -> Rect {
+        self.card
+    }
+
     pub fn hit(&self, name: &str) -> Option<Rect> {
         self.hits.iter().find(|(n, _)| n == name).map(|(_, r)| *r)
     }
@@ -838,8 +868,31 @@ impl Browser {
         let rename_id = Id::unique("orb_browser_rename");
         let mut poll = Poll::Open;
         let screen = ctx.content_rect();
-        let width = (screen.width() - 24.0).clamp(300.0, 620.0);
-        let list_h = (screen.height() - 230.0).clamp(80.0, 270.0);
+        let width = (screen.width() - 24.0).clamp(300.0, 640.0);
+        // the list as tall as the side panel needs (`.file-list`'s flex-grow), within the
+        // screen: the header, the path, the options and the buttons take the rest
+        let side_h = if self.songs_only {
+            0.0
+        } else {
+            side_height(settings, 1.0)
+        };
+        let around = PAD + PATH_H + 10.0 + PAD;
+        // Only the list's height gives: the dialog is at most 80% of the screen high, the
+        // header, the path, the options and the buttons keep their fixed sizes (measured in the
+        // last frame) and the list scrolls in what is left.
+        let fixed = self.fixed_h.unwrap_or(260.0);
+        let list_h = (side_h - around)
+            .max(270.0)
+            .min(screen.height() * 0.8 - fixed)
+            .max(ROW_H + 20.0)
+            // the side panel's least (its places packed to 60%, over its two buttons): only
+            // the file list scrolls, so a low screen may take the dialog over 80%, not over the
+            // screen
+            .max(if self.songs_only {
+                0.0
+            } else {
+                (side_height(settings, 0.6) - around).min(screen.height() - 20.0 - fixed)
+            });
 
         self.hits.clear();
         // Keys first, so the widgets do not take them.
@@ -887,7 +940,7 @@ impl Browser {
             if key(Key::ArrowUp, Modifiers::NONE) {
                 self.move_selection(-1);
             }
-            let page = (self.view_h / ROW_H).max(2.0) as isize - 1;
+            let page = (self.view_h / (ROW_H + ROW_GAP)).max(2.0) as isize - 1;
             if key(Key::PageDown, Modifiers::NONE) {
                 self.move_selection(page);
             }
@@ -936,105 +989,81 @@ impl Browser {
             return poll;
         }
 
-        let frame = Frame::new()
-            .fill(SLATE_DARK)
-            .stroke(Stroke::new(1.0, SLATE_LINE))
-            .inner_margin(Margin::same(10))
-            .corner_radius(3.0);
+        // the user's open-song-dialog.html and save-song-dialog.html (dialog_style.rs)
         let modal = Modal::new(Id::unique("orb_browser"))
-            .frame(frame)
+            .frame(Frame::NONE)
             .backdrop_color(Color32::from_black_alpha(170));
         let first = std::mem::take(&mut self.first_frame);
         let resp = modal.show(ctx, |ui| {
-            ui.set_width(width);
-            style(ui);
-            ui.label(
-                RichText::new(self.mode.title())
-                    .color(INK)
-                    .strong()
-                    .size(15.0),
-            );
-            let gap = self.gap();
-            ui.add_space(gap);
-            self.path_row(ui, path_id);
-            ui.add_space(gap);
-            ui.horizontal_top(|ui| {
-                if !self.songs_only {
-                    self.sidebar(ui, settings, list_h);
-                }
-                ui.vertical(|ui| {
-                    if self.draw_list(ui, list_h) {
-                        poll = self.activate(settings);
-                    }
-                });
-            });
-            ui.add_space(gap);
-            if self.songs_only {
-                self.song_actions(ui, rename_id);
-                ui.add_space(gap);
-            }
-            if self.mode.writes() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Name").color(INK_DIM));
-                    let w = ui.available_width()
-                        - match self.mode {
-                            Mode::Export => 150.0,
-                            Mode::SaveSong => 110.0,
-                            _ => 0.0,
-                        };
-                    ui.add(
-                        TextEdit::singleline(&mut self.name)
-                            .id(name_id)
-                            .desired_width(w.max(60.0)),
-                    );
-                    if self.mode == Mode::Export {
-                        for f in ExportFormat::ALL {
-                            // the web app has no Ogg Vorbis encoder (orb-cli's encode.rs)
-                            if cfg!(target_arch = "wasm32") && f == ExportFormat::Ogg {
-                                continue;
+            style::card(ui, width, |ui| {
+                style::header(ui, self.mode.title());
+                Frame::new()
+                    .inner_margin(Margin::symmetric(style::PAD, 0))
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            // the side panel as tall as the path, the list and their margins
+                            let body_h = PAD + PATH_H + 10.0 + list_h + PAD;
+                            if !self.songs_only {
+                                self.sidebar(ui, settings, body_h);
                             }
-                            let on = self.format == f;
-                            if ui.selectable_label(on, f.extension()).clicked() && !on {
-                                self.set_format(f);
-                            }
-                        }
-                    }
-                    // the song format (this fork): .rbsx keeps the GENERATE and LFO settings,
-                    // .rbs is the original's format
-                    if self.mode == Mode::SaveSong {
-                        for (rbs, label) in [(false, ".rbsx"), (true, ".rbs")] {
-                            let on = self.song_rbs == rbs;
-                            let r = ui.selectable_label(on, label).on_hover_text(if rbs {
-                                "ReBirth song: the original's format, without the GENERATE \
-                                 and LFO settings"
-                            } else {
-                                "ORB-338X song: keeps the GENERATE and LFO settings too"
+                            let main = Frame::new().inner_margin(Margin {
+                                left: if self.songs_only { 0 } else { style::PAD },
+                                right: 0,
+                                top: style::PAD,
+                                bottom: style::PAD,
                             });
-                            self.hits.push((format!("button:{label}"), r.rect));
-                            if r.clicked() && !on {
-                                self.set_song_rbs(rbs);
+                            let r = main.show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 10.0;
+                                    self.path_row(ui, path_id);
+                                    if self.draw_list(ui, list_h) {
+                                        poll = self.activate(settings);
+                                    }
+                                });
+                            });
+                            if !self.songs_only {
+                                // `.main`'s border-left
+                                let rect = r.response.rect;
+                                ui.painter().vline(
+                                    rect.left() + 0.5,
+                                    rect.top()..=rect.bottom(),
+                                    Stroke::new(1.0, style::LINE),
+                                );
+                            }
+                        });
+                    });
+                style::line(ui);
+                Frame::new()
+                    .inner_margin(Margin::same(style::PAD))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 10.0;
+                        if self.songs_only {
+                            self.song_actions(ui, rename_id);
+                        }
+                        if self.mode.writes() {
+                            self.name_row(ui, name_id);
+                            if first {
+                                ui.memory_mut(|m| m.request_focus(name_id));
                             }
                         }
-                    }
-                });
-                if first {
-                    ui.memory_mut(|m| m.request_focus(name_id));
-                }
-                if self.songs_only {
-                    ui.add_space(gap);
-                }
-            }
-            self.status_and_buttons(ui, settings, &mut poll);
+                        self.view_options(ui);
+                    });
+                self.buttons(ui, settings, &mut poll);
+            });
         });
+        self.card = resp.response.rect;
+        let card_h = self.card.height();
+        let fixed = card_h - list_h;
+        if self.fixed_h.is_none_or(|f| (f - fixed).abs() > 0.5) {
+            // the parts' sizes changed (the first frame, a message under the list): once more
+            self.fixed_h = Some(fixed);
+            ctx.request_repaint();
+        }
         if resp.should_close() && self.confirm.is_none() && poll == Poll::Open {
             return Poll::Cancelled;
         }
         poll
-    }
-
-    /// The space between the dialog's rows: wider in the song dialogs of the web app (fingers).
-    fn gap(&self) -> f32 {
-        if self.songs_only { 10.0 } else { 4.0 }
     }
 
     /// Under the list (the web app's song dialogs): Rename, Delete and Share for the chosen
@@ -1063,7 +1092,7 @@ impl Browser {
         if let Some((p, mut text)) = self.renaming.clone() {
             let mut done = false;
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Rename {}", name(&p))).color(INK_DIM));
+                ui.label(RichText::new(format!("Rename {}", name(&p))).color(style::TEXT_DIM));
                 let w = (ui.available_width() - 120.0).max(60.0);
                 let r = ui.add(
                     TextEdit::singleline(&mut text)
@@ -1119,10 +1148,15 @@ impl Browser {
         });
     }
 
+    /// Up and the path field (`.folder-nav`).
     fn path_row(&mut self, ui: &mut Ui, path_id: Id) {
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(self.dir.parent().is_some(), egui::Button::new("Up"))
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let up = ui.add_enabled_ui(self.dir.parent().is_some(), |ui| {
+                style::button(ui, "Up", false)
+            });
+            if up
+                .inner
                 .on_hover_text("Parent folder (Backspace, Alt+Up)")
                 .clicked()
             {
@@ -1131,6 +1165,8 @@ impl Browser {
             let r = ui.add(
                 TextEdit::singleline(&mut self.path_text)
                     .id(path_id)
+                    .text_color(style::TEXT_DIM)
+                    .margin(Margin::same(7))
                     .desired_width(f32::INFINITY),
             );
             let tip = format!(
@@ -1141,80 +1177,110 @@ impl Browser {
         });
     }
 
+    /// The places, the recent folders and the two folder buttons (`.side-panel`), `height`
+    /// tall (it scrolls when they need more).
     fn sidebar(&mut self, ui: &mut Ui, settings: &mut Settings, height: f32) {
-        let size = Vec2::new(130.0, height + 60.0);
+        let size = Vec2::new(SIDE_W + PAD, height);
         ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
-            ui.set_width(130.0);
-            let mut places: Vec<(String, PathBuf)> = Vec::new();
-            let songs = settings
-                .songs_dir
-                .clone()
-                .unwrap_or_else(settings::documents_dir);
-            let mods = settings
-                .mods_dir
-                .clone()
-                .unwrap_or_else(settings::documents_dir);
-            places.push(("Songs".into(), songs));
-            places.push(("Mods".into(), mods));
-            // the web app's disk has no Documents; its exports pass through their own folder
-            if cfg!(target_arch = "wasm32") {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    places.push(("Exports".into(), PathBuf::from(crate::web::EXPORTS)));
-                    if let Some(c) = crate::web::mounted() {
-                        places.insert(0, ("Computer".into(), c));
-                    }
-                }
-            } else {
-                places.push(("Documents".into(), settings::documents_dir()));
-            }
-            if let Some(h) = settings::home_dir() {
-                places.push(("Home".into(), h));
-            }
-            ui.label(RichText::new("Places").color(INK_DIM));
-            for (label, p) in places {
-                let r = ui
-                    .selectable_label(self.dir == p, label.as_str())
-                    .on_hover_text(p.display().to_string());
-                self.hits.push((format!("place:{label}"), r.rect));
-                if r.clicked() {
-                    self.go(p);
-                }
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new("Recent folders").color(INK_DIM));
-            let recent = settings.recent.clone();
-            if recent.is_empty() {
-                ui.label(RichText::new("none yet").color(INK_DIM));
-            }
-            for p in recent {
-                let label = p.file_name().map_or_else(
-                    || p.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                let r = ui
-                    .selectable_label(self.dir == p, label.as_str())
-                    .on_hover_text(p.display().to_string());
-                self.hits.push((format!("recent:{label}"), r.rect));
-                if r.clicked() {
-                    self.go(p);
-                }
-            }
-            ui.add_space(6.0);
-            let b = ui.button("Use as songs folder");
-            self.hits
-                .push(("button:Use as songs folder".into(), b.rect));
-            if b.clicked() {
-                settings.songs_dir = Some(self.dir.clone());
-                self.save_settings(settings);
-            }
-            let b = ui.button("Use as mods folder");
-            self.hits.push(("button:Use as mods folder".into(), b.rect));
-            if b.clicked() {
-                settings.mods_dir = Some(self.dir.clone());
-                self.save_settings(settings);
-            }
+            ui.set_min_size(size);
+            Frame::new()
+                .inner_margin(Margin {
+                    left: 0,
+                    right: style::PAD,
+                    top: 10,
+                    bottom: style::PAD,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(SIDE_W);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    // a low window packs the places closer, down to 60%: only the file list
+                    // scrolls
+                    let rows = places(settings).len() + settings.recent.len().max(1);
+                    let k = ((height - SIDE_FIXED) / side_lists_h(rows)).clamp(0.6, 1.0);
+                    // (on a very low screen, packed, they scroll: the dialog stays on it)
+                    egui::ScrollArea::vertical()
+                        .id_salt("orb_browser_side")
+                        .max_height((height - SIDE_FIXED).max(ROW_H))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = ROW_GAP * k;
+                            self.side_entries(ui, settings, k);
+                        });
+                    ui.add_space(20.0);
+                    self.side_buttons(ui, settings);
+                });
         });
+    }
+
+    /// The places and the recent folders, their rows and gaps `k` of their full size.
+    fn side_entries(&mut self, ui: &mut Ui, settings: &mut Settings, k: f32) {
+        let places = places(settings);
+        section(ui, "Places", k);
+        for (label, p) in places {
+            let r = side_row(ui, &label, self.dir == p, k).on_hover_text(p.display().to_string());
+            self.hits.push((format!("place:{label}"), r.rect));
+            if r.clicked() {
+                self.go(p);
+            }
+        }
+        ui.add_space(SECTION_GAP * k);
+        section(ui, "Recent folders", k);
+        let recent = settings.recent.clone();
+        if recent.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.label(RichText::new("none yet").color(style::TEXT_DIM));
+            });
+        }
+        for p in recent {
+            let label = p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let r = side_row(ui, &label, self.dir == p, k).on_hover_text(p.display().to_string());
+            self.hits.push((format!("recent:{label}"), r.rect));
+            if r.clicked() {
+                self.go(p);
+            }
+        }
+    }
+
+    /// Use as songs folder and Use as mods folder, one under the other.
+    fn side_buttons(&mut self, ui: &mut Ui, settings: &mut Settings) {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        // the two lines of their text centered, as in the user's dialog
+        let wide = |ui: &mut Ui, text: &str| {
+            let (rect, r) =
+                ui.allocate_exact_size(Vec2::new(SIDE_W, SIDE_BUTTON_H), Sense::click());
+            let v = ui.style().interact(&r);
+            ui.painter()
+                .rect_filled(rect, v.corner_radius, v.weak_bg_fill);
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let mut job = egui::text::LayoutJob::simple(
+                text.to_owned(),
+                font,
+                style::TEXT,
+                rect.width() - 16.0,
+            );
+            job.halign = Align::Center;
+            let galley = ui.painter().layout_job(job);
+            let at = egui::pos2(rect.center().x, rect.center().y - galley.size().y / 2.0);
+            ui.painter().galley(at, galley, style::TEXT);
+            r
+        };
+        let b = wide(ui, "Use as songs folder");
+        self.hits
+            .push(("button:Use as songs folder".into(), b.rect));
+        if b.clicked() {
+            settings.songs_dir = Some(self.dir.clone());
+            self.save_settings(settings);
+        }
+        let b = wide(ui, "Use as mods folder");
+        self.hits.push(("button:Use as mods folder".into(), b.rect));
+        if b.clicked() {
+            settings.mods_dir = Some(self.dir.clone());
+            self.save_settings(settings);
+        }
     }
 
     fn save_settings(&mut self, settings: &Settings) {
@@ -1235,7 +1301,20 @@ impl Browser {
         let mut clicked = None;
         let n = self.entries.len();
         ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
-            Frame::new().fill(BG).show(ui, |ui| {
+            // `.file-list`: a near black box, 10 px inside it
+            let well = Frame::new()
+                .fill(style::WELL)
+                .corner_radius(style::BUTTON_ROUND)
+                .inner_margin(Margin {
+                    left: 10,
+                    right: 10,
+                    top: 12,
+                    bottom: 12,
+                });
+            well.show(ui, |ui| {
+                let height = height - 24.0;
+                // the user's dialog: 32 px rows 2 px apart
+                ui.spacing_mut().item_spacing.y = ROW_GAP;
                 ui.set_min_size(Vec2::new(ui.available_width(), height));
                 let mut area = egui::ScrollArea::vertical()
                     .id_salt("orb_browser_list")
@@ -1243,7 +1322,7 @@ impl Browser {
                     .max_height(height);
                 if self.scroll_to_selected {
                     if let Some(i) = self.selected {
-                        let top = i as f32 * ROW_H;
+                        let top = i as f32 * (ROW_H + ROW_GAP);
                         let mut off = self.scroll;
                         if top < off {
                             off = top;
@@ -1264,30 +1343,25 @@ impl Browser {
                             Sense::click(),
                         );
                         self.hits.push((format!("row:{}", e.name), rect));
+                        let round = style::ROW_ROUND;
                         if self.selected == Some(i) {
-                            ui.painter().rect_filled(rect, 2.0, SLATE);
-                            ui.painter().rect_stroke(
-                                rect,
-                                2.0,
-                                Stroke::new(1.0, ORANGE),
-                                egui::StrokeKind::Inside,
-                            );
+                            ui.painter().rect_filled(rect, round, style::LINE);
                         } else if r.hovered() {
-                            ui.painter().rect_filled(rect, 2.0, SLATE_DARK);
+                            ui.painter().rect_filled(rect, round, style::ROW_HOVER);
                         }
-                        let font = egui::FontId::proportional(13.0);
+                        let font = egui::FontId::proportional(style::SIZE);
                         let (label, color) = if e.dir {
-                            (format!("{}/", e.name), GOLD)
+                            (format!("{}/", e.name), style::CHOSEN)
                         } else if matches!(status, Some(ModStatus::NeedsRecrypt)) {
                             (e.name.clone(), AMBER)
                         } else if matches!(status, Some(ModStatus::Invalid(_))) {
                             (e.name.clone(), RED)
                         } else {
-                            (e.name.clone(), INK)
+                            (e.name.clone(), style::TEXT)
                         };
                         let p = ui.painter();
                         p.text(
-                            rect.left_center() + Vec2::new(6.0, 0.0),
+                            rect.left_center() + Vec2::new(8.0, 0.0),
                             egui::Align2::LEFT_CENTER,
                             label,
                             font.clone(),
@@ -1298,12 +1372,12 @@ impl Browser {
                                 Some(("needs orb mod recrypt".to_string(), AMBER))
                             }
                             Some(ModStatus::Invalid(_)) => Some(("not a mod".to_string(), RED)),
-                            _ if !e.dir => Some((human_size(e.size), INK_DIM)),
+                            _ if !e.dir => Some((human_size(e.size), style::TEXT_DIM)),
                             _ => None,
                         };
                         if let Some((t, c)) = right {
                             p.text(
-                                rect.right_center() - Vec2::new(6.0, 0.0),
+                                rect.right_center() - Vec2::new(8.0, 0.0),
                                 egui::Align2::RIGHT_CENTER,
                                 t,
                                 egui::FontId::proportional(11.0),
@@ -1325,8 +1399,8 @@ impl Browser {
                         out.inner_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         "no matching files",
-                        egui::FontId::proportional(12.0),
-                        INK_DIM,
+                        egui::FontId::proportional(style::SIZE),
+                        style::TEXT_DIM,
                     );
                 }
             });
@@ -1339,10 +1413,64 @@ impl Browser {
         activated
     }
 
-    fn status_and_buttons(&mut self, ui: &mut Ui, settings: &mut Settings, poll: &mut Poll) {
+    /// The name field of Save As and Export, and the formats beside it (`.file-options`).
+    fn name_row(&mut self, ui: &mut Ui, name_id: Id) {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(RichText::new("Name").color(style::TEXT_DIM));
+            let w = ui.available_width()
+                - match self.mode {
+                    Mode::Export => 190.0,
+                    Mode::SaveSong => 128.0,
+                    _ => 0.0,
+                };
+            ui.add(
+                TextEdit::singleline(&mut self.name)
+                    .id(name_id)
+                    .text_color(style::TEXT_DIM)
+                    .margin(Margin::same(7))
+                    .desired_width(w.max(60.0)),
+            );
+            if self.mode == Mode::Export {
+                for f in ExportFormat::ALL {
+                    // the web app has no Ogg Vorbis encoder (orb-cli's encode.rs)
+                    if cfg!(target_arch = "wasm32") && f == ExportFormat::Ogg {
+                        continue;
+                    }
+                    let on = self.format == f;
+                    if style::button(ui, f.extension(), on).clicked() && !on {
+                        self.set_format(f);
+                    }
+                }
+            }
+            // the song format (this fork): .rbsx keeps the GENERATE and LFO settings, .rbs is
+            // the original's format
+            if self.mode == Mode::SaveSong {
+                for (rbs, label) in [(false, ".rbsx"), (true, ".rbs")] {
+                    let on = self.song_rbs == rbs;
+                    let r = style::button(ui, label, on).on_hover_text(if rbs {
+                        "ReBirth song: the original's format, without the GENERATE and LFO \
+                         settings"
+                    } else {
+                        "ORB-338X song: keeps the GENERATE and LFO settings too"
+                    });
+                    self.hits.push((format!("button:{label}"), r.rect));
+                    if r.clicked() && !on {
+                        self.set_song_rbs(rbs);
+                    }
+                }
+            }
+        });
+    }
+
+    /// All files and the extensions shown (`.view-options`), the overwrite question, the
+    /// error line.
+    fn view_options(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             let mut all = self.show_all;
-            if ui.checkbox(&mut all, "All files").changed() {
+            let text = RichText::new("All files").color(style::TEXT_DIM);
+            if ui.checkbox(&mut all, text).changed() {
                 self.set_show_all(all);
             }
             let exts = self
@@ -1350,10 +1478,13 @@ impl Browser {
                 .iter()
                 .map(|e| format!("*.{e}"))
                 .collect::<Vec<_>>();
-            ui.label(RichText::new(exts.join(" ")).color(INK_DIM).small());
+            ui.label(
+                RichText::new(exts.join(", "))
+                    .color(style::TEXT_DIM)
+                    .size(SMALL),
+            );
         });
-        if let Some(path) = self.confirm.clone() {
-            ui.add_space(2.0);
+        if let Some(path) = &self.confirm {
             ui.colored_label(
                 AMBER,
                 format!(
@@ -1362,44 +1493,111 @@ impl Browser {
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
                 ),
             );
-            ui.horizontal(|ui| {
-                let replace = ui.button("Replace  (Y)");
-                self.hits.push(("button:Replace".into(), replace.rect));
-                if replace.clicked() {
-                    *poll = self.confirm_overwrite(settings);
-                }
-                let back = ui.button("Back  (Enter, Esc, N)");
+        } else if let Some(e) = &self.error {
+            ui.colored_label(RED, e.as_str());
+        }
+    }
+
+    /// The dialog's buttons (`.actions`): Cancel and the mode's button, or the answers of the
+    /// overwrite question.
+    fn buttons(&mut self, ui: &mut Ui, settings: &mut Settings, poll: &mut Poll) {
+        style::actions(ui, |ui| {
+            if self.confirm.is_some() {
+                let back = style::button(ui, "Back  (Enter, Esc, N)", false);
                 self.hits.push(("button:Back".into(), back.rect));
                 if back.clicked() {
                     self.decline_overwrite();
                 }
-            });
-            return;
-        }
-        if let Some(e) = &self.error {
-            ui.add_space(2.0);
-            ui.colored_label(RED, e.as_str());
-        }
-        ui.add_space(self.gap());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(self.mode.button()).clicked() {
+                let replace = style::button(ui, "Replace  (Y)", true);
+                self.hits.push(("button:Replace".into(), replace.rect));
+                if replace.clicked() {
+                    *poll = self.confirm_overwrite(settings);
+                }
+                return;
+            }
+            if style::button(ui, self.mode.button(), true).clicked() {
                 *poll = self.activate(settings);
             }
-            if ui.button("Cancel").clicked() {
+            if style::button(ui, "Cancel", false).clicked() {
                 *poll = Poll::Cancelled;
             }
         });
     }
 }
 
-fn style(ui: &mut Ui) {
-    let v = ui.visuals_mut();
-    v.override_text_color = Some(INK);
-    v.selection.bg_fill = SLATE_LINE;
-    v.extreme_bg_color = BG;
-    v.widgets.inactive.weak_bg_fill = SLATE;
-    v.widgets.hovered.weak_bg_fill = SLATE_LINE;
-    v.widgets.active.weak_bg_fill = ORANGE;
+/// A section title of the side panel (`.section-title`): small, bold, light grey.
+/// The side panel's places: Songs, Mods, Documents (the web app: Exports, and Computer when a
+/// folder is mounted) and Home.
+fn places(settings: &Settings) -> Vec<(String, PathBuf)> {
+    let mut places: Vec<(String, PathBuf)> = Vec::new();
+    let songs = settings
+        .songs_dir
+        .clone()
+        .unwrap_or_else(settings::documents_dir);
+    let mods = settings
+        .mods_dir
+        .clone()
+        .unwrap_or_else(settings::documents_dir);
+    places.push(("Songs".into(), songs));
+    places.push(("Mods".into(), mods));
+    // the web app's disk has no Documents; its exports pass through their own folder
+    if cfg!(target_arch = "wasm32") {
+        #[cfg(target_arch = "wasm32")]
+        {
+            places.push(("Exports".into(), PathBuf::from(crate::web::EXPORTS)));
+            if let Some(c) = crate::web::mounted() {
+                places.insert(0, ("Computer".into(), c));
+            }
+        }
+    } else {
+        places.push(("Documents".into(), settings::documents_dir()));
+    }
+    if let Some(h) = settings::home_dir() {
+        places.push(("Home".into(), h));
+    }
+    places
+}
+
+/// The side panel's height with its places and recent folders `k` of their full size (the
+/// user's save-song-dialog: 32 px rows 2 px apart, 30 px section titles).
+fn side_height(settings: &Settings, k: f32) -> f32 {
+    let rows = places(settings).len() + settings.recent.len().max(1);
+    SIDE_FIXED + k * side_lists_h(rows)
+}
+
+/// The places and the recent folders at their full size: two titles, the space between them,
+/// the rows.
+fn side_lists_h(rows: usize) -> f32 {
+    2.0 * (SECTION_H + ROW_GAP) + SECTION_GAP + rows as f32 * (ROW_H + ROW_GAP) - ROW_GAP
+}
+
+fn section(ui: &mut Ui, text: &str, k: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(SIDE_W, SECTION_H * k), Sense::hover());
+    ui.painter().text(
+        egui::pos2(rect.left() + 8.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::new(SECTION, style::bold()),
+        style::TEXT_DIM,
+    );
+}
+
+/// A place of the side panel (`.side-panel li`): white, `#404040` under the pointer, and
+/// amber on it when it is the folder shown.
+fn side_row(ui: &mut Ui, text: &str, chosen: bool, k: f32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(SIDE_W, ROW_H * k), Sense::click());
+    if chosen || r.hovered() {
+        ui.painter()
+            .rect_filled(rect, style::ROW_ROUND, style::LINE);
+    }
+    let color = if chosen { style::CHOSEN } else { style::TEXT };
+    let font = egui::FontId::proportional(style::SIZE);
+    let galley = ui
+        .painter()
+        .layout(text.to_owned(), font, color, rect.width() - 16.0);
+    let at = egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().with_clip_rect(rect).galley(at, galley, color);
+    r
 }
 
 /// `/a/b/../c` without the dots, so the path bar stays short (no link resolution).

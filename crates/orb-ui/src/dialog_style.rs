@@ -197,13 +197,15 @@ pub fn body(ui: &mut Ui, text: &str) {
 }
 
 /// The row of buttons at the bottom of a dialog (`.actions`): a line above it, 20 px around
-/// it, the buttons at the right in the order `add` gives them, 8 px apart.
+/// it (always 20: the row is as tall as its buttons, the dialog not taller than its parts),
+/// the buttons at the right in the order `add` gives them, 8 px apart.
 pub fn actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     line(ui);
     Frame::new()
         .inner_margin(Margin::same(PAD))
         .show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // top-aligned: a centered row would take the window's free height around itself
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 add(ui)
             })
