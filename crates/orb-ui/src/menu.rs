@@ -22,10 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use eframe::egui::{
-    self, Align, Color32, Context, Frame, Id, Key, Layout, Margin, Modal, Modifiers, RichText,
-    Stroke, Ui,
-};
+use eframe::egui::{self, Color32, Context, Frame, Id, Key, Modal, Modifiers, RichText, Ui};
 use orb_cli::encode::Format;
 use orb_cli::info::SongFacts;
 use orb_cli::mods::{self, Kit, ModOpts, STANDARD};
@@ -35,9 +32,10 @@ use orb_engine::samples::SampleSet;
 
 use crate::app::App;
 use crate::browser::{Browser, ExportFormat, Mode};
+use crate::dialog_style as style;
 use crate::document::{self, Document};
 use crate::keys::KeyMode;
-use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
+use crate::palette::INK_DIM;
 use crate::session;
 use crate::shortcuts;
 use crate::update::edition;
@@ -1201,36 +1199,25 @@ impl App {
             Then::New => "before starting a new song",
             Then::Quit => "before closing",
         };
-        let frame = Frame::new()
-            .fill(SLATE_DARK)
-            .stroke(Stroke::new(1.0, SLATE_LINE))
-            .inner_margin(Margin::same(12))
-            .corner_radius(3.0);
+        // the user's save-dialog.html (dialog_style.rs)
         Modal::new(Id::unique("orb_unsaved"))
-            .frame(frame)
+            .frame(Frame::NONE)
             .backdrop_color(Color32::from_black_alpha(170))
             .show(ctx, |ui| {
-                ui.set_width(320.0);
-                ui.label(
-                    RichText::new(format!("Save changes to {}?", self.doc.name()))
-                        .color(INK)
-                        .strong()
-                        .size(15.0),
-                );
-                ui.label(
-                    RichText::new(format!("The song has unsaved changes {what}.")).color(INK_DIM),
-                );
-                ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(Answer::Cancel);
-                    }
-                    if ui.button("Don't Save").clicked() {
-                        answer = Some(Answer::DontSave);
-                    }
-                    if ui.button("Save").clicked() {
-                        answer = Some(Answer::Save);
-                    }
+                style::card(ui, 400.0, |ui| {
+                    style::title(ui, &format!("Save changes to {}?", self.doc.name()));
+                    style::body(ui, &format!("The song has unsaved changes {what}."));
+                    style::actions(ui, |ui| {
+                        if style::button(ui, "Cancel", false).clicked() {
+                            answer = Some(Answer::Cancel);
+                        }
+                        if style::button(ui, "Don't Save", false).clicked() {
+                            answer = Some(Answer::DontSave);
+                        }
+                        if style::button(ui, "Save", true).clicked() {
+                            answer = Some(Answer::Save);
+                        }
+                    });
                 });
             });
         if let Some(a) = answer {

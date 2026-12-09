@@ -15,6 +15,7 @@ pub mod behavior;
 pub mod browser;
 pub mod cell_menu;
 pub mod crash;
+pub mod dialog_style;
 pub mod document;
 pub mod drum_notes;
 pub mod error_box;
