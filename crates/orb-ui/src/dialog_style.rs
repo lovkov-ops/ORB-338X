@@ -278,6 +278,11 @@ const CLOSE: f32 = 16.0;
 /// After a window's content: the line under its header (`header`, from [`window_header`]) and
 /// the close button at the header's right. True when the button was clicked.
 pub fn window_close(ui: &mut Ui, header: egui::Rect) -> bool {
+    window_close_button(ui, header).clicked()
+}
+
+/// [`window_close`]'s button, for a dialog that keeps its place (the error box).
+pub fn window_close_button(ui: &mut Ui, header: egui::Rect) -> Response {
     let full = ui.min_rect();
     let y = header.bottom() + 0.5;
     ui.painter()
@@ -302,7 +307,7 @@ pub fn window_close(ui: &mut Ui, header: egui::Rect) -> bool {
     let s = Stroke::new(1.5, if r.hovered() { TEXT } else { TEXT_DIM });
     p.line_segment([c.left_top(), c.right_bottom()], s);
     p.line_segment([c.left_bottom(), c.right_top()], s);
-    r.on_hover_text("Close window").clicked()
+    r.on_hover_text("Close window")
 }
 
 /// A line between the parts of a window's content, 10 px from them.

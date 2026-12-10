@@ -14,16 +14,14 @@
 
 use std::path::Path;
 
-use eframe::egui::{
-    Align, Color32, Context, Frame, Id, Key, Layout, Margin, Modal, Modifiers, RichText, Stroke,
-};
+use eframe::egui::{Color32, Context, Frame, Id, Key, Modal, Modifiers};
 
 use crate::app::App;
 use crate::automation::{BEND, Key as LaneKey, LAST_POINT, Lane, Point, Shape, can_have};
 use crate::browser::{Browser, Mode};
+use crate::dialog_style as style;
 use crate::generate::Op;
 use crate::lfo;
-use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
 use crate::random::{MOVES, PARAMS};
 use crate::scale::{KEYS, SCALES, ScaleKeys};
 use orb_engine::frame::voices::{self, VoiceMix};
@@ -676,41 +674,32 @@ impl App {
         } else if key(Key::Escape) {
             answer = Some(FormatAnswer::Cancel);
         }
-        let frame = Frame::new()
-            .fill(SLATE_DARK)
-            .stroke(Stroke::new(1.0, SLATE_LINE))
-            .inner_margin(Margin::same(12))
-            .corner_radius(3.0);
+        // the user's save-dialog.html (dialog_style.rs)
         Modal::new(Id::unique("orb_rbsx_format"))
-            .frame(frame)
+            .frame(Frame::NONE)
             .backdrop_color(Color32::from_black_alpha(170))
             .show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.label(
-                    RichText::new(format!("Save {} as .rbsx?", self.doc.name()))
-                        .color(INK)
-                        .strong()
-                        .size(15.0),
-                );
-                ui.label(
-                    RichText::new(
+                style::card(ui, 400.0, |ui| {
+                    style::title(ui, &format!("Save {} as .rbsx?", self.doc.name()));
+                    style::body(
+                        ui,
                         "The song has settings of this app (GENERATE, the effects, the \
                          automation's points). An .rbsx keeps them with the song; an .rbs \
                          stays a plain ReBirth song without them.",
-                    )
-                    .color(INK_DIM),
-                );
-                ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(FormatAnswer::Cancel);
-                    }
-                    if ui.button("Save as .rbs").clicked() {
-                        answer = Some(FormatAnswer::Rbs);
-                    }
-                    if ui.button("Save as .rbsx").clicked() {
-                        answer = Some(FormatAnswer::Rbsx);
-                    }
+                    );
+                    style::actions(ui, |ui| {
+                        // as the unsaved-changes dialog: from the right Cancel, then the
+                        // answers
+                        if style::button(ui, "Cancel", false).clicked() {
+                            answer = Some(FormatAnswer::Cancel);
+                        }
+                        if style::button(ui, "Save as .rbs", false).clicked() {
+                            answer = Some(FormatAnswer::Rbs);
+                        }
+                        if style::button(ui, "Save as .rbsx", true).clicked() {
+                            answer = Some(FormatAnswer::Rbsx);
+                        }
+                    });
                 });
             });
         if let Some(a) = answer {

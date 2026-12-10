@@ -704,60 +704,61 @@ impl App {
     /// Draws the window of "Save to Local Machine As..." (Safari, Firefox): Enter saves,
     /// Escape cancels.
     pub(crate) fn save_as_ui(&mut self, ctx: &egui::Context) {
-        use crate::palette::{INK, INK_DIM, SLATE_DARK, SLATE_LINE};
-        use egui::{Align, Color32, Frame, Id, Key, Layout, Margin, Modal, RichText, Stroke};
+        use crate::dialog_style as style;
+        use egui::{Color32, Frame, Id, Key, Margin, Modal, RichText};
         let Some(mut w) = self.web.save_as.take() else {
             return;
         };
         let mut save = ctx.input(|i| i.key_pressed(Key::Enter));
         let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
-        let frame = Frame::new()
-            .fill(SLATE_DARK)
-            .stroke(Stroke::new(1.0, SLATE_LINE))
-            .inner_margin(Margin::same(12))
-            .corner_radius(3.0);
+        // the user's save-dialog.html and save-song-dialog.html's Name row (dialog_style.rs)
         Modal::new(Id::unique("orb_save_local"))
-            .frame(frame)
+            .frame(Frame::NONE)
             .backdrop_color(Color32::from_black_alpha(170))
             .show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.label(
-                    RichText::new("Save to Local Machine As")
-                        .color(INK)
-                        .strong()
-                        .size(15.0),
-                );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Name:").color(INK));
-                    let r = ui.add(egui::TextEdit::singleline(&mut w.name).desired_width(220.0));
-                    if std::mem::take(&mut w.focus) {
-                        r.request_focus();
-                    }
-                    let ext = if w.rbs { ".rbs" } else { ".rbsx" };
-                    ui.label(RichText::new(ext).color(INK_DIM));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Format:").color(INK));
-                    ui.selectable_value(&mut w.rbs, false, ".rbsx");
-                    ui.selectable_value(&mut w.rbs, true, ".rbs");
-                });
-                ui.label(
-                    RichText::new(
+                style::card(ui, 400.0, |ui| {
+                    style::title(ui, "Save to Local Machine As");
+                    Frame::new()
+                        .inner_margin(Margin {
+                            left: style::PAD,
+                            right: style::PAD,
+                            top: 0,
+                            bottom: 15,
+                        })
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.label(RichText::new("Name").color(style::TEXT_DIM));
+                                let edit = egui::TextEdit::singleline(&mut w.name)
+                                    .margin(7.0)
+                                    .text_color(style::TEXT_DIM)
+                                    .desired_width((ui.available_width() - 130.0).max(80.0));
+                                let r = ui.add(edit);
+                                if std::mem::take(&mut w.focus) {
+                                    r.request_focus();
+                                }
+                                if style::button(ui, ".rbsx", !w.rbs).clicked() {
+                                    w.rbs = false;
+                                }
+                                if style::button(ui, ".rbs", w.rbs).clicked() {
+                                    w.rbs = true;
+                                }
+                            });
+                        });
+                    style::body(
+                        ui,
                         "An .rbsx keeps this app's settings with the song (GENERATE, the \
                          effects, the automation's points); an .rbs is a plain ReBirth song. \
                          The song goes to the browser's downloads.",
-                    )
-                    .color(INK_DIM),
-                );
-                ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    if ui.button("Save").clicked() {
-                        save = true;
-                    }
+                    );
+                    style::actions(ui, |ui| {
+                        if style::button(ui, "Save", true).clicked() {
+                            save = true;
+                        }
+                        if style::button(ui, "Cancel", false).clicked() {
+                            cancel = true;
+                        }
+                    });
                 });
             });
         if cancel {

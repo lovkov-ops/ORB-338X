@@ -4,13 +4,10 @@
 //! windows). Several errors queue: one box at a time, in the order they came. What was done
 //! (`App::status`) stays on the status line.
 
-use eframe::egui::{
-    self, Align, Color32, Context, Event, Frame, Id, Key, Label, Layout, Margin, Order, RichText,
-    Sense, Stroke,
-};
+use eframe::egui::{self, Color32, Context, Event, Frame, Id, Key, Label, Margin, Order, RichText};
 
 use crate::app::App;
-use crate::palette::{AMBER, INK, INK_DIM, SLATE_DARK, SLATE_LINE};
+use crate::dialog_style as style;
 
 /// The box's title.
 pub const TITLE: &str = "Error";
@@ -139,11 +136,6 @@ impl App {
             self.clear_rects();
             return;
         };
-        let frame = Frame::new()
-            .fill(SLATE_DARK)
-            .stroke(Stroke::new(1.0, SLATE_LINE))
-            .inner_margin(Margin::same(12))
-            .corner_radius(3.0);
         // above the windows and the other modals (the prompt, the browser): Tooltip is the
         // highest order that is not a debug layer
         let id = Id::unique("orb_error_box");
@@ -165,63 +157,61 @@ impl App {
             })
         });
         // (the response of the box is not looked at: a click on the backdrop closes nothing)
+        // the user's dialogs (dialog_style.rs): the windows' header with its close button,
+        // the message, Copy and OK
         egui::Modal::new(id)
             .area(area)
-            .frame(frame)
+            .frame(Frame::NONE)
             .backdrop_color(Color32::from_black_alpha(170))
             .show(ctx, |ui| {
-                ui.set_width(WIDTH);
-                // the title bar: the title, and the close button at the right
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(TITLE).color(AMBER).strong().size(15.0));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (rect, r) =
-                            ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
-                        let color = if r.hovered() { AMBER } else { INK_DIM };
-                        let c = rect.shrink(5.0);
-                        let stroke = Stroke::new(1.5, color);
-                        ui.painter()
-                            .line_segment([c.left_top(), c.right_bottom()], stroke);
-                        ui.painter()
-                            .line_segment([c.left_bottom(), c.right_top()], stroke);
-                        self.error_close = Some(rect);
+                style::card(ui, WIDTH, |ui| {
+                    let header = style::window_header(ui, TITLE);
+                    Frame::new()
+                        .inner_margin(Margin {
+                            left: style::PAD,
+                            right: style::PAD,
+                            top: style::PAD,
+                            bottom: 15,
+                        })
+                        .show(ui, |ui| {
+                            // selectable: the text can be copied
+                            // (a long list scrolls instead of growing past the window)
+                            egui::ScrollArea::vertical()
+                                .max_height((ctx.content_rect().height() - 200.0).max(80.0))
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    let r = ui.add(
+                                        Label::new(RichText::new(&message).color(style::TEXT))
+                                            .wrap()
+                                            .selectable(true),
+                                    );
+                                    self.error_text = Some(r.rect);
+                                });
+                            let more = self.errors.len() - 1;
+                            if more > 0 {
+                                ui.add_space(6.0);
+                                let text = format!("{more} more");
+                                ui.label(RichText::new(text).color(style::TEXT_DIM).small());
+                            }
+                        });
+                    style::actions(ui, |ui| {
+                        let r = style::button(ui, OK, true);
+                        self.error_ok = Some(r.rect);
+                        // Escape takes the focus away: OK gets it back
+                        if ui.memory(|m| m.focused().is_none()) {
+                            r.request_focus();
+                        }
                         ok |= r.clicked();
+                        // Copy: the whole message to the clipboard; the box stays
+                        let c = style::button(ui, "Copy", false);
+                        self.error_copy = Some(c.rect);
+                        if c.clicked() {
+                            ui.ctx().copy_text(message.clone());
+                        }
                     });
-                });
-                ui.add_space(6.0);
-                // selectable: the text can be copied
-                // (a long list scrolls instead of growing past the window)
-                egui::ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 200.0).max(80.0))
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        let r = ui.add(
-                            Label::new(RichText::new(&message).color(INK))
-                                .wrap()
-                                .selectable(true),
-                        );
-                        self.error_text = Some(r.rect);
-                    });
-                let more = self.errors.len() - 1;
-                if more > 0 {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(format!("{more} more")).color(INK_DIM).small());
-                }
-                ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let r = ui.add(egui::Button::new(OK).min_size(egui::vec2(72.0, 0.0)));
-                    self.error_ok = Some(r.rect);
-                    // Escape takes the focus away: OK gets it back
-                    if ui.memory(|m| m.focused().is_none()) {
-                        r.request_focus();
-                    }
-                    ok |= r.clicked();
-                    // Copy: the whole message to the clipboard; the box stays
-                    let c = ui.add(egui::Button::new("Copy").min_size(egui::vec2(72.0, 0.0)));
-                    self.error_copy = Some(c.rect);
-                    if c.clicked() {
-                        ui.ctx().copy_text(message.clone());
-                    }
+                    let x = style::window_close_button(ui, header);
+                    self.error_close = Some(x.rect);
+                    ok |= x.clicked();
                 });
             });
         // no key and no paste or cut reaches what is under the box (Copy stays: it acts on the
