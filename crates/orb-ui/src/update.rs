@@ -18,6 +18,7 @@
 //! - `ORB_UPDATE_AS=<YYYY.MMDD.HHMM>` makes the app take that number as its own and check as a
 //!   release build, to try the offer with an older number.
 
+use crate::dialog_style as style;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
@@ -282,54 +283,64 @@ impl App {
             Outcome::Offer(_) => "Update Available",
             _ => "Check for Updates",
         };
+        let mut closed = false;
         egui::Window::new(title)
             .id(egui::Id::unique(("orb_update_window", self.update.serial)))
-            .open(&mut open)
+            // the user's dialogs' header (dialog_style.rs) with its close button
+            .title_bar(false)
+            .frame(style::window_frame())
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.add_space(4.0);
-                match &shown {
-                    Outcome::Offer(n) => {
-                        ui.label(format!("A new version of {NAME} is available."));
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("New: {n}\nYours: {own}")).color(INK_DIM));
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Download").clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(download_url()));
-                                close = true;
-                            }
-                            if ui.button("Later").clicked() {
-                                close = true;
-                            }
-                            if ui.button("Skip This Version").clicked() {
-                                self.settings.skip_version = Some(n.clone());
-                                if let Err(e) = self.settings.save() {
-                                    self.fail(e);
+                let header = style::window_header(ui, title);
+                style::window_body(ui, |ui| {
+                    ui.set_width(360.0);
+                    ui.add_space(4.0);
+                    match &shown {
+                        Outcome::Offer(n) => {
+                            ui.label(format!("A new version of {NAME} is available."));
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("New: {n}\nYours: {own}")).color(INK_DIM),
+                            );
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Download").clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(download_url()));
+                                    close = true;
                                 }
-                                close = true;
-                            }
-                        });
+                                if ui.button("Later").clicked() {
+                                    close = true;
+                                }
+                                if ui.button("Skip This Version").clicked() {
+                                    self.settings.skip_version = Some(n.clone());
+                                    if let Err(e) = self.settings.save() {
+                                        self.fail(e);
+                                    }
+                                    close = true;
+                                }
+                            });
+                        }
+                        Outcome::UpToDate => {
+                            ui.label(format!("{NAME} is up to date ({own})."));
+                            ui.add_space(10.0);
+                            close |= ui.button("OK").clicked();
+                        }
+                        Outcome::Failed(e) => {
+                            ui.label("Could not check for updates.");
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(e).color(INK_DIM));
+                            ui.add_space(10.0);
+                            close |= ui.button("OK").clicked();
+                        }
+                        Outcome::Quiet => {}
                     }
-                    Outcome::UpToDate => {
-                        ui.label(format!("{NAME} is up to date ({own})."));
-                        ui.add_space(10.0);
-                        close |= ui.button("OK").clicked();
-                    }
-                    Outcome::Failed(e) => {
-                        ui.label("Could not check for updates.");
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(e).color(INK_DIM));
-                        ui.add_space(10.0);
-                        close |= ui.button("OK").clicked();
-                    }
-                    Outcome::Quiet => {}
-                }
+                });
+                closed = style::window_close(ui, header);
             });
+        open &= !closed;
         if !open || close {
             self.update.shown = None;
         }

@@ -46,6 +46,8 @@ pub const ROW_ROUND: u8 = 4;
 pub const PAD: i8 = 20;
 /// The text size (10 pt).
 pub const SIZE: f32 = 13.0;
+/// A drop menu's least width (`.drop-menu`).
+pub const MENU_W: f32 = 200.0;
 
 /// The family of the bold texts: the titles and the buttons (Inter SemiBold, [`crate::fonts`]).
 pub fn bold() -> FontFamily {
@@ -53,7 +55,7 @@ pub fn bold() -> FontFamily {
 }
 
 /// The card's shadow (`0 8px 16px rgba(0, 0, 0, .5)`).
-fn shadow() -> Shadow {
+pub fn shadow() -> Shadow {
     Shadow {
         offset: [0, 8],
         blur: 16,
@@ -120,15 +122,73 @@ pub fn menu_style(style: &mut Style) {
         TextStyle::Button,
         FontId::new(SIZE, FontFamily::Proportional),
     );
-    style.spacing.button_padding = vec2(8.0, 4.0);
+    // `li`: 4 px 8 px around a 24 px line, 2 px apart; `.drop-menu`: 5 px 10 px around them
+    style.spacing.button_padding = vec2(8.0, 8.0);
     style.spacing.item_spacing.y = 2.0;
+    style.spacing.menu_margin = Margin::symmetric(10, 5);
     let w = &mut style.visuals.widgets;
     for wv in [&mut w.hovered, &mut w.active, &mut w.open] {
         wv.weak_bg_fill = LINE;
         wv.bg_fill = LINE;
         wv.corner_radius = CornerRadius::same(ROW_ROUND);
+        wv.expansion = 0.0;
     }
     w.inactive.corner_radius = CornerRadius::same(ROW_ROUND);
+    for wv in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        wv.fg_stroke.color = TEXT;
+    }
+    // `.inactive`: #808080 on the menu's #272727
+    style.visuals.disabled_alpha = 0.41;
+    // the line between the groups (`ul`'s border-bottom), 2 px from the items
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+}
+
+/// A menu's least width (`.drop-menu`'s 200 px less its 10 px sides): call first in a menu.
+pub fn menu_width(ui: &mut Ui) {
+    ui.set_min_width(MENU_W - 20.0);
+}
+
+/// A menu row with a check box (`radio`: a round button) before its text, a row as the
+/// others: 32 px high, 8 px in, #404040 under the pointer.
+pub fn menu_check(ui: &mut Ui, on: bool, radio: bool, text: &str) -> Response {
+    let font = FontId::new(SIZE, FontFamily::Proportional);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, TEXT);
+    // as wide as its text needs, the menu's least width or the menu's other rows
+    let w = (8.0 + 14.0 + 8.0 + galley.size().x + 8.0)
+        .max(MENU_W - 20.0)
+        .max(ui.min_rect().width());
+    let (rect, r) = ui.allocate_exact_size(vec2(w, 32.0), egui::Sense::click());
+    let p = ui.painter();
+    if r.hovered() {
+        p.rect_filled(rect, ROW_ROUND, LINE);
+    }
+    let mark = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 8.0 + 7.0, rect.center().y),
+        vec2(14.0, 14.0),
+    );
+    let fill = if r.hovered() { BUTTON_HOVER } else { LINE };
+    if radio {
+        p.circle_filled(mark.center(), 7.0, fill);
+        if on {
+            p.circle_filled(mark.center(), 3.0, TEXT);
+        }
+    } else {
+        p.rect_filled(mark, 3, fill);
+        if on {
+            let s = Stroke::new(1.6, TEXT);
+            let c = mark.center();
+            p.line_segment([c + vec2(-3.5, 0.0), c + vec2(-1.0, 3.0)], s);
+            p.line_segment([c + vec2(-1.0, 3.0), c + vec2(4.0, -3.5)], s);
+        }
+    }
+    let at = egui::pos2(mark.right() + 8.0, rect.center().y - galley.size().y / 2.0);
+    p.galley(at, galley, TEXT);
+    r
+}
+
+/// The line between a menu's groups, 2 px from the items above and below it.
+pub fn menu_line(ui: &mut Ui) {
+    ui.add(egui::Separator::default().spacing(1.0));
 }
 
 /// The card of a dialog: the border, the black outline around it and the shadow; no margin
@@ -180,6 +240,82 @@ pub fn header(ui: &mut Ui, text: &str) {
             ui.label(RichText::new(text).color(TEXT).family(bold()).size(SIZE));
         });
     line(ui);
+}
+
+/// A window's frame (Song Information, About, ...): the dialogs' card with no margin, its
+/// header and content set their own ([`window_header`], [`window_body`]).
+pub fn window_frame() -> Frame {
+    Frame::new()
+        .fill(FILL)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(CARD_ROUND))
+        .shadow(shadow())
+}
+
+/// A window's header: its title as the dialogs' ([`header`]), with the room of the close
+/// button at its right. Call [`window_close`] after the content, which draws the button and
+/// the line under the header across the window's final width.
+pub fn window_header(ui: &mut Ui, text: &str) -> egui::Rect {
+    let r = Frame::new()
+        .inner_margin(Margin {
+            left: PAD,
+            right: PAD + CLOSE as i8 + 8,
+            top: 9,
+            bottom: 9,
+        })
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(TEXT).family(bold()).size(SIZE));
+        })
+        .response
+        .rect;
+    ui.add_space(1.0);
+    r
+}
+
+/// The size of a window's close button.
+const CLOSE: f32 = 16.0;
+
+/// After a window's content: the line under its header (`header`, from [`window_header`]) and
+/// the close button at the header's right. True when the button was clicked.
+pub fn window_close(ui: &mut Ui, header: egui::Rect) -> bool {
+    let full = ui.min_rect();
+    let y = header.bottom() + 0.5;
+    ui.painter()
+        .hline(full.left()..=full.right(), y, Stroke::new(1.0, LINE));
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(
+            full.right() - f32::from(PAD) - CLOSE / 2.0,
+            header.center().y,
+        ),
+        vec2(CLOSE, CLOSE),
+    );
+    let r = ui.interact(
+        rect,
+        ui.scope_id().with("orb_window_close"),
+        egui::Sense::click(),
+    );
+    let p = ui.painter();
+    if r.hovered() {
+        p.rect_filled(rect.expand(2.0), ROW_ROUND, LINE);
+    }
+    let c = rect.shrink(4.0);
+    let s = Stroke::new(1.5, if r.hovered() { TEXT } else { TEXT_DIM });
+    p.line_segment([c.left_top(), c.right_bottom()], s);
+    p.line_segment([c.left_bottom(), c.right_top()], s);
+    r.on_hover_text("Close window").clicked()
+}
+
+/// A line between the parts of a window's content, 10 px from them.
+pub fn line_in(ui: &mut Ui) {
+    ui.add(egui::Separator::default().spacing(20.0));
+}
+
+/// A window's content, 20 px from its sides and its header's line.
+pub fn window_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new()
+        .inner_margin(Margin::same(PAD))
+        .show(ui, add)
+        .inner
 }
 
 /// A small dialog's text (`.content p`): light grey, wrapped, 20 px from the sides.

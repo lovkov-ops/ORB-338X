@@ -8,6 +8,7 @@
 //! action fails the first, a new or removed binding the second. The menu shortcuts come from
 //! [`crate::shortcuts`], the one definition of them.
 
+use crate::dialog_style as style;
 use eframe::egui::{self, Color32, Context, Key, KeyboardShortcut, Modifiers, RichText};
 
 use crate::app::App;
@@ -614,49 +615,57 @@ impl App {
         );
         let current = self.key_mode;
         // centered the way File > Info is (info.rs): pivot, default place, an id per open
+        let mut closed = false;
         egui::Window::new("Keyboard Shortcuts")
             .id(self.key_help_id())
-            .open(&mut open)
+            // the user's dialogs' header (dialog_style.rs) with its close button
+            .title_bar(false)
+            .frame(style::window_frame())
             .collapsible(false)
             .resizable(true)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(screen.center())
             .default_size(size)
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(format!("Keyboard mode now: {}", mode_name(current)))
-                        .strong()
-                        .color(CURRENT),
-                );
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (n, g) in groups(ctx.os().is_mac()).iter().enumerate() {
-                            ui.add_space(8.0);
-                            let is_current = is_current(g, current);
-                            let mut title = RichText::new(g.title).strong().size(15.0);
-                            title = title.color(if is_current { CURRENT } else { INK });
-                            ui.horizontal(|ui| {
-                                ui.label(title);
-                                if is_current {
-                                    ui.label(RichText::new("(current mode)").color(CURRENT));
-                                }
-                            });
-                            if !g.note.is_empty() {
-                                ui.label(RichText::new(g.note).color(INK_DIM));
-                            }
-                            egui::Grid::new(("orb_key_help_grid", n))
-                                .num_columns(2)
-                                .show(ui, |ui| {
-                                    for r in &g.rows {
-                                        ui.label(RichText::new(&r.keys).monospace().color(INK));
-                                        ui.add(egui::Label::new(r.what).wrap());
-                                        ui.end_row();
+                let header = style::window_header(ui, "Keyboard Shortcuts");
+                style::window_body(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("Keyboard mode now: {}", mode_name(current)))
+                            .strong()
+                            .color(CURRENT),
+                    );
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (n, g) in groups(ctx.os().is_mac()).iter().enumerate() {
+                                ui.add_space(8.0);
+                                let is_current = is_current(g, current);
+                                let mut title = RichText::new(g.title).strong().size(15.0);
+                                title = title.color(if is_current { CURRENT } else { INK });
+                                ui.horizontal(|ui| {
+                                    ui.label(title);
+                                    if is_current {
+                                        ui.label(RichText::new("(current mode)").color(CURRENT));
                                     }
                                 });
-                        }
-                    });
+                                if !g.note.is_empty() {
+                                    ui.label(RichText::new(g.note).color(INK_DIM));
+                                }
+                                egui::Grid::new(("orb_key_help_grid", n))
+                                    .num_columns(2)
+                                    .show(ui, |ui| {
+                                        for r in &g.rows {
+                                            ui.label(RichText::new(&r.keys).monospace().color(INK));
+                                            ui.add(egui::Label::new(r.what).wrap());
+                                            ui.end_row();
+                                        }
+                                    });
+                            }
+                        });
+                });
+                closed = style::window_close(ui, header);
             });
+        open &= !closed;
         if !open {
             self.key_help_open = false;
         }

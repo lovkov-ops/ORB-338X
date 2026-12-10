@@ -36,35 +36,38 @@ impl App {
     pub(crate) fn kit_menu(&mut self, r: &Response, k: usize) {
         let mut pick = None;
         let own = self.kit_of(k).cloned();
-        egui::Popup::menu(r).show(|ui| {
-            let song = format!("Song's kit ({})", self.doc.mod_name);
-            if ui.selectable_label(own.is_none(), song).clicked() {
-                pick = Some(Pick::Song);
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .selectable_label(own == Some(Kit::Standard), STANDARD)
-                .clicked()
-            {
-                pick = Some(Pick::Kit(Kit::Standard));
-                ui.close();
-            }
-            if let Some(Ok(list)) = &self.mod_list {
-                egui::ScrollArea::vertical()
-                    .max_height(300.0)
-                    .show(ui, |ui| {
-                        for e in list {
-                            let kit = Kit::Mod(e.path.clone());
-                            let on = own.as_ref() == Some(&kit);
-                            if ui.selectable_label(on, &e.name).clicked() {
-                                pick = Some(Pick::Kit(kit));
-                                ui.close();
+        egui::Popup::menu(r)
+            .style(crate::dialog_style::menu_style)
+            .show(|ui| {
+                crate::dialog_style::menu_width(ui);
+                let song = format!("Song's kit ({})", self.doc.mod_name);
+                if ui.selectable_label(own.is_none(), song).clicked() {
+                    pick = Some(Pick::Song);
+                    ui.close();
+                }
+                crate::dialog_style::menu_line(ui);
+                if ui
+                    .selectable_label(own == Some(Kit::Standard), STANDARD)
+                    .clicked()
+                {
+                    pick = Some(Pick::Kit(Kit::Standard));
+                    ui.close();
+                }
+                if let Some(Ok(list)) = &self.mod_list {
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            for e in list {
+                                let kit = Kit::Mod(e.path.clone());
+                                let on = own.as_ref() == Some(&kit);
+                                if ui.selectable_label(on, &e.name).clicked() {
+                                    pick = Some(Pick::Kit(kit));
+                                    ui.close();
+                                }
                             }
-                        }
-                    });
-            }
-        });
+                        });
+                }
+            });
         match pick {
             Some(Pick::Song) => self.use_kit_of(k, None),
             Some(Pick::Kit(kit)) => self.use_kit_of(k, Some(kit)),

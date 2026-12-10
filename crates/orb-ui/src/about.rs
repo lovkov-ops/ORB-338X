@@ -2,6 +2,7 @@
 //! its icon, as on the panel), the version and the project link in a small centered window. The
 //! version string is computed by `build.rs` (`crate::version`).
 
+use crate::dialog_style as style;
 use eframe::egui::{self, Context, Key, Modifiers, RichText};
 
 use crate::app::App;
@@ -105,15 +106,18 @@ impl App {
         let t = logo_anim::time_now(now, self.about_start.filter(|_| self.logo_anim));
         let mut open = true;
         // centered the way File > Info is (info.rs): pivot, default place, an id per open
+        let mut closed = false;
         egui::Window::new(format!("About {NAME}"))
             .id(self.about_id())
-            .open(&mut open)
+            // the user's dialogs' header (dialog_style.rs) with its close button
+            .title_bar(false)
+            .frame(style::window_frame())
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
-            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(0.0))
             .show(ctx, |ui| {
+                let header = style::window_header(ui, &format!("About {NAME}"));
                 // The layout of the mockup session (task-115), points from the top left of
                 // the content: the icon, the wordmark at 2x, and under its subtitle the
                 // version and the link, left-aligned. The images are SVG, so the loader
@@ -150,7 +154,9 @@ impl App {
                     let text = format!("Build {VERSION}");
                     ui.label(RichText::new(text).color(INK_DIM));
                 });
+                closed = style::window_close(ui, header);
             });
+        open &= !closed;
         if !open {
             self.about_open = false;
         }

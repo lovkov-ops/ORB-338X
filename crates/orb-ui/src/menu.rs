@@ -1281,8 +1281,12 @@ impl App {
             .exact_size(MENU_H)
             .show(ui, |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
-                    egui::MenuBar::new().ui(ui, |ui| {
+                    // the user's drop-menu.html (dialog_style.rs) for the menus; the bar itself
+                    // keeps egui's
+                    let config = egui::containers::menu::MenuConfig::new().style(style::menu_style);
+                    egui::MenuBar::new().config(config).ui(ui, |ui| {
                         ui.menu_button("File", |ui| {
+                            style::menu_width(ui);
                             if item(ui, "New", Some(&shortcuts::NEW)) {
                                 cmd = Some(Cmd::New);
                             }
@@ -1298,7 +1302,7 @@ impl App {
                             // the web app: a song from and to the computer, as any file
                             #[cfg(target_arch = "wasm32")]
                             {
-                                ui.separator();
+                                style::menu_line(ui);
                                 if item(ui, "Open from Local Machine...", None) {
                                     cmd = Some(Cmd::OpenLocal);
                                 }
@@ -1309,7 +1313,7 @@ impl App {
                             // the web app: songs to and from the computer
                             #[cfg(target_arch = "wasm32")]
                             {
-                                ui.separator();
+                                style::menu_line(ui);
                                 if crate::web::folders_supported() {
                                     if let Some(n) = crate::web::folder_to_reconnect()
                                         && item(ui, &format!("Reconnect Folder \"{n}\""), None)
@@ -1322,12 +1326,12 @@ impl App {
                                 } else if item(ui, "Upload Folder...", None) {
                                     cmd = Some(Cmd::UploadFolder);
                                 }
-                                ui.separator();
+                                style::menu_line(ui);
                             }
                             if item(ui, "Info...", None) {
                                 cmd = Some(Cmd::Info);
                             }
-                            ui.separator();
+                            style::menu_line(ui);
                             let ok = self.panel.transport.song_mode && !self.exporting();
                             let r = ui
                                 .add_enabled(ok, egui::Button::new("Export Loop as Audio File..."));
@@ -1342,6 +1346,7 @@ impl App {
                             }
                         });
                         ui.menu_button("Edit", |ui| {
+                            style::menu_width(ui);
                             // this fork: Undo and Redo of every edit (undo.rs)
                             for (label, sc, c, on) in [
                                 ("Undo", shortcuts::UNDO, Cmd::Undo, self.undo.can_undo()),
@@ -1354,7 +1359,7 @@ impl App {
                                     ui.close();
                                 }
                             }
-                            ui.separator();
+                            style::menu_line(ui);
                             let paste = self.can_paste_pattern();
                             if let Some(c) = crate::pattern_clip::pattern_menu_items(ui, paste) {
                                 cmd = Some(Cmd::Pattern(c));
@@ -1368,6 +1373,7 @@ impl App {
                             cmd = Some(Cmd::Zoom(!zoom));
                         }
                         ui.menu_button("Mods", |ui| {
+                            style::menu_width(ui);
                             let (std_on, checked) = match &self.mod_list {
                                 Some(Ok(l)) => self.mod_checks(l),
                                 _ => self.mod_checks(&[]),
@@ -1397,6 +1403,7 @@ impl App {
                                                     };
                                                     let pref = self.preferred_variant(e);
                                                     b.ui(ui, |ui| {
+                                                        style::menu_width(ui);
                                                         for v in &e.variants {
                                                             let mut t = v.label();
                                                             if pref.is_some_and(|p| p == v) {
@@ -1426,7 +1433,7 @@ impl App {
                                     ui.label(RichText::new(e).color(INK_DIM));
                                 }
                             }
-                            ui.separator();
+                            style::menu_line(ui);
                             if item(ui, "Choose file...", None) {
                                 cmd = Some(Cmd::ChooseModFile);
                             }
@@ -1437,7 +1444,7 @@ impl App {
                             if item(ui, "Refresh List", None) {
                                 cmd = Some(Cmd::RefreshMods);
                             }
-                            ui.separator();
+                            style::menu_line(ui);
                             let has_demo = self.has_demo();
                             let r = ui.add_enabled(has_demo, egui::Button::new("Demo Song"));
                             if r.clicked() {
@@ -1449,25 +1456,28 @@ impl App {
                             }
                         });
                         ui.menu_button("Options", |ui| {
-                            let mut v = self.panel.vintage;
-                            if ui.checkbox(&mut v, "Vintage ReBirth Synth Sound").clicked() {
+                            style::menu_width(ui);
+                            let v = self.panel.vintage;
+                            if style::menu_check(ui, v, false, "Vintage ReBirth Synth Sound")
+                                .clicked()
+                            {
                                 cmd = Some(Cmd::ToggleVintage);
                                 ui.close();
                             }
-                            let mut st = self.settings.startup_sound;
-                            if ui.checkbox(&mut st, "Play Mod Startup Sound").clicked() {
+                            let st = self.settings.startup_sound;
+                            if style::menu_check(ui, st, false, "Play Mod Startup Sound").clicked()
+                            {
                                 cmd = Some(Cmd::ToggleStartupSound);
                                 ui.close();
                             }
-                            let mut up = self.settings.check_updates;
-                            if ui
-                                .checkbox(&mut up, "Check for Updates at Startup")
+                            let up = self.settings.check_updates;
+                            if style::menu_check(ui, up, false, "Check for Updates at Startup")
                                 .clicked()
                             {
                                 cmd = Some(Cmd::ToggleUpdateCheck);
                                 ui.close();
                             }
-                            ui.separator();
+                            style::menu_line(ui);
                             let ctx = ui.ctx().clone();
                             let synth = format!(
                                 "Program Synth ({})",
@@ -1477,13 +1487,19 @@ impl App {
                                 "Select Patterns ({})",
                                 shortcuts::text(&ctx, &shortcuts::KEYS_PATTERNS)
                             );
-                            if ui.radio(self.key_mode == KeyMode::Synth, synth).clicked() {
+                            if style::menu_check(ui, self.key_mode == KeyMode::Synth, true, &synth)
+                                .clicked()
+                            {
                                 cmd = Some(Cmd::SetKeyMode(KeyMode::Synth));
                                 ui.close();
                             }
-                            if ui
-                                .radio(self.key_mode == KeyMode::Patterns, patterns)
-                                .clicked()
+                            if style::menu_check(
+                                ui,
+                                self.key_mode == KeyMode::Patterns,
+                                true,
+                                &patterns,
+                            )
+                            .clicked()
                             {
                                 cmd = Some(Cmd::SetKeyMode(KeyMode::Patterns));
                                 ui.close();
@@ -1491,6 +1507,7 @@ impl App {
                         });
                         // Last in the bar. An item is one line of `HELP_ITEMS`.
                         ui.menu_button("Help", |ui| {
+                            style::menu_width(ui);
                             for (text, c) in HELP_ITEMS {
                                 if item(ui, text, None) {
                                     cmd = Some(c.clone());

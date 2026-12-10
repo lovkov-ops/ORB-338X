@@ -17,6 +17,7 @@
 //! When the physical size does not fit the window, the splash is scaled down to fit and the
 //! window says so ([`splash_width`]).
 
+use crate::dialog_style as style;
 use eframe::egui::{self, Color32, Context, Key, Modifiers, RichText};
 use orb_cli::mods::{Kit, STANDARD};
 
@@ -309,9 +310,12 @@ impl App {
         let ppp = ctx.pixels_per_point();
         let mut shown = None;
         let mut open = true;
+        let mut closed = false;
         egui::Window::new("Mod Information")
             .id(self.mod_info_id())
-            .open(&mut open)
+            // the user's dialogs' header (dialog_style.rs) with its close button
+            .title_bar(false)
+            .frame(style::window_frame())
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
@@ -320,14 +324,19 @@ impl App {
             // else the content may use only the default area height (400)
             .default_height(screen.height() - 60.0)
             .show(ctx, |ui| {
-                // a window with `vscroll` starts 400 high; this one is as high as its content
-                egui::ScrollArea::vertical()
-                    .auto_shrink([true, true])
-                    .max_height(screen.height() - 70.0)
-                    .show(ui, |ui| {
-                        shown = body(ui, &missing, &tex, &details, basis, (ppp, max_width));
-                    });
+                let header = style::window_header(ui, "Mod Information");
+                style::window_body(ui, |ui| {
+                    // a window with `vscroll` starts 400 high; this one is as high as its content
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([true, true])
+                        .max_height(screen.height() - 150.0)
+                        .show(ui, |ui| {
+                            shown = body(ui, &missing, &tex, &details, basis, (ppp, max_width));
+                        });
+                });
+                closed = style::window_close(ui, header);
             });
+        open &= !closed;
         self.mod_info_shown = shown;
         if !open {
             self.mod_info_open = false;

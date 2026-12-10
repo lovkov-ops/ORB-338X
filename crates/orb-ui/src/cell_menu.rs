@@ -33,31 +33,20 @@ use eframe::egui::{
 use orb_engine::seq::{ARRANGE_BARS, EMPTY};
 
 use crate::app::{App, View};
+use crate::dialog_style as style;
 use crate::generate::GREEN;
 use crate::layout::{PANEL_H, PANEL_W};
 use crate::model::BAR;
-use crate::palette::{INK, SLATE_DARK};
 use crate::pattern_clip::PatternClip;
 
-/// The menu's size, its items' first top, their height, the line's place, the corners.
-const W: f32 = 100.0;
-const ITEM_Y: f32 = 4.0;
-const ITEM_DY: f32 = 13.0;
-const LINE_Y: f32 = ITEM_Y + 4.0 * ITEM_DY + 3.0;
-const LAST_Y: f32 = LINE_Y + 4.0;
-const H: f32 = LAST_Y + ITEM_DY + ITEM_Y + 1.0;
-/// Its height without PATTERN EDIT.
-const SHORT_H: f32 = 2.0 * ITEM_Y + 4.0 * ITEM_DY;
-/// The cells' menu (SELECT MULTIPLE under DELETE, so its first line and PATTERN EDIT one item
-/// lower): the second line (under PATTERN EDIT), the loop's items' first top, its height.
-const LINE2_Y: f32 = LAST_Y + 2.0 * ITEM_DY + 3.0;
-const LOOP_Y: f32 = LINE2_Y + 4.0;
-const CELLS_H: f32 = LOOP_Y + 2.0 * ITEM_DY + ITEM_Y;
-/// The menu with only the loop's items.
-const LOOP_H: f32 = 2.0 * ITEM_Y + 2.0 * ITEM_DY;
-const CORNER: f32 = 5.0;
-const TEXT: f32 = 6.8;
-const GRAY: Color32 = Color32::from_gray(0x56);
+/// The menu in points, as the drop menus (the user's drop-menu.html, dialog_style.rs): 200
+/// wide, 5 above and below its items and 10 beside them, the items 32 high and 2 apart with 2
+/// more around the line between two groups. It does not scale with the panel.
+const W: f32 = style::MENU_W;
+const PAD_X: f32 = 10.0;
+const PAD_Y: f32 = 5.0;
+const ITEM_H: f32 = 32.0;
+const GAP: f32 = 2.0;
 
 /// The first line of the cells' text on the clipboard.
 const HEADER: &str = "ORB-338X cells 1";
@@ -115,6 +104,8 @@ pub struct CellMenu {
     pub(crate) in_notes: bool,
     /// It is of the cells SELECT MULTIPLE chose: only CUT, COPY, PASTE and DELETE do something.
     pub(crate) multiple: bool,
+    /// The panel's points per panel pixel when it opened: its size is in points.
+    pub(crate) scale: f32,
 }
 
 impl CellMenu {
@@ -136,44 +127,49 @@ impl CellMenu {
         self.pattern.is_none() && self.row >= 4
     }
 
-    /// How much lower its first line and PATTERN EDIT are: the cells' menu has SELECT MULTIPLE
-    /// above them.
-    fn cells_dy(&self) -> f32 {
-        if self.items().contains(&Item::SelectMultiple) {
-            ITEM_DY
-        } else {
-            0.0
-        }
-    }
-
-    /// Its height.
-    fn height(&self) -> f32 {
+    /// Its items in groups, a line between two groups.
+    fn groups(&self) -> &'static [&'static [Item]] {
+        use Item::*;
         if self.in_notes {
-            SHORT_H
+            &[&[Cut, Copy, Paste, Delete]]
         } else if self.pattern.is_some() {
-            H
+            &[&[Cut, Copy, Paste, Delete], &[PatternEdit]]
         } else if self.loop_only() {
-            LOOP_H
+            &[&[LoopStart, LoopEnd]]
         } else {
-            CELLS_H
+            &[
+                &[Cut, Copy, Paste, Delete, SelectMultiple],
+                &[PatternEdit],
+                &[LoopStart, LoopEnd],
+            ]
         }
     }
 
-    /// Where an item's top is below its own.
-    fn item_y(&self, item: Item) -> f32 {
-        let first = |at: f32, of: Item| at + ITEM_DY * (item as usize - of as usize) as f32;
-        match item {
-            Item::PatternEdit => LAST_Y + self.cells_dy(),
-            Item::SelectMultiple => ITEM_Y + 4.0 * ITEM_DY,
-            Item::LoopStart | Item::LoopEnd if self.loop_only() => first(ITEM_Y, Item::LoopStart),
-            Item::LoopStart | Item::LoopEnd => first(LOOP_Y, Item::LoopStart),
-            _ => first(ITEM_Y, Item::Cut),
+    /// Its items' tops and its lines' places below its own top, and its height, in points.
+    fn layout(&self) -> (Vec<(Item, f32)>, Vec<f32>, f32) {
+        let (mut items, mut lines) = (Vec::new(), Vec::new());
+        let mut y = PAD_Y + GAP;
+        for (n, g) in self.groups().iter().enumerate() {
+            if n > 0 {
+                lines.push(y + 0.5);
+                y += 1.0 + GAP;
+            }
+            for &i in g.iter() {
+                items.push((i, y));
+                y += ITEM_H + GAP;
+            }
         }
+        (items, lines, y + PAD_Y)
+    }
+
+    /// Its height in points.
+    fn height(&self) -> f32 {
+        self.layout().2
     }
 
     /// Where it is (panel pixels).
     pub(crate) fn rect(&self) -> Rect {
-        Rect::from_min_size(self.at.into(), Vec2::new(W, self.height()))
+        Rect::from_min_size(self.at.into(), Vec2::new(W, self.height()) / self.scale)
     }
 }
 
@@ -239,8 +235,9 @@ impl App {
             pattern: None,
             in_notes: false,
             multiple: false,
+            scale: self.view_scale,
         };
-        m.at = menu_at(at, m.height());
+        m.at = menu_at(at, &m);
         self.cell_menu = Some(m);
     }
 
@@ -261,8 +258,9 @@ impl App {
             pattern: None,
             in_notes: false,
             multiple: true,
+            scale: self.view_scale,
         };
-        m.at = menu_at(at, m.height());
+        m.at = menu_at(at, &m);
         self.cell_menu = Some(m);
     }
 
@@ -274,15 +272,18 @@ impl App {
         button: (f32, f32, f32, f32),
         at: Pos2,
     ) {
-        self.cell_menu = Some(CellMenu {
-            at: menu_at(at, H),
+        let mut m = CellMenu {
+            at: (0.0, 0.0),
             row,
             bars: Vec::new(),
             bar: 0,
             pattern: Some((pattern, button)),
             in_notes: false,
             multiple: false,
-        });
+            scale: self.view_scale,
+        };
+        m.at = menu_at(at, &m);
+        self.cell_menu = Some(m);
     }
 
     /// Opens the menu of pattern `pattern` of row `row` on its button in PATTERN EDIT's window.
@@ -295,8 +296,8 @@ impl App {
     ) {
         self.open_pattern_menu(row, pattern, button, at);
         if let Some(m) = &mut self.cell_menu {
-            m.at = menu_at(at, SHORT_H);
             m.in_notes = true;
+            m.at = menu_at(at, m);
         }
     }
 
@@ -304,7 +305,15 @@ impl App {
     pub fn cell_menu_rect(&self, item: Item) -> Option<(f32, f32, f32, f32)> {
         let m = (self.cell_menu.as_ref()).filter(|m| m.items().contains(&item))?;
         let (x, y) = m.at;
-        Some((x, y + m.item_y(item), W, ITEM_DY))
+        let (items, _, _) = m.layout();
+        let top = items.iter().find(|e| e.0 == item)?.1;
+        let k = m.scale;
+        Some((
+            x + PAD_X / k,
+            y + top / k,
+            (W - 2.0 * PAD_X) / k,
+            ITEM_H / k,
+        ))
     }
 
     /// Whether an item of the open menu does something.
@@ -516,12 +525,16 @@ impl App {
             self.cell_menu = None;
             return;
         }
-        let k = view.scale;
-        let r = m.rect();
-        let rect = view.rect(r.min.x, r.min.y, r.width(), r.height());
+        // the menu in points at its panel place (the user's drop menus, dialog_style.rs)
+        let (items, lines, height) = m.layout();
+        let top = view.rect(m.at.0, m.at.1, 0.0, 0.0).min;
+        let rect = Rect::from_min_size(top, Vec2::new(W, height));
         let item = |i: Item| {
-            let r = self.cell_menu_rect(i);
-            r.map_or(Rect::NOTHING, |(x, y, w, h)| view.rect(x, y, w, h))
+            let y = items.iter().find(|e| e.0 == i).map_or(0.0, |e| e.1);
+            Rect::from_min_size(
+                top + Vec2::new(PAD_X, y),
+                Vec2::new(W - 2.0 * PAD_X, ITEM_H),
+            )
         };
         // its pattern's button is outlined, as its cells are (the window's by the window)
         if let Some((_, button)) = m.pattern.filter(|_| !m.in_notes) {
@@ -547,26 +560,33 @@ impl App {
             .show(&ctx, |ui| {
                 ui.allocate_exact_size(rect.size(), Sense::click());
                 let p = ui.painter();
-                let round = |px: f32| CornerRadius::same((px * k).round() as u8);
-                p.rect_filled(rect, round(CORNER), Color32::BLACK);
-                let line_y = LINE_Y + m.cells_dy();
-                let line = |x: f32| view.rect(m.at.0 + x, m.at.1 + line_y, 0.0, 0.0).min;
-                let stroke = Stroke::new((0.8 * k).max(1.0), GRAY);
-                if m.in_notes {
-                    // on the window, which is black too
-                    p.rect_stroke(rect, round(CORNER), stroke, egui::StrokeKind::Inside);
-                } else if !m.loop_only() {
-                    p.line_segment([line(4.0), line(W - 4.0)], stroke);
-                }
-                if m.items().len() == Item::ALL.len() {
-                    let line = |x: f32| view.rect(m.at.0 + x, m.at.1 + LINE2_Y, 0.0, 0.0).min;
-                    p.line_segment([line(4.0), line(W - 4.0)], stroke);
+                let round = CornerRadius::same(style::CARD_ROUND);
+                p.add(style::shadow().as_shape(rect, round));
+                // `.drop-menu`: #272727, a #404040 border and a black outline around it
+                p.rect(
+                    rect.expand(1.0),
+                    CornerRadius::same(style::CARD_ROUND + 1),
+                    Color32::BLACK,
+                    Stroke::NONE,
+                    egui::StrokeKind::Inside,
+                );
+                p.rect(
+                    rect,
+                    round,
+                    style::FILL,
+                    Stroke::new(1.0, style::LINE),
+                    egui::StrokeKind::Inside,
+                );
+                for y in &lines {
+                    let y = rect.min.y + y;
+                    let x = rect.min.x + PAD_X..=rect.max.x - PAD_X;
+                    p.hline(x, y, Stroke::new(1.0, style::LINE));
                 }
                 for &i in m.items() {
                     let r = item(i);
                     let on = self.cell_menu_usable(i);
                     if on && hover.is_some_and(|h| r.contains(h)) {
-                        p.rect_filled(r.shrink2(Vec2::new(4.0 * k, k)), round(2.0), SLATE_DARK);
+                        p.rect_filled(r, style::ROW_ROUND, style::LINE);
                     }
                     let key = match i {
                         Item::Cut => Some(&crate::pattern_clip::CUT),
@@ -574,14 +594,15 @@ impl App {
                         Item::Paste => Some(&crate::pattern_clip::PASTE),
                         _ => None,
                     };
-                    let word = i.word();
-                    let color = if on { INK } else { GRAY };
-                    let at = r.left_center() + Vec2::new(9.0 * k, 0.0);
-                    paint_spaced(ui, at, Align2::LEFT_CENTER, word, TEXT, color, k);
+                    let font = FontId::proportional(style::SIZE);
+                    let color = if on { style::TEXT } else { style::TEXT_OFF };
+                    let at = r.left_center() + Vec2::new(8.0, 0.0);
+                    p.text(at, Align2::LEFT_CENTER, i.word(), font.clone(), color);
                     if let Some(key) = key {
-                        let at = r.right_center() - Vec2::new(9.0 * k, 0.0);
-                        let text = crate::shortcuts::text(&ctx, key).replace("Cmd+", "⌘");
-                        paint_spaced(ui, at, Align2::RIGHT_CENTER, &text, 6.0, GRAY, k);
+                        let at = r.right_center() - Vec2::new(8.0, 0.0);
+                        let text = crate::shortcuts::text(&ctx, key);
+                        let weak = ui.visuals().weak_text_color();
+                        p.text(at, Align2::RIGHT_CENTER, text, font, weak);
                     }
                 }
             });
@@ -599,9 +620,13 @@ impl App {
     }
 }
 
-/// The place of a menu `h` high for a click at `at`: inside the panel.
-fn menu_at(at: Pos2, h: f32) -> (f32, f32) {
-    (at.x.min(PANEL_W - W - 2.0), at.y.min(PANEL_H - h - 2.0))
+/// The place of menu `m` for a click at `at`: inside the panel.
+fn menu_at(at: Pos2, m: &CellMenu) -> (f32, f32) {
+    let size = Vec2::new(W, m.height()) / m.scale;
+    (
+        at.x.min(PANEL_W - size.x - 2.0).max(0.0),
+        at.y.min(PANEL_H - size.y - 2.0).max(0.0),
+    )
 }
 
 /// The outline of the button the open menu is of.

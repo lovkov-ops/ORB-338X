@@ -2239,8 +2239,8 @@ fn the_about_window_opens_centered_and_closes() {
     let r = rect(&h).expect("drawn again");
     let off = (r.center() - screen.center()).abs();
     assert!(off.x < 3.0 && off.y < 3.0, "centered again: {r:?}");
-    // the close button is at the right end of the title bar
-    let close = Pos2::new(r.max.x - 12.0, r.min.y + 10.0);
+    // the close button is at the right end of the header, 20 in (dialog_style.rs)
+    let close = Pos2::new(r.max.x - 28.0, r.min.y + 17.0);
     h.click(close);
     h.frame(vec![]);
     assert!(!h.app.about_is_open(), "the close button closes it");
@@ -2309,8 +2309,8 @@ fn the_mod_info_window_opens_centered_shows_the_kit_and_closes() {
     let r = rect(&h).expect("drawn again");
     let off = (r.center() - screen.center()).abs();
     assert!(off.x < 3.0 && off.y < 3.0, "centered again: {r:?}");
-    // the close button is at the right end of the title bar
-    h.click(Pos2::new(r.max.x - 12.0, r.min.y + 10.0));
+    // the close button is at the right end of the header, 20 in (dialog_style.rs)
+    h.click(Pos2::new(r.max.x - 28.0, r.min.y + 17.0));
     h.frame(vec![]);
     assert!(!h.app.mod_info_is_open(), "the close button closes it");
 }
@@ -2419,7 +2419,7 @@ fn the_key_help_window_opens_centered_marks_the_mode_and_closes() {
     let r = rect(&h).expect("drawn again");
     let off = (r.center() - screen.center()).abs();
     assert!(off.x < 3.0 && off.y < 3.0, "centered again: {r:?}");
-    let close = Pos2::new(r.max.x - 12.0, r.min.y + 10.0);
+    let close = Pos2::new(r.max.x - 28.0, r.min.y + 17.0);
     h.click(close);
     h.frame(vec![]);
     assert!(!h.app.key_help_is_open(), "the close button closes it");

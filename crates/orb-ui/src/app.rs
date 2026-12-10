@@ -378,6 +378,8 @@ pub struct App {
     /// them (cell_menu.rs) and the notes' window (notes.rs).
     pub(crate) cell_clip: Option<crate::cell_menu::CellClip>,
     pub(crate) cell_menu: Option<crate::cell_menu::CellMenu>,
+    /// The panel's points per panel pixel in the last frame: the cell menu is sized in points.
+    pub(crate) view_scale: f32,
     pub(crate) notes: Option<crate::notes::Notes>,
     pub notes_look: crate::notes::Look,
     /// The pattern Copy or Cut took last (`pattern_clip.rs`).
@@ -483,6 +485,7 @@ impl App {
             pattern_clip: None,
             cell_clip: None,
             cell_menu: None,
+            view_scale: 1.0,
             notes: None,
             notes_look: Default::default(),
             clip_text: None,
@@ -976,6 +979,7 @@ impl App {
         } else {
             View::fit(avail, ui.ctx().pixels_per_point())
         };
+        self.view_scale = view.scale;
         // a scrolled panel stays below the menu bar
         let clip = ui.clip_rect();
         ui.set_clip_rect(avail.intersect(clip));
@@ -2080,30 +2084,33 @@ enum SlotPick {
 /// swap with.
 fn fx_menu(r: &egui::Response, panel: &crate::model::Panel, slot: usize) -> Option<SlotPick> {
     let mut pick = None;
-    egui::Popup::menu(r).show(|ui| {
-        for (kind, name) in FX_NAMES {
-            let Some(fx) = crate::model::fx_code(kind) else {
-                continue;
-            };
-            let own = panel.slots[slot] == fx;
-            ui.add_enabled_ui(own || panel.can_put(slot, fx), |ui| {
-                if ui.selectable_label(own, name).clicked() {
-                    if !own {
-                        pick = Some(SlotPick::Put(fx));
+    egui::Popup::menu(r)
+        .style(crate::dialog_style::menu_style)
+        .show(|ui| {
+            crate::dialog_style::menu_width(ui);
+            for (kind, name) in FX_NAMES {
+                let Some(fx) = crate::model::fx_code(kind) else {
+                    continue;
+                };
+                let own = panel.slots[slot] == fx;
+                ui.add_enabled_ui(own || panel.can_put(slot, fx), |ui| {
+                    if ui.selectable_label(own, name).clicked() {
+                        if !own {
+                            pick = Some(SlotPick::Put(fx));
+                        }
+                        ui.close();
                     }
+                });
+            }
+            crate::dialog_style::menu_line(ui);
+            for o in (0..4).filter(|&o| o != slot) {
+                let label = format!("Swap with slot {}", o + 1);
+                let can = panel.slots[o] != panel.slots[slot];
+                if ui.add_enabled(can, egui::Button::new(label)).clicked() {
+                    pick = Some(SlotPick::Swap(o));
                     ui.close();
                 }
-            });
-        }
-        ui.separator();
-        for o in (0..4).filter(|&o| o != slot) {
-            let label = format!("Swap with slot {}", o + 1);
-            let can = panel.slots[o] != panel.slots[slot];
-            if ui.add_enabled(can, egui::Button::new(label)).clicked() {
-                pick = Some(SlotPick::Swap(o));
-                ui.close();
             }
-        }
-    });
+        });
     pick
 }

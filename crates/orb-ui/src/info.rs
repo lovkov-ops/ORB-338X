@@ -4,6 +4,7 @@
 //! [`set_field`]): an edit changes the document's song and marks it modified; the other facts
 //! are read-only.
 
+use crate::dialog_style as style;
 use eframe::egui::{self, Context, Key, Modifiers, RichText};
 use orb_cli::info::{SongFacts, last_tick};
 use orb_cli::mods::{Kit, STANDARD};
@@ -348,7 +349,9 @@ pub const INFO_W: f32 = 570.0;
 /// The horizontal space between the grid's columns.
 const GRID_GAP: f32 = 12.0;
 /// The width of the label column, the same in the window's three grids.
-const LABEL_W: f32 = 72.0;
+const LABEL_W: f32 = 90.0;
+/// A one-line edit's height: the label beside an edit is as high.
+const EDIT_H: f32 = 28.0;
 
 /// A web address as a link when it is one, else as plain text.
 /// A cut text shows all of it on hover (a link's hover is its address).
@@ -404,86 +407,115 @@ impl App {
         // frame whatever its size, and dragging moves the stored place.
         let window = egui::Window::new("Song Information")
             .id(self.info_id())
-            .open(&mut open)
+            // the user's dialogs' header (dialog_style.rs) with its close button
+            .title_bar(false)
+            .frame(style::window_frame())
             .collapsible(false)
             .resizable(true)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
-            .vscroll(true)
             // a small window: the info scrolls in a window that fits
             .max_size(ctx.content_rect().size() - egui::vec2(16.0, 16.0))
             .default_width(INFO_W);
         let doc = &mut self.doc;
+        let mut close = false;
         window.show(ctx, |ui| {
-            // the value column of the edits grid is what the window leaves after the label
-            // column and the grid's spacing
-            let value_w = ui.available_width() - LABEL_W - GRID_GAP;
-            let row = |ui: &mut egui::Ui, k: &str, v: &str| {
-                ui.label(RichText::new(k).color(INK_DIM));
-                // the value may be cut at the window's edge: the hover has all of it
-                ui.label(RichText::new(v).color(INK)).on_hover_text(v);
-                ui.end_row();
-            };
-            // three grids with the same label column: the file, the editable song information
-            // and the read-only facts, with a line between them
-            let grid = |id: &str| {
-                egui::Grid::new(id)
-                    .num_columns(2)
-                    .spacing([GRID_GAP, 4.0])
-                    .min_col_width(LABEL_W)
-            };
-            // in the read-only grids a long value (a deep folder, a web address) is cut at
-            // the window's edge and never widens the window
-            let cut = |ui: &mut egui::Ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            };
-            grid("orb_song_info_file").show(ui, |ui| {
-                cut(ui);
-                row(ui, "File", &info.name);
-                if let Some(f) = &info.folder {
-                    row(ui, "Folder", f);
-                }
-            });
-            ui.separator();
-            grid("orb_song_info_edits").show(ui, |ui| {
-                for field in Field::ALL {
-                    ui.label(RichText::new(field.label()).color(INK_DIM));
-                    field_ui(ui, doc, field, value_w);
-                    ui.end_row();
-                }
-            });
-            ui.separator();
-            grid("orb_song_info_grid").show(ui, |ui| {
-                cut(ui);
-                row(
-                    ui,
-                    "Mod",
-                    &format!("{} ({})", info.mod_name, info.mod_state.text()),
-                );
-                ui.label(RichText::new("Mod web").color(INK_DIM));
-                link(ui, &info.mod_www);
-                ui.end_row();
-                ui.label(RichText::new("Mod ftp").color(INK_DIM));
-                ui.label(RichText::new(&info.mod_ftp).color(INK))
-                    .on_hover_text(&info.mod_ftp);
-                ui.end_row();
-                row(ui, "Format", &info.format);
-                row(ui, "Tempo", &format!("{:.3} BPM", info.bpm));
-                row(ui, "Mode", if info.song_mode { "song" } else { "pattern" });
-                row(ui, "Loop", if info.looping { "on" } else { "off" });
-                row(ui, "Shuffle", &info.shuffle.to_string());
-                row(
-                    ui,
-                    "Synth sound",
-                    if info.vintage {
-                        "vintage"
-                    } else {
-                        "ReBirth 2.0"
-                    },
-                );
-                row(ui, "Last event", &info.last_event_text());
-            });
+            let header = style::window_header(ui, "Song Information");
+            // the info scrolls in a window that fits, under its header
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    style::window_body(ui, |ui| {
+                        // the value column of the edits grid is what the window leaves after the
+                        // label column and the grid's spacing
+                        let value_w = ui.available_width() - LABEL_W - GRID_GAP;
+                        let row = |ui: &mut egui::Ui, k: &str, v: &str| {
+                            ui.label(RichText::new(k).color(INK_DIM));
+                            // the value may be cut at the window's edge: the hover has all of it
+                            ui.label(RichText::new(v).color(INK)).on_hover_text(v);
+                            ui.end_row();
+                        };
+                        // three grids with the same label column: the file, the editable song
+                        // information and the read-only facts, with a line
+                        // between them
+                        let grid = |id: &str| {
+                            egui::Grid::new(id)
+                                .num_columns(2)
+                                .spacing([GRID_GAP, 10.0])
+                                .min_col_width(LABEL_W)
+                        };
+                        // in the read-only grids a long value (a deep folder, a web address) is cut
+                        // at the window's edge and never widens the window
+                        let cut = |ui: &mut egui::Ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                        };
+                        grid("orb_song_info_file").show(ui, |ui| {
+                            cut(ui);
+                            row(ui, "File", &info.name);
+                            if let Some(f) = &info.folder {
+                                row(ui, "Folder", f);
+                            }
+                        });
+                        style::line_in(ui);
+                        // the edits: a row each, its label beside the edit's first line, 10 px
+                        // between the rows (a grid would center a label on the multi-line edit
+                        // and let the rows touch)
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.y = 10.0;
+                            for field in Field::ALL {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = GRID_GAP;
+                                    let (r, _) = ui.allocate_exact_size(
+                                        egui::vec2(LABEL_W, EDIT_H),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().text(
+                                        r.left_center(),
+                                        egui::Align2::LEFT_CENTER,
+                                        field.label(),
+                                        egui::FontId::proportional(style::SIZE),
+                                        INK_DIM,
+                                    );
+                                    field_ui(ui, doc, field, value_w);
+                                });
+                            }
+                        });
+                        style::line_in(ui);
+                        grid("orb_song_info_grid").show(ui, |ui| {
+                            cut(ui);
+                            row(
+                                ui,
+                                "Mod",
+                                &format!("{} ({})", info.mod_name, info.mod_state.text()),
+                            );
+                            ui.label(RichText::new("Mod web").color(INK_DIM));
+                            link(ui, &info.mod_www);
+                            ui.end_row();
+                            ui.label(RichText::new("Mod ftp").color(INK_DIM));
+                            ui.label(RichText::new(&info.mod_ftp).color(INK))
+                                .on_hover_text(&info.mod_ftp);
+                            ui.end_row();
+                            row(ui, "Format", &info.format);
+                            row(ui, "Tempo", &format!("{:.3} BPM", info.bpm));
+                            row(ui, "Mode", if info.song_mode { "song" } else { "pattern" });
+                            row(ui, "Loop", if info.looping { "on" } else { "off" });
+                            row(ui, "Shuffle", &info.shuffle.to_string());
+                            row(
+                                ui,
+                                "Synth sound",
+                                if info.vintage {
+                                    "vintage"
+                                } else {
+                                    "ReBirth 2.0"
+                                },
+                            );
+                            row(ui, "Last event", &info.last_event_text());
+                        });
+                    });
+                });
+            close = style::window_close(ui, header);
         });
+        open &= !close;
         if !open {
             self.info_open = false;
         }
