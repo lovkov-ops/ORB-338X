@@ -34,6 +34,8 @@ pub mod menu;
 pub mod mod_info;
 pub mod model;
 pub mod notes;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod os_open;
 pub mod palette;
 pub mod pattern_clip;
 pub mod random;

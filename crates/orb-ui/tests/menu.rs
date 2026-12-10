@@ -911,6 +911,36 @@ fn the_unsaved_prompt_guards_opening_another_song() {
     assert_eq!(read_rbs(&work).tb303[0].params[3], 16);
 }
 
+/// (this fork) A song the system asks to open (the Finder, a second start, os_open.rs) opens as
+/// File > Open: with unsaved changes it asks first, and it waits while a question is open.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_song_the_system_opens_asks_about_unsaved_changes() {
+    let a = root().join("tests/songs/diag/songs/303_saw_lowcut.rbs");
+    let b = root().join("tests/songs/diag/songs/303_accent0.rbs");
+    let mut h = Harness::new();
+    // (only this test's app takes them, as only the real app does)
+    h.app.open_asked_songs = true;
+    h.open(&a);
+    orb_ui::os_open::push(b.clone());
+    h.frame(vec![]);
+    assert_eq!(h.app.doc.path.as_deref(), Some(b.as_path()));
+    // modified: asks; one more song waits for the answer
+    h.open(&a);
+    h.app.panel.set_knob("tb303_1.cutoff", 123);
+    h.frame(vec![]);
+    orb_ui::os_open::push(b.clone());
+    h.frame(vec![]);
+    assert!(h.app.prompting());
+    assert_eq!(h.app.doc.path.as_deref(), Some(a.as_path()));
+    orb_ui::os_open::push(a.clone());
+    h.frame(vec![]);
+    h.app.answer(Answer::DontSave);
+    assert_eq!(h.app.doc.path.as_deref(), Some(b.as_path()));
+    h.frame(vec![]);
+    assert_eq!(h.app.doc.path.as_deref(), Some(a.as_path()));
+}
+
 #[test]
 fn the_unsaved_prompt_guards_closing_and_save_as_for_a_new_song() {
     let dir = tempfile::tempdir().unwrap();

@@ -248,6 +248,16 @@ fn main() -> eframe::Result {
     if debug_panic == Some(DebugPanic::Start) {
         panic!("--debug-panic: a deliberate panic");
     }
+    // Windows and Linux: a song opened while the app runs goes to that app (this fork,
+    // os_open.rs); macOS has the Finder's Apple Event for it
+    #[cfg(not(target_os = "macos"))]
+    // (not a screenshot's run)
+    if let Some(path) = &song
+        && shot.is_none()
+        && orb_ui::os_open::instance::hand_over(path)
+    {
+        return Ok(());
+    }
 
     let panel = if demo { Panel::demo() } else { Panel::new() };
     let mut link = None;
@@ -302,12 +312,19 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
+    // a song the Finder opens (this fork, os_open.rs)
+    #[cfg(target_os = "macos")]
+    orb_ui::os_open::listen();
+    #[cfg(not(target_os = "macos"))]
+    orb_ui::os_open::instance::serve();
     eframe::run_native(
         "ORB-338X",
         options,
         Box::new(move |cc| {
             // always dark, whatever the system theme (task-127; `App::show` keeps it)
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
+            // a song the system asks for wakes the app (os_open.rs)
+            orb_ui::os_open::set_context(&cc.egui_ctx);
             // Inter for the menus and windows (this fork, fonts.rs)
             orb_ui::fonts::install(&cc.egui_ctx);
             // ORB_GPU_INFO=1 prints the adapter wgpu chose (scripts/appimage-smoke.sh)
@@ -342,6 +359,7 @@ fn main() -> eframe::Result {
             app.samples = app_samples;
             app.audio_health = audio_health;
             app.menu = true;
+            app.open_asked_songs = true;
             app.enable_logo_anim();
             app.settings = Settings::load();
             // this fork: a newer release offered (update.rs); not in a screenshot

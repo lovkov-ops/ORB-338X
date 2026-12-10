@@ -382,6 +382,9 @@ pub struct App {
     pub(crate) view_scale: f32,
     pub(crate) notes: Option<crate::notes::Notes>,
     pub notes_look: crate::notes::Look,
+    /// It takes the songs the system asks to open (os_open.rs): the app main.rs runs, not a
+    /// test's.
+    pub open_asked_songs: bool,
     /// The pattern Copy or Cut took last (`pattern_clip.rs`).
     pub(crate) pattern_clip: Option<crate::pattern_clip::PatternClip>,
     /// Its text, for the system clipboard at the end of the frame.
@@ -488,6 +491,7 @@ impl App {
             view_scale: 1.0,
             notes: None,
             notes_look: Default::default(),
+            open_asked_songs: false,
             clip_text: None,
             audition_tables: None,
             heard_early: false,
@@ -968,6 +972,9 @@ impl App {
         if ui.ctx().options(|o| o.theme_preference) != egui::ThemePreference::Dark {
             ui.ctx().set_theme(egui::ThemePreference::Dark);
         }
+        // a song the system asked to open (the Finder, a second start; os_open.rs)
+        #[cfg(not(target_arch = "wasm32"))]
+        self.open_asked();
         let mut avail = ui.ctx().content_rect();
         ui.painter().rect_filled(avail, 0.0, BG);
         if self.menu {

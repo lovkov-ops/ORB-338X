@@ -449,6 +449,19 @@ impl App {
         }
     }
 
+    /// The songs the system asked to open (os_open.rs: the Finder, a second start on Windows and
+    /// Linux): the last of them, as File > Open opens it. They wait while a question, the file
+    /// browser or the format question is open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_asked(&mut self) {
+        if !self.open_asked_songs || self.prompting() || self.browsing() || self.format_prompt {
+            return;
+        }
+        if let Some(path) = crate::os_open::take().pop() {
+            self.open_song(&path);
+        }
+    }
+
     /// Opens the song at `path` in the player, replacing the document; a failure goes to the
     /// message box and leaves the song open as it was.
     pub fn open_now(&mut self, path: &Path) {

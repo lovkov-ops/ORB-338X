@@ -32,6 +32,10 @@ ManifestDPIAware true
 !define NAME "ORB-338X"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define APP_KEY "Software\${NAME}"
+; (this fork) the songs a double click opens: .rbsx (this app's) and .rbs (ReBirth's)
+!define CLASSES "Software\Classes"
+!define PROGID_RBSX "${NAME}.Song"
+!define PROGID_RBS "${NAME}.ReBirthSong"
 
 Name "${NAME}"
 OutFile "${OUTFILE}"
@@ -77,6 +81,30 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-only"
 !insertmacro MUI_UNPAGE_FINISH
 
 !insertmacro MUI_LANGUAGE "English"
+
+; ---------------------------------------------------------------------------------------------
+
+; (this fork) File type EXT opens with the app: its ProgID (the app's icon, "open" runs the app
+; with the file) is the type's default, and in its "Open with" list. Per user (HKCU), as the rest.
+!macro SongType EXT PROGID DESC
+  WriteRegStr HKCU "${CLASSES}\${PROGID}" "" "${DESC}"
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\DefaultIcon" "" '"$INSTDIR\${NAME}.exe",0'
+  WriteRegStr HKCU "${CLASSES}\${PROGID}\shell\open\command" "" '"$INSTDIR\${NAME}.exe" "%1"'
+  WriteRegStr HKCU "${CLASSES}\${EXT}" "" "${PROGID}"
+  WriteRegStr HKCU "${CLASSES}\${EXT}\OpenWithProgids" "${PROGID}" ""
+!macroend
+
+; Its undoing: the ProgID goes; the type's default only if it is still the app's.
+!macro UnSongType EXT PROGID
+  DeleteRegKey HKCU "${CLASSES}\${PROGID}"
+  DeleteRegValue HKCU "${CLASSES}\${EXT}\OpenWithProgids" "${PROGID}"
+  DeleteRegKey /ifempty HKCU "${CLASSES}\${EXT}\OpenWithProgids"
+  ReadRegStr $0 HKCU "${CLASSES}\${EXT}" ""
+  ${If} $0 == "${PROGID}"
+    DeleteRegValue HKCU "${CLASSES}\${EXT}" ""
+  ${EndIf}
+  DeleteRegKey /ifempty HKCU "${CLASSES}\${EXT}"
+!macroend
 
 ; ---------------------------------------------------------------------------------------------
 
@@ -155,6 +183,12 @@ Section "${NAME} and orb" SecApp
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" $0
+
+  ; (this fork) a double click on a song opens it in the app (a running one takes it)
+  !insertmacro SongType ".rbsx" "${PROGID_RBSX}" "${NAME} Song"
+  !insertmacro SongType ".rbs" "${PROGID_RBS}" "ReBirth Song"
+  ; Explorer shows the new icons and the new "Open with" at once
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 Section "Start menu shortcut" SecStartMenu
@@ -243,4 +277,7 @@ Section "Uninstall"
   ${EndIf}
   DeleteRegKey HKCU "${UNINST_KEY}"
   DeleteRegKey HKCU "${APP_KEY}"
+  !insertmacro UnSongType ".rbsx" "${PROGID_RBSX}"
+  !insertmacro UnSongType ".rbs" "${PROGID_RBS}"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd

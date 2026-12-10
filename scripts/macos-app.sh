@@ -112,6 +112,67 @@ cat > "$app/Contents/Info.plist" <<EOF
     <string>Copyright (C) 2026 the ORB-338X authors. GPL-3.0-only.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>ORB-338X Song</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>CFBundleTypeIconFile</key>
+            <string>ORB-338X</string>
+            <key>LSItemContentTypes</key>
+            <array><string>net.emphased.openrb338.rbsx</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>ReBirth Song</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Default</string>
+            <key>CFBundleTypeIconFile</key>
+            <string>ORB-338X</string>
+            <key>LSItemContentTypes</key>
+            <array><string>com.propellerheads.rebirth.rbs</string></array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>net.emphased.openrb338.rbsx</string>
+            <key>UTTypeDescription</key>
+            <string>ORB-338X Song</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+            <key>UTTypeIconFile</key>
+            <string>ORB-338X</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>rbsx</string></array>
+            </dict>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.propellerheads.rebirth.rbs</string>
+            <key>UTTypeDescription</key>
+            <string>ReBirth Song</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>rbs</string></array>
+            </dict>
+        </dict>
+    </array>
 $environment
 </dict>
 </plist>

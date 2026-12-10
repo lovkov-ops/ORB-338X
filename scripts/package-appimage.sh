@@ -102,9 +102,27 @@ Icon=ORB-338X
 Terminal=false
 Categories=AudioVideo;Audio;Music;
 StartupWMClass=ORB-338X
+MimeType=application/x-orb338x-song;application/x-rebirth-song;
 X-AppImage-Version=$version
 EOF
 cp "$appdir/usr/share/applications/ORB-338X.desktop" "$appdir/ORB-338X.desktop"
+
+# (this fork) the songs' types, for the MimeType above: a desktop that integrates the AppImage
+# (AppImageLauncher, Gear Lever, appimaged) opens them with the app on a double click
+mkdir -p "$appdir/usr/share/mime/packages"
+cat > "$appdir/usr/share/mime/packages/ORB-338X.xml" <<'MIME'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-orb338x-song">
+    <comment>ORB-338X song</comment>
+    <glob pattern="*.rbsx"/>
+  </mime-type>
+  <mime-type type="application/x-rebirth-song">
+    <comment>ReBirth song</comment>
+    <glob pattern="*.rbs"/>
+  </mime-type>
+</mime-info>
+MIME
 
 # The icon: the committed app_icon part (assets/ui/app_icon.svg) rendered with resvg by ui-art,
 # at 16 to 512 px (the 64 px one is the 32 px size at 2x).

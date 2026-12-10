@@ -3017,6 +3017,8 @@ dependencies = [
  "embed-resource",
  "image",
  "js-sys",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "orb-cli",
  "orb-engine",
  "orb-fs",

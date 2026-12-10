@@ -50,6 +50,11 @@ web-time = "1"
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 ureq = "3"
 
+# A song the Finder opens (this fork, os_open.rs): the "open documents" Apple Event.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSURL", "NSObject"] }
+
 # The web app (this fork, crates/orb-web): the page, the audio worklet and the browser's storage.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
