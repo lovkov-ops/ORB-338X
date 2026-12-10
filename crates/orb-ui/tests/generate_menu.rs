@@ -557,3 +557,24 @@ fn edit_undo_brings_back_the_scale_and_the_key() {
     h.app.redo();
     assert_eq!(*h.app.scale_keys(), chosen);
 }
+
+#[test]
+fn shift_moves_written_notes_without_generate() {
+    // (this fork) SHIFT is usable as the menu opens once the pattern has a note, however written
+    let mut h = Harness::new();
+    h.click_at(button(0));
+    assert!(
+        !h.app.op_usable(0, Op::Move),
+        "an empty pattern has nothing to move"
+    );
+    let mut steps = h.app.panel.pattern_303(0);
+    steps[0].rest = false;
+    h.app.panel.set_pattern_303(0, steps);
+    h.frame(vec![]);
+    assert!(h.app.op_usable(0, Op::Move));
+    assert!(!h.app.op_usable(0, Op::Alter) && !h.app.op_usable(0, Op::Random));
+    // +1: the note one step later
+    h.run(0, Op::Move, &[3]);
+    let after = h.app.panel.pattern_303(0);
+    assert!(after[0].rest && !after[1].rest);
+}

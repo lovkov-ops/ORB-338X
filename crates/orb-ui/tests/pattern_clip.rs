@@ -291,5 +291,5 @@ fn a_right_click_on_a_pattern_button_opens_its_menu_and_selects_nothing() {
     assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((1, 12)));
     assert_eq!(h.app.panel.rows[1].pattern, 12);
     h.frame(vec![esc()]);
-    assert!(h.app.notes().is_none());
+    assert!(h.app.notes().is_some());
 }

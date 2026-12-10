@@ -13,13 +13,15 @@
 //! - Under each step DOWN, UP, ACCENT and SLIDE; a drag over them gives them all the first's value.
 //! - The line at the pattern's end is dragged: the pattern's STEPS. Steps after it are dim and take
 //!   no clicks.
+//! - The keyboard, ZOOM and All notes / Scale only stay as the window was left: the next window (of
+//!   that synth, for the keyboard) opens so.
 //! - ZOOM, its arrows up and down: an octave (1X), that octave and half of one above and below it,
 //!   where there are notes (2X), three octaves (3X); the rows share the whole height. The wheel
 //!   moves them by a key.
 //! - All notes / Scale only (this fork's words): Scale only, only the notes of the scale have rows
 //!   (a green dash is where a note that is not in it would be). It only shows: before a scale and a
-//!   key are chosen it is gray and does nothing, and a window opens with All notes. SCALE and KEY
-//!   are the GENERATE menu's (generate.rs).
+//!   key are chosen it is gray and does nothing (the window shows All notes). SCALE and KEY are the
+//!   GENERATE menu's (generate.rs).
 //! - At the top the machine, and its patterns: A to D the bank, 1 to 8 the pattern, as the
 //!   machine's own PATTERN buttons (a press on those does not close the window). In the pattern
 //!   mode they are the same choice, wherever it is made. While the song says what plays (SNG and
@@ -28,8 +30,9 @@
 //!   a pattern's opens its menu: CUT, COPY, PASTE and DELETE (cell_menu.rs).
 //! - A drag of the right button marks the notes (a drum machine's hits) in its rectangle; they are
 //!   moved, and taken away, together (marks.rs). A right click without a drag is as before.
-//! - A drag of the top moves the window; CLOSE, Escape and a click anywhere else close it (the
-//!   click does what it does there).
+//! - A drag of the top moves the window; only CLOSE closes it (a click beside it does what it does
+//!   there, Escape closes its open list), and opening another song or mod. It stays open under the
+//!   GENERATE menu.
 //!
 //! A drum machine's window has its sounds instead of the notes (drum_notes.rs).
 
@@ -125,8 +128,12 @@ pub const ZOOMS: [&str; 3] = ["1X", "2X", "3X"];
 pub struct Look {
     /// The place of ZOOM.
     pub zoom: usize,
-    /// Scale only (only once a scale and its key are chosen; a window opens without it).
+    /// Scale only (only once a scale and its key are chosen; without them the window shows all
+    /// the notes, and Scale only again once they are).
     pub scale_on: bool,
+    /// Each synth's keyboard as its window was left: the lowest note of 1X and where the wheel
+    /// moved the rows. A window opens so again.
+    keys: [Option<(u8, Option<Moved>)>; 2],
     /// The 808's sounds whose name was chosen of the two: the alternate one's or not.
     pub alternate: [Option<bool>; 12],
 }
@@ -200,7 +207,7 @@ pub struct Notes {
 }
 
 /// The lowest and the highest row after the wheel, for the ZOOM and the scale it was moved in.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Moved {
     zoom: usize,
     mask: Option<u16>,
@@ -350,8 +357,11 @@ impl App {
         self.arranger.pick = None;
         self.generate_open = None;
         self.generate_list = None;
+        // the open window's keyboard is kept as it is left
+        self.keep_notes_keys();
+        let kept = self.notes_look.keys.get(row).copied().flatten();
         let octave = if row < 2 {
-            self.notes_octave_of(row, pattern)
+            kept.map_or_else(|| self.notes_octave_of(row, pattern), |k| k.0)
         } else {
             // a sound is chosen
             self.panel
@@ -367,12 +377,9 @@ impl App {
             2 => 52.0,
             _ => 393.0 - height(3),
         };
-        // an open window of the same machine stays where it is (and as it shows the notes); a
-        // new one shows all of them
+        // an open window of the same machine stays where it is; every window shows the notes as
+        // the last one was left
         let open = self.notes.as_ref().filter(|n| n.row == row);
-        if open.is_none() {
-            self.notes_look.scale_on = false;
-        }
         let at = open.map_or(Pos2::new((PANEL_W - W) / 2.0, y), |n| n.at);
         self.notes = Some(Notes {
             row,
@@ -382,7 +389,7 @@ impl App {
             bank_seen: self.panel.rows[row].bank,
             song: self.panel.transport.song_mode,
             octave,
-            moved: None,
+            moved: kept.and_then(|k| k.1),
             grab: None,
             last: Pos2::ZERO,
             wheel: 0.0,
@@ -503,8 +510,16 @@ impl App {
     }
 
     pub fn close_notes(&mut self) {
+        self.keep_notes_keys();
         if self.notes.take().is_some() {
             self.generate_list = None;
+        }
+    }
+
+    /// The open synth window's keyboard, kept for the next window of its synth.
+    fn keep_notes_keys(&mut self) {
+        if let Some(n) = self.notes.as_ref().filter(|n| n.row < 2) {
+            self.notes_look.keys[n.row] = Some((n.octave, n.moved));
         }
     }
 
@@ -1017,10 +1032,6 @@ impl App {
     /// Draws the open window and takes its input. `menu` is where its menu was as the frame began
     /// (cell_menu.rs): a press on it, or on the window beside it, is not the window's.
     pub(crate) fn notes_ui(&mut self, ui: &Ui, view: &View, now: f64, menu: Option<Rect>) {
-        // an open GENERATE menu closes it (and keeps its list)
-        if self.generate_open.is_some() {
-            self.notes = None;
-        }
         if self.notes.is_none() {
             return;
         }
@@ -1042,10 +1053,9 @@ impl App {
                 crate::arranger::BLINK / 4.0,
             ));
         }
-        if free && key(Key::Escape) {
-            if self.generate_list.take().is_none() {
-                self.close_notes();
-            }
+        // Escape closes its open list; the window closes only by CLOSE
+        if free && self.notes_list_rect().is_some() && key(Key::Escape) {
+            self.generate_list = None;
             return;
         }
         let before = self.scale_keys;
@@ -1077,9 +1087,9 @@ impl App {
         }
         let fresh = (self.notes.as_mut()).is_some_and(|n| std::mem::take(&mut n.fresh));
         if free && !fresh {
+            // a press beside it closes its list (the window closes only by CLOSE)
             if self.notes_left(&ctx, view, rect.expand(1.5 * view.scale), list.or(menu)) {
-                self.close_notes();
-                return;
+                self.generate_list = self.generate_list.filter(|_| self.generate_open.is_some());
             }
             self.notes_input(&ctx, view, over, (list, menu.is_some()), now);
         }
@@ -1103,7 +1113,7 @@ impl App {
         })
     }
 
-    /// Whether a click beside the window (`rect`) and its list closes it.
+    /// Whether a press is beside the window (`rect`) and its list.
     fn notes_left(&self, ctx: &egui::Context, view: &View, rect: Rect, list: Option<Rect>) -> bool {
         let held = self.notes.as_ref().is_some_and(|n| n.grab.is_some());
         // its machine's patterns are the window's too
@@ -1188,7 +1198,8 @@ impl App {
                     } else {
                         let fields = FIELD_AT.into_iter().any(|f| inside(p, f));
                         let scale = inside(p, SCALE_AT);
-                        if !(over && (fields || scale)) {
+                        // (the GENERATE menu's own list is its own)
+                        if !(over && (fields || scale)) && self.generate_open.is_none() {
                             self.generate_list = None;
                         }
                         let h = height(self.notes.as_ref().map_or(0, |n| n.row));

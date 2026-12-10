@@ -591,7 +591,7 @@ impl App {
     ) {
         // a song opened: the edits of the one before cannot be undone (this fork, undo.rs)
         self.undo.clear();
-        self.notes = None;
+        self.close_notes();
         // only a changed kit plays its sound (task-099); the first song has no previous kit
         if !self.settled || self.doc.kit != kit {
             self.mod_opened(&kit);
@@ -979,7 +979,7 @@ impl App {
             link.set_mod(samples, &mut self.panel);
             // (this fork, undo.rs) a mod opened: the history is forgotten
             self.undo.clear();
-            self.notes = None;
+            self.close_notes();
             // `sub_426C67` after the change (0x427030): orb has one song, the only user of
             // its mod; a kit that did not change plays nothing (task-099)
             if kit != self.doc.kit {

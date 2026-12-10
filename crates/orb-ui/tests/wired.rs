@@ -5383,11 +5383,11 @@ fn the_notes_window_has_the_patterns_menu() {
                 open(&h);
                 assert_eq!(all(&h), before);
             }
-            // beside the window both close
+            // beside the window the menu closes, the window stays
             menu(&mut h, 8 * 2);
             h.click_at(Pos2::new(n.x + 100.0, n.y - 4.0));
             h.calls(2);
-            assert!(h.app.cell_menu().is_none() && h.app.notes().is_none());
+            assert!(h.app.cell_menu().is_none() && h.app.notes().is_some());
         }
     }
 }
@@ -5604,7 +5604,7 @@ fn the_notes_window_writes_the_pattern() {
     h.click_at(p);
     assert_eq!(h.app.panel.focus, 3);
     h.key(egui::Key::Escape);
-    assert!(h.app.notes().is_none());
+    assert!(h.app.notes().is_some());
 }
 
 /// (this fork) The web app hears a finger's press in the notes' window as the finger comes down
@@ -5871,14 +5871,15 @@ fn the_notes_window_zooms_scrolls_and_keeps_to_the_scale() {
     assert_eq!(h.app.notes_rows().len(), 13);
     h.click_at(scale);
     assert_eq!(h.app.notes_rows(), [24, 23, 21, 19, 17, 16, 14, 12]);
-    // a window opened again shows all the notes, one still open stays as it is
+    // a window opened again shows the notes as the last one was left
     let pattern = h.app.notes().unwrap().pattern;
     h.app.open_notes(0, None, pattern);
     assert_eq!(h.app.notes_rows().len(), 8);
-    h.key(egui::Key::Escape);
-    assert!(h.app.notes().is_none());
+    h.app.close_notes();
     h.app.open_notes(0, None, pattern);
     h.frame(vec![]);
+    assert_eq!(h.app.notes_rows(), [24, 23, 21, 19, 17, 16, 14, 12]);
+    h.click_at(scale);
     assert_eq!(h.app.notes_rows().len(), 13);
     wheel(&mut h, -40);
     wheel(&mut h, 12);
@@ -6291,9 +6292,9 @@ fn the_drum_machines_notes_window_writes_the_pattern() {
         h.click_at(at);
         h.calls(2);
         assert_eq!(byte(&h, 5, 10), 0);
-        // Escape closes it
+        // Escape does not close it
         h.key(egui::Key::Escape);
-        assert!(h.app.notes().is_none());
+        assert!(h.app.notes().is_some());
     }
 }
 
@@ -6792,6 +6793,8 @@ fn a_steps_own_goes_with_its_pattern() {
             }
         };
         assert_eq!(engine(&mut h, sel), own);
+        // (the window covers some of the machine's pattern buttons)
+        h.app.close_notes();
         // a copy into a pattern that is not selected, the hits and all
         let bytes = |h: &Harness, p: u8| {
             let b = &h.app.link.as_ref().unwrap().patterns()[row];
@@ -6872,10 +6875,10 @@ fn a_steps_own_goes_with_its_pattern() {
     }
 }
 
-/// (this fork) PATTERN EDIT: a click beside the window closes it and does what it does there; a
-/// drag that leaves the window does not.
+/// (this fork) PATTERN EDIT: only CLOSE closes the window; a click beside it does what it does
+/// there, Escape does nothing to it.
 #[test]
-fn a_click_beside_the_notes_window_closes_it() {
+fn only_close_closes_the_notes_window() {
     for row in 0..4 {
         let mut h = Harness::new_song();
         h.calls(2);
@@ -6897,15 +6900,21 @@ fn a_click_beside_the_notes_window_closes_it() {
         assert!(h.app.notes().is_some());
         // a right click on another pattern's button: its menu
         h.right_press(&format!("pattern{}.pattern5", row + 1));
-        assert!(h.app.notes().is_none());
+        assert!(h.app.notes().is_some());
         h.item(Item::PatternEdit);
         h.calls(2);
         assert_eq!(h.app.notes().map(|n| (n.row, n.pattern)), Some((row, 4)));
-        // PLAY
+        // PLAY, and Escape
         assert!(!h.app.panel.transport.playing);
         h.click("transport.play");
-        assert!(h.app.notes().is_none());
+        assert!(h.app.notes().is_some());
         assert!(h.app.panel.transport.playing);
+        h.key(egui::Key::Escape);
+        assert!(h.app.notes().is_some());
+        // CLOSE
+        h.click_at(Harness::mid(h.app.notes_close_rect().unwrap()));
+        h.frame(vec![]);
+        assert!(h.app.notes().is_none());
     }
 }
 

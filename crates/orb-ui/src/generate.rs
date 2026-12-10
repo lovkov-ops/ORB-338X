@@ -18,9 +18,9 @@
 //!    synth's pattern anew in the scale (`random.rs`).
 //! 3. The same five buttons and ALTER, usable once GENERATE has run: it moves the chosen fields of
 //!    the steps to other steps along one random chain (`random::alter`).
-//! 4. Five buttons, -2, -1, ?, +1 and +2 (one at a time) and SHIFT, usable once GENERATE has run:
-//!    it moves the whole pattern that many steps around in a ring (`?`: a random 1 to 15 steps;
-//!    `random::rotate`).
+//! 4. Five buttons, -2, -1, ?, +1 and +2 (one at a time) and SHIFT, usable once the pattern has a
+//!    note (written by GENERATE, the synth's keys or PATTERN EDIT): it moves the whole pattern that
+//!    many steps around in a ring (`?`: a random 1 to 15 steps; `random::rotate`).
 //! 5. RESET at the left, in red: the menu as it starts (the pattern stays); UNDO and REDO at the
 //!    right: the pattern before (after) the last GENERATE, ALTER or SHIFT, usable while there is
 //!    one.
@@ -286,7 +286,11 @@ impl App {
     pub fn op_usable(&self, synth: usize, op: Op) -> bool {
         match op {
             Op::Random => self.scale_keys.get(synth).mask().is_some(),
-            _ => self.generated[synth],
+            // SHIFT moves any notes, however they were written (the keys, PATTERN EDIT)
+            Op::Move => {
+                self.generated[synth] || self.panel.pattern_303(synth).iter().any(|s| !s.rest)
+            }
+            Op::Alter => self.generated[synth],
         }
     }
 
@@ -602,7 +606,8 @@ impl App {
             (undo, UNDO, ink(self.can_undo(k, false)), false),
             (redo, REDO, ink(self.can_undo(k, true)), false),
         ];
-        egui::Area::new(egui::Id::unique(("orb_generate_menu", k)))
+        // over PATTERN EDIT's window, which stays open under it (notes.rs)
+        let shown = egui::Area::new(egui::Id::unique(("orb_generate_menu", k)))
             .order(egui::Order::Foreground)
             .fixed_pos(menu.min)
             .constrain(false)
@@ -619,6 +624,7 @@ impl App {
                     paint_text_cell(ui, *cell, view.scale);
                 }
             });
+        ctx.move_to_top(shown.response.layer_id);
         if let Some(lr) = list_rect {
             self.paint_open_list(&ctx, view, lr, hover);
         }
