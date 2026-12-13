@@ -264,7 +264,7 @@ fn gr_leds(n: usize) -> [u8; 9] {
 
 /// This fork: the second effects' sections, the mixer controller of their first control, and
 /// their controls' names in controller order.
-pub const SECOND_FX: [(&str, u8, &[&str]); 12] = [
+pub const SECOND_FX: [(&str, u8, &[&str]); 13] = [
     (
         "delay_b",
         orb_engine::frame::DELAY_B,
@@ -296,7 +296,12 @@ pub const SECOND_FX: [(&str, u8, &[&str]); 12] = [
     // and the reverb
     ("rvrb", orb_engine::frame::RVRB, RVRB_NAMES),
     ("rvrb_b", orb_engine::frame::RVRB + 5, RVRB_NAMES),
+    // and the pitch shifter (one only)
+    ("shift", orb_engine::frame::SHIFT, SHIFT_NAMES),
 ];
+
+/// This fork: the pitch shifter's controls in controller order ([`orb_engine::shift::ON`]..).
+pub const SHIFT_NAMES: &[&str] = &["on", "tune1", "vol1", "tune2", "vol2", "spread"];
 
 /// This fork: the reverb's controls in controller order ([`orb_engine::reverb::ON`]..).
 const RVRB_NAMES: &[&str] = &["on", "type", "mode", "size", "decay"];
@@ -334,7 +339,7 @@ pub fn fork_mixer_ids() -> Vec<(String, u8)> {
         ]
         .into_iter()
         .chain(MOD_KNOBS)
-        .chain(["rvrb", "rvrb_b"])
+        .chain(["rvrb", "rvrb_b", "shift"])
         {
             ids.push(format!("mixer{c}.{n}"));
         }
@@ -429,6 +434,8 @@ fn second_fx(id: &str) -> Option<u8> {
         // the sends into the reverbs
         "rvrb" => Some(orb_engine::frame::RVRB_SEND + 2 * c),
         "rvrb_b" => Some(orb_engine::frame::RVRB_SEND + 2 * c + 1),
+        // and into the pitch shifter
+        "shift" => Some(orb_engine::frame::SHIFT_SEND + c),
         _ => MOD_KNOBS
             .iter()
             .position(|&n| n == name)
@@ -1890,6 +1897,10 @@ impl Link {
             let v = s.meters_rvrb[inst];
             panel.meters.insert(id.into(), meter_state(v));
         }
+        // and the pitch shifter's
+        panel
+            .meters
+            .insert("shift.meter".into(), meter_state(s.meters_shift));
         let step = |d: Device, i: usize| {
             live(d, i)
                 .filter(|&b| s.playing && b < 16)
@@ -2002,7 +2013,7 @@ impl Link {
             ]
             .into_iter()
             .chain(MOD_KNOBS)
-            .chain(["rvrb", "rvrb_b"])
+            .chain(["rvrb", "rvrb_b", "shift"])
             {
                 let id = format!("mixer{}.{fx}", c + 1);
                 if let Some(v) = second_fx(&id).and_then(|g| m.fork(g)) {
@@ -2091,10 +2102,15 @@ mod tests {
     #[test]
     fn every_fork_mixer_controller_has_one_name() {
         use super::fork_mixer_ids;
-        use orb_engine::frame::{FORK_END, WET};
+        use orb_engine::frame::{FORK_END, SHIFT_SEND, WET};
         let ids = fork_mixer_ids();
         let ctrls: Vec<u8> = ids.iter().map(|x| x.1).collect();
-        assert_eq!(ctrls, (WET..FORK_END).collect::<Vec<_>>());
+        // the pitch shifter's sends below the run, its controllers above it, to the last
+        let want: Vec<u8> = (SHIFT_SEND..SHIFT_SEND + 4)
+            .chain(WET..FORK_END)
+            .chain(FORK_END..=255)
+            .collect();
+        assert_eq!(ctrls, want);
         assert!(
             ids.iter()
                 .any(|(id, g)| id == "ccomp4.sc_src" && *g == FORK_END - 1)

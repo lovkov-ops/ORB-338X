@@ -1660,7 +1660,10 @@ impl App {
         } else if k.ring_r > 0.0 {
             // a PAN (this fork: the FLIP faces' too, as PATTERN EDIT's) and (this fork) an EQ
             // knob light from the middle
-            let bipolar = c.name().starts_with("pan") || c.name().starts_with("eq_");
+            // and (this fork) the pitch shifter's TUNE knobs
+            let bipolar = c.name().starts_with("pan")
+                || c.name().starts_with("eq_")
+                || (c.section == "shift" && c.name().starts_with("tune"));
             let a0 = if bipolar { 0.0 } else { -135.0 };
             // while the LFO moves the value, the arc shows where it is now (lfo.rs)
             let arc = self.lfo_arc(&c.id).unwrap_or(p);
@@ -1679,6 +1682,10 @@ impl App {
     /// This fork: a drag up or down on a display moves it, the tempo in BPM, the others in their
     /// arrows' steps. One that shows nothing (the song's in the pattern mode) takes none.
     fn display_drag(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
+        // the pitch shifter's displays only show their TUNE knobs (this fork)
+        if c.section == "shift" {
+            return;
+        }
         let Some(shown) = self.panel.display(&c.id) else {
             return;
         };
@@ -1973,7 +1980,7 @@ fn part_size(name: &str) -> (f32, f32) {
         // this fork: the four effects slots, 90 px each
         "bg_delay" | "bg_delay_b" | "bg_dist" | "bg_dist_b" | "bg_pcf" | "bg_pcf_b" | "bg_comp"
         | "bg_comp_b" | "bg_cho" | "bg_cho_b" | "bg_fla" | "bg_fla_b" | "bg_pha" | "bg_pha_b"
-        | "bg_rvrb" | "bg_rvrb_b" => (82.0, 90.0),
+        | "bg_rvrb" | "bg_rvrb_b" | "bg_shift" => (82.0, 90.0),
         _ => panic!("no size for background {name}"),
     }
 }
@@ -2068,7 +2075,7 @@ fn save_png(path: &PathBuf, image: &egui::ColorImage) -> Result<(), image::Image
 }
 
 /// The effects a slot can hold (this fork), as an effects slot's title menu lists them.
-const FX_NAMES: [(&str, &str); 7] = [
+const FX_NAMES: [(&str, &str); 8] = [
     ("rvrb", "Reverb"),
     ("delay", "Delay"),
     ("dist", "Distortion"),
@@ -2076,6 +2083,7 @@ const FX_NAMES: [(&str, &str); 7] = [
     ("cho", "Chorus"),
     ("fla", "Flanger"),
     ("pha", "Phaser"),
+    ("shift", "Pitch shifter"),
 ];
 
 /// A choice in an effects slot's menu (this fork).

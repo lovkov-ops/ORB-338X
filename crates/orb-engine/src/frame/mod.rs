@@ -570,6 +570,10 @@ pub struct MixerParams {
     /// [`RVRB`]) and each channel's send into it (`rvrb_send[c][inst]`, [`RVRB_SEND`]).
     pub rvrb: [[u8; crate::reverb::PARAMS]; 2],
     pub rvrb_send: [[u8; 2]; 4],
+    /// This fork: the pitch shifter's controllers ([`SHIFT`], [`crate::shift::ON`]..) and each
+    /// channel's send into it ([`SHIFT_SEND`]).
+    pub shift: [u8; crate::shift::PARAMS],
+    pub shift_send: [u8; 4],
     /// This fork: the TAPE of the delay (`tape[0]`) and of the second delay (`[1]`), non-zero
     /// on ([`TAPE`], [`crate::tape`]).
     pub tape: [u8; 2],
@@ -610,6 +614,8 @@ pub const FX_CHO: u8 = 4;
 pub const FX_FLA: u8 = 5;
 pub const FX_PHA: u8 = 6;
 pub const FX_COMP: u8 = 7;
+/// This fork: the pitch shifter, in one slot at most (the first that holds it is heard).
+pub const FX_SHIFT: u8 = 8;
 /// This fork: the mixer's controllers of the second delay (the lower of two slots that hold
 /// the delay): `DELAY_B + p`, p the delay's controller 0..4 ([`crate::delay::ENABLED`]..).
 pub const DELAY_B: u8 = SLOT + 4;
@@ -671,8 +677,13 @@ pub const CCOMP_DEFAULTS: [u8; 4] = [0, 70, 64, 0];
 pub const SC: u8 = CCOMP + 16;
 pub const SC_AMOUNT: usize = 0;
 pub const SC_SOURCE: usize = 1;
-/// One past this fork's last mixer controller.
+/// One past this fork's last mixer controller of the run from [`WET`].
 pub const FORK_END: u8 = SC + 8;
+/// This fork: the mixer's controllers of the pitch shifter, `SHIFT + p` (p
+/// [`crate::shift::ON`]..; the last six controller numbers), and of channel c's send into it,
+/// `SHIFT_SEND + c` (the four between [`LFO_END`] and [`LIMIT`]).
+pub const SHIFT: u8 = FORK_END;
+pub const SHIFT_SEND: u8 = LFO_END;
 
 /// The BD channel `c`'s sidechain dips to (0 the 808's, 1 the 909's): a 303's the one its
 /// lamp says (`source`), the 808's the 909's and the 909's the 808's.
@@ -722,6 +733,8 @@ pub fn is_fork_mixer(ctrl: u8) -> bool {
     matches!(ctrl, LIMIT | LIMIT_AMT)
         || (LFO..LFO_END).contains(&ctrl)
         || (WET..FORK_END).contains(&ctrl)
+        || (SHIFT_SEND..SHIFT_SEND + 4).contains(&ctrl)
+        || ctrl >= SHIFT
 }
 
 impl MixerParams {
@@ -732,6 +745,10 @@ impl MixerParams {
             LIMIT_AMT => Some(self.limit_amt),
             MASTER => Some(self.master),
             TEMPO | SHUFFLE => None,
+            _ if ctrl >= SHIFT && is_fork_mixer(ctrl) => Some(self.shift[(ctrl - SHIFT) as usize]),
+            _ if (SHIFT_SEND..SHIFT_SEND + 4).contains(&ctrl) => {
+                Some(self.shift_send[(ctrl - SHIFT_SEND) as usize])
+            }
             _ if (SOLO..MASTER).contains(&ctrl) => Some(self.solo[(ctrl - SOLO) as usize]),
             _ if (MUTE..SOLO).contains(&ctrl) => Some(self.mute[(ctrl - MUTE) as usize]),
             _ if (LFO..MUTE).contains(&ctrl) => {
@@ -798,6 +815,12 @@ impl MixerParams {
             LIMIT_AMT => self.limit_amt = value.min(127),
             MASTER => self.master = value.min(127),
             TEMPO | SHUFFLE => {}
+            _ if ctrl >= SHIFT && is_fork_mixer(ctrl) => {
+                self.shift[(ctrl - SHIFT) as usize] = value.min(127);
+            }
+            _ if (SHIFT_SEND..SHIFT_SEND + 4).contains(&ctrl) => {
+                self.shift_send[(ctrl - SHIFT_SEND) as usize] = value.min(127);
+            }
             _ if (SOLO..MASTER).contains(&ctrl) => {
                 self.solo[(ctrl - SOLO) as usize] = value;
                 self.enable_channels();
@@ -862,7 +885,7 @@ impl MixerParams {
             }
             _ if ctrl >= SLOT && is_fork_mixer(ctrl) => {
                 // the compressor is no slot's (each channel's own, [`CCOMP`]): the reverb
-                let v = value.min(FX_COMP);
+                let v = value.min(FX_SHIFT);
                 self.slots[(ctrl - SLOT) as usize] = if v == FX_COMP { FX_RVRB } else { v };
             }
             _ if ctrl >= MORE && is_fork_mixer(ctrl) => {
@@ -925,6 +948,8 @@ impl MixerParams {
         self.mod_send = from.mod_send;
         self.rvrb = from.rvrb;
         self.rvrb_send = from.rvrb_send;
+        self.shift = from.shift;
+        self.shift_send = from.shift_send;
         self.tape = from.tape;
         self.ott = from.ott;
         self.ccomp = from.ccomp;
@@ -1010,6 +1035,8 @@ impl Default for MixerParams {
             mod_send: [[[0; 2]; 3]; 4],
             rvrb: [crate::reverb::DEFAULTS; 2],
             rvrb_send: [[0; 2]; 4],
+            shift: crate::shift::DEFAULTS,
+            shift_send: [0; 4],
             tape: [0; 2],
             ott: [0; 2],
             ccomp: [CCOMP_DEFAULTS; 4],
@@ -1052,6 +1079,8 @@ impl From<&song::Mixer> for MixerParams {
             mod_send: [[[0; 2]; 3]; 4],
             rvrb: [crate::reverb::DEFAULTS; 2],
             rvrb_send: [[0; 2]; 4],
+            shift: crate::shift::DEFAULTS,
+            shift_send: [0; 4],
             tape: [0; 2],
             ott: [0; 2],
             ccomp: [CCOMP_DEFAULTS; 4],
@@ -1089,6 +1118,8 @@ impl MixerParams {
             mod_send: [[[0; 2]; 3]; 4],
             rvrb: [crate::reverb::DEFAULTS; 2],
             rvrb_send: [[0; 2]; 4],
+            shift: crate::shift::DEFAULTS,
+            shift_send: [0; 4],
             tape: [0; 2],
             ott: [0; 2],
             ccomp: [CCOMP_DEFAULTS; 4],
@@ -1456,6 +1487,12 @@ pub struct Frame {
     rvrb_bus: [Block; 2],
     rvrb_gain: [[f32; 2]; 4],
     pub meters_rvrb: [u8; 2],
+    /// This fork: the pitch shifter while a slot holds it, it is on and a channel sends into
+    /// it; its send bus, each channel's send gain, its meter byte.
+    shift: Option<Box<crate::shift::Shift>>,
+    shift_bus: Block,
+    shift_gain: [f32; 4],
+    pub meters_shift: u8,
     /// This fork: the second delay (two slots hold the delay), with its own line, and the
     /// controllers it was last given; its send bus, and each channel's send gain into it.
     delay_b: Option<Box<crate::delay::Delay>>,
@@ -1542,6 +1579,10 @@ impl Frame {
             rvrb_bus: [[0.0; BLOCK]; 2],
             rvrb_gain: [[0.0; 2]; 4],
             meters_rvrb: [0; 2],
+            shift: None,
+            shift_bus: [0.0; BLOCK],
+            shift_gain: [0.0; 4],
+            meters_shift: 0,
             delay_b: None,
             delay_b_set: [0; 5],
             send_b: [GUARD; BLOCK],
@@ -1609,6 +1650,13 @@ impl Frame {
                     st((pg[0] as f64 + pg[1] as f64) * ts * VINTAGE_SEND + VINTAGE_OFFSET)
                 };
             }
+            // and into the pitch shifter
+            let ts = t[p.shift_send[c] as usize] as f64;
+            self.shift_gain[c] = if !self.vintage {
+                st(t[lev] as f64 * ts + OFFSET as f64)
+            } else {
+                st((pg[0] as f64 + pg[1] as f64) * ts * VINTAGE_SEND + VINTAGE_OFFSET)
+            };
             // this fork: the channel's EQ
             self.eqs[c].set(p.eq[c]);
             // 0x10012D1A..0x10012D96: the meter byte, then the peak decays
@@ -1869,6 +1917,18 @@ impl Frame {
             }
             let rv = self.rvrb[inst].get_or_insert_with(|| Box::new(crate::reverb::Reverb::new()));
             self.meters_rvrb[inst] = rv.meter();
+        }
+        // and the pitch shifter
+        let on = p.slots_of(FX_SHIFT) > 0
+            && p.shift[crate::shift::ON] != 0
+            && p.shift_send.iter().any(|&s| s != 0);
+        if on {
+            let s = self.shift.get_or_insert_with(Default::default);
+            self.meters_shift = s.meter();
+        } else {
+            self.shift = None;
+            self.shift_bus = [0.0; BLOCK];
+            self.meters_shift = 0;
         }
         // 0x100130D7: 2 * T[master] + 1e-6
         self.state.master_target =
@@ -2336,6 +2396,13 @@ impl Frame {
                     *s = st(b as f64 * sg + *s as f64);
                 }
             }
+            // and into the pitch shifter
+            if self.shift.is_some() {
+                let sg = self.shift_gain[c] as f64;
+                for (s, &b) in self.shift_bus.iter_mut().zip(src(FX_SHIFT, 0).iter()) {
+                    *s = st(b as f64 * sg + *s as f64);
+                }
+            }
             // 0x100136B7: smoothing, n = old*0.93 + target*0.07 stored as f32; the ramp steps
             // from the stored old value by (n_unrounded - old)/32 every two samples
             let old_l = ch.gain_l as f64;
@@ -2389,6 +2456,11 @@ impl Frame {
                 rv.process(&rvrb[inst], bus, l, r);
                 *bus = [0.0; BLOCK];
             }
+        }
+        // this fork: the pitch shifter, on its send bus
+        if let Some(s) = &mut self.shift {
+            s.process(&self.devices.mixer.live.shift, &self.shift_bus, l, r);
+            self.shift_bus = [0.0; BLOCK];
         }
         // 0x10013883: the compressor on the master
         if self.state.master_comp {
@@ -3151,6 +3223,10 @@ impl Engine {
         self.frame.rvrb = Default::default();
         self.frame.rvrb_bus = [[0.0; BLOCK]; 2];
         self.frame.meters_rvrb = [0; 2];
+        // and the pitch shifter
+        self.frame.shift = None;
+        self.frame.shift_bus = [0.0; BLOCK];
+        self.frame.meters_shift = 0;
         // and the second delay's line
         if let Some(d) = &mut self.frame.delay_b {
             d.silence();

@@ -113,6 +113,14 @@ const RVRB: &[(&str, &str)] = &[
     ("mode", "MODE"),
     ("on", "ON"),
 ];
+const SHIFT: &[(&str, &str)] = &[
+    ("tune1", "TUNE 1"),
+    ("vol1", "VOL 1"),
+    ("tune2", "TUNE 2"),
+    ("vol2", "VOL 2"),
+    ("spread", "SPREAD"),
+    ("on", "ON"),
+];
 /// A channel's EQ and COMP face, after its sends.
 const CHANNEL: [(&str, &str); 3] = [("eq_lo", "EQ LO"), ("eq_mid", "EQ MID"), ("eq_hi", "EQ HI")];
 const COMP: [(&str, &str); 4] = [
@@ -253,6 +261,7 @@ pub fn params(row: usize, slots: &[u8; 4], comp_id: u8) -> Vec<Param> {
                 "fla" => FLA,
                 "pha" => PHA,
                 "rvrb" => RVRB,
+                "shift" => SHIFT,
                 _ => &[],
             };
             l.extend(names.iter().map(|(n, d)| param(format!("{sec}.{n}"), d)));

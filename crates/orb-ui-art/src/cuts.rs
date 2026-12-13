@@ -184,6 +184,7 @@ pub fn cuts() -> &'static Cuts {
         tr808(&mut c);
         tr909(&mut c);
         mixer_and_effects(&mut c);
+        shift_face(&mut c);
         channel_comp(&mut c);
         channel_comp_sc(&mut c);
         drum_solo(&mut c);
@@ -191,6 +192,90 @@ pub fn cuts() -> &'static Cuts {
         generate_symbols(&mut c);
         c
     })
+}
+
+/// The pitch shifter's face (this fork): the user's drawing (`assets/mockup/fx_shift.svg`) in
+/// the PCF's slot. Its header LED, meter (well and ten segments) and title (the menu); its two
+/// displays, each a sign cell (the minus and the point, `segsign_*`) and two digits drawn with
+/// the top bar's digit parts; the TUNE knobs (the effects' knob) and the VOL and SPREAD knobs
+/// (the small one), the arcs the app's. The labels stay the background's.
+fn shift_face(c: &mut Cuts) {
+    let m = Mockup::fx_shift();
+    let v = grp(m, "0.9");
+    let (cx, cy) = center(&[v[1]]);
+    c.take(&v);
+    c.place("shift.on", cx - 7.0, cy - 7.0);
+    let well = grp(m, "0.3");
+    let wb = bbox(&well);
+    let segs: Vec<&Shape> = (0..10).map(|i| grp(m, &format!("0.10.{i}"))[0]).collect();
+    meter(c, "meter_10x16", wb, Some(&well), &segs);
+    c.take(&well);
+    c.take(&segs);
+    c.place("shift.meter", wb.x0, wb.y0);
+    c.place("shift.menu", 549.0, 332.0);
+    // the displays: the cells 9 apart, a digit's 2 left of its top segment and 1.5 above it
+    // (the drawing orders each display's segments its own way: the minus is the leftmost one,
+    // the point the square one)
+    for (g, id) in [("0.5", "disp1"), ("0.6", "disp2")] {
+        let all = grp(m, &format!("{g}.2"));
+        assert_eq!(all.len(), 16, "display {g}");
+        c.take(&all);
+        let minus = *all
+            .iter()
+            .min_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0))
+            .unwrap();
+        let point = *all
+            .iter()
+            .find(|s| (s.bbox.w() - s.bbox.h()).abs() < 0.1)
+            .unwrap();
+        let top = all.iter().map(|s| s.bbox.y0).fold(f32::MAX, f32::min);
+        let (x, y) = (minus.bbox.x0 - 2.0, top - 1.5);
+        c.place(&format!("shift.{id}"), x, y);
+        if id == "disp1" {
+            let lit = |s: &Shape, on: bool| {
+                let col = if on { SEG_ON } else { SEG_OFF };
+                let hex = s.hex().unwrap();
+                s.svg()
+                    .replace(&format!("\"{hex}\""), &format!("\"{col}\""))
+            };
+            for (name, m_on, p_on) in [
+                ("none", false, false),
+                ("m", true, false),
+                ("d", false, true),
+                ("md", true, true),
+            ] {
+                let svg = format!("{}{}", lit(minus, m_on), lit(point, p_on));
+                c.parts
+                    .push(part(&format!("segsign_{name}"), x, y, 9.0, 16.0, &svg));
+            }
+        }
+    }
+    // a knob's center: its body's (the drawing has an arc before it in some)
+    let body_of = |g: &str| {
+        let v: Vec<&Shape> = grp(m, g)
+            .into_iter()
+            .filter(|s| s.hex().as_deref() == Some("#2c3542"))
+            .collect();
+        center(&v)
+    };
+    for (g, id) in [("0.11", "tune1"), ("0.12", "tune2")] {
+        let v = grp(m, g);
+        let (x, y) = body_of(g);
+        c.take(&v);
+        c.place(&format!("shift.{id}"), x - 11.0, y - 11.0);
+    }
+    for (g, id) in [("0.13", "vol1"), ("0.14", "spread"), ("0.15", "vol2")] {
+        let v = grp(m, g);
+        let (x, y) = body_of(g);
+        c.take(&v);
+        c.place(&format!("shift.{id}"), x - 7.0, y - 7.0);
+    }
+    c.background(
+        m,
+        "pitch-shifter",
+        "bg_shift",
+        Bx::new(526.0, 330.0, 82.0, 90.0),
+    );
 }
 
 /// The app icon (this fork): the user's drawing (`assets/mockup/icon.svg`, 512 x 512) on a
@@ -1478,7 +1563,7 @@ fn flip_lamps(
 }
 
 /// The FLIP lamps' labels: the effects' names (the app's) and what the label says.
-const FLIP_LABELS: [(&str, &str); 8] = [
+const FLIP_LABELS: [(&str, &str); 9] = [
     ("rvrb", "RVRB"),
     ("delay", "DLY"),
     ("dist", "DIST"),
@@ -1487,6 +1572,7 @@ const FLIP_LABELS: [(&str, &str); 8] = [
     ("fla", "FLA"),
     ("pha", "PHA"),
     ("comp", "COMP"),
+    ("shift", "SHFT"),
 ];
 
 /// A display's top-left corner so that its first digit's cell is the mockup's: `seg` the
@@ -1571,8 +1657,12 @@ fn fader(c: &mut Cuts, m: &Mockup, id: &str, track: &str, handle: &str, parts: b
 }
 
 /// The effects a slot can hold (this fork), as part names and as the mixer's knob labels.
-pub const FX_KINDS: [&str; 8] = ["rvrb", "delay", "dist", "pcf", "cho", "fla", "pha", "comp"];
-const FX_LABELS: [&str; 8] = ["RVRB", "DELAY", "DIST", "PCF", "CHO", "FLA", "PHA", "COMP"];
+pub const FX_KINDS: [&str; 9] = [
+    "rvrb", "delay", "dist", "pcf", "cho", "fla", "pha", "comp", "shift",
+];
+const FX_LABELS: [&str; 9] = [
+    "RVRB", "DELAY", "DIST", "PCF", "CHO", "FLA", "PHA", "COMP", "SHIFT",
+];
 /// The width of a mixer knob's label part.
 pub const MIX_LABEL_W: f32 = 20.0;
 
@@ -1738,7 +1828,7 @@ fn mixer_and_effects(c: &mut Cuts) {
         .map(|(k, &at)| (k.clone(), at))
         .collect();
     for (k, at) in pcf {
-        for fx in ["cho", "fla", "pha"] {
+        for fx in ["cho", "fla", "pha", "shift"] {
             c.place(&k.replacen(".pcf", &format!(".{fx}"), 1), at.0, at.1);
         }
     }

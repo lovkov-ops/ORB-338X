@@ -433,6 +433,8 @@ pub struct Snapshot {
     pub meters_mod: [[u8; 2]; 3],
     /// This fork: the reverbs' meter bytes ([`orb_engine::frame::Frame::meters_rvrb`]).
     pub meters_rvrb: [u8; 2],
+    /// This fork: the pitch shifter's meter byte ([`orb_engine::frame::Frame::meters_shift`]).
+    pub meters_shift: u8,
     /// The pattern each channel device plays (303 #1, 303 #2, 808, 909).
     pub patterns: [Option<u8>; 4],
     /// This fork: the 303s' sub-oscillator levels, live and as a save keeps them (the
@@ -979,6 +981,7 @@ impl Audio {
         s.meters_ccomp = f.meters_ccomp;
         s.meters_mod = f.meters_mod;
         s.meters_rvrb = f.meters_rvrb;
+        s.meters_shift = f.meters_shift;
         for (p, d) in s.patterns.iter_mut().zip(&f.devices.channels) {
             *p = d.playing_pattern();
         }

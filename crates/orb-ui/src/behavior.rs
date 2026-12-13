@@ -262,7 +262,40 @@ pub fn display_frames(id: &str, value: Option<i32>, n: usize) -> Vec<&'static st
             })
             .collect();
     }
+    if matches!(id, "shift.disp1" | "shift.disp2") {
+        return shift_frames(value);
+    }
     digit_frames(value, n)
+}
+
+/// This fork: the frames of a pitch shifter's display showing TUNE controller value `value`
+/// ([`orb_engine::shift::tune_text`]): a sign cell (`segsign_*`: the minus and the point before
+/// the hundredths), then two digits (`0`, `7`, `-12`, `.35`, `-.53`).
+fn shift_frames(value: Option<i32>) -> Vec<&'static str> {
+    let Some(v) = value else {
+        return vec!["segsign_none", "seg_blank", "seg_blank"];
+    };
+    let text = orb_engine::shift::tune_text(v.clamp(0, 127) as u8);
+    let minus = text.starts_with('-');
+    let digits = text.trim_start_matches('-');
+    let point = digits.starts_with('.');
+    let digits = digits.trim_start_matches('.');
+    let sign = match (minus, point) {
+        (false, false) => "segsign_none",
+        (true, false) => "segsign_m",
+        (false, true) => "segsign_d",
+        (true, true) => "segsign_md",
+    };
+    let n: i32 = digits.parse().unwrap_or(0);
+    let mut frames = vec![sign];
+    if point {
+        // the hundredths: both digits, a leading 0 lit
+        frames.extend(digit_frames(Some(n / 10), 1));
+        frames.extend(digit_frames(Some(n % 10), 1));
+    } else {
+        frames.extend(digit_frames(Some(n), 2));
+    }
+    frames
 }
 
 pub fn digit_frames(value: Option<i32>, n: usize) -> Vec<&'static str> {
@@ -427,6 +460,17 @@ mod tests {
         assert_eq!(tr909_step(26.0), Some(0));
         assert_eq!(tr909_step(361.0), Some(15));
         assert_eq!(tr909_step(362.0), None);
+    }
+
+    #[test]
+    fn the_pitch_shifters_displays() {
+        let f = |v| display_frames("shift.disp1", Some(v), 3);
+        assert_eq!(f(64), ["segsign_none", "seg_blank", "seg_0"]);
+        assert_eq!(f(69), ["segsign_d", "seg_3", "seg_5"]);
+        assert_eq!(f(63), ["segsign_md", "seg_0", "seg_7"]);
+        assert_eq!(f(127), ["segsign_none", "seg_1", "seg_2"]);
+        assert_eq!(f(0), ["segsign_m", "seg_1", "seg_2"]);
+        assert_eq!(f(79), ["segsign_none", "seg_blank", "seg_1"]);
     }
 
     #[test]

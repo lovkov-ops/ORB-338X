@@ -7233,3 +7233,39 @@ fn the_arrangers_menu_sets_the_loop() {
     h.calls(2);
     assert_eq!(at(&h), (2, 8));
 }
+
+/// (this fork) The pitch shifter: a slot's menu puts it in (one slot only), the channel's knob
+/// in that slot sends into it, its knobs reach the engine and its displays show the TUNEs.
+#[test]
+fn the_pitch_shifter_reaches_the_engine() {
+    use orb_engine::frame::{FX_SHIFT, SHIFT, SHIFT_SEND};
+    use orb_ui::link::{MixerTarget::Global, mixer_target};
+    for (id, g) in [
+        ("shift.on", SHIFT),
+        ("shift.tune1", SHIFT + 1),
+        ("shift.spread", SHIFT + 5),
+        ("mixer1.shift", SHIFT_SEND),
+        ("mixer4.shift", SHIFT_SEND + 3),
+    ] {
+        assert_eq!(mixer_target(id), Some(Global(g)), "{id}");
+    }
+    let mut h = Harness::new();
+    assert!(h.app.panel.out_of_slots("shift", "tune1"));
+    assert!(h.app.panel.can_put(2, FX_SHIFT));
+    h.app.panel.put_slot(2, FX_SHIFT);
+    assert!(!h.app.panel.out_of_slots("shift", "tune1"));
+    assert!(!h.app.panel.can_put(1, FX_SHIFT));
+    h.frame(vec![]);
+    h.calls(2);
+    // the engine's first values on the panel
+    assert_eq!(h.app.panel.display("shift.disp1"), Some(69));
+    h.app.panel.set_knob("mixer3.shift", 800);
+    h.app.panel.set_knob("shift.tune2", 1000);
+    h.frame(vec![]);
+    h.calls(2);
+    let s = h.snap();
+    assert_eq!(s.mixer.slots[2], FX_SHIFT);
+    assert!(s.mixer.shift_send[2] > 0);
+    assert_eq!(s.mixer.shift[orb_engine::shift::TUNE2], 127);
+    assert_eq!(h.app.panel.display("shift.disp2"), Some(127));
+}

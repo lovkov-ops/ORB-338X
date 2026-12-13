@@ -38,6 +38,9 @@ pub const FLIP_909: &str = include_str!("../../../assets/mockup/flip_909.svg");
 /// (`SVG FILES/mix c.svg`, `comp m.svg`), moved to the first channel's place as the FLIP faces.
 pub const MIX_C: &str = include_str!("../../../assets/mockup/mix_c.svg");
 pub const COMP_M: &str = include_str!("../../../assets/mockup/comp_m.svg");
+/// (this fork) The user's pitch shifter face (`SVG FILES/dialogs/fx pitch shifter.svg`), moved
+/// to the PCF's slot as the FLIP faces.
+pub const FX_SHIFT: &str = include_str!("../../../assets/mockup/fx_shift.svg");
 /// (this fork) The user's COMP face of the 303s' channels with the sidechain (`SVG FILES/comp sc
 /// 303 1.svg`: the lamp at 808, `2`: at 909), placed on channel 1.
 pub const COMP_SC: &str = include_str!("../../../assets/mockup/comp_sc.svg");
@@ -181,6 +184,7 @@ impl Mockup {
                 "s9" => 8,
                 "sc" => 9,
                 "sd" => 10,
+                "sf" => 11,
                 _ => 1,
             },
         };
@@ -261,6 +265,11 @@ impl Mockup {
     pub fn solo_909() -> &'static Mockup {
         static M: std::sync::OnceLock<Mockup> = std::sync::OnceLock::new();
         M.get_or_init(|| Mockup::parse(SOLO_909, "s9"))
+    }
+
+    pub fn fx_shift() -> &'static Mockup {
+        static M: std::sync::OnceLock<Mockup> = std::sync::OnceLock::new();
+        M.get_or_init(|| Mockup::parse(FX_SHIFT, "sf"))
     }
 
     pub fn panel_fx() -> &'static Mockup {

@@ -110,6 +110,7 @@ fn main() -> ExitCode {
                 Some("mm") => orb_ui_art::mockup::Mockup::comp_m(),
                 Some("sc") => orb_ui_art::mockup::Mockup::comp_sc(),
                 Some("sd") => orb_ui_art::mockup::Mockup::comp_sc2(),
+                Some("sf") => orb_ui_art::mockup::Mockup::fx_shift(),
                 _ => orb_ui_art::mockup::Mockup::panel_1(),
             };
             print!("{}", orb_ui_art::mockup::dump(m));

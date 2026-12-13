@@ -1933,7 +1933,7 @@ fn an_automation_replaces_a_controllers_events() {
     assert_eq!(live(&mut e), 42);
     // not the arrangement's, and only what fits
     assert!(!automates(D::Tr909, 1) && automates(D::Delay, 1));
-    assert!(automates(D::Mixer, EQ) && !automates(D::Mixer, FORK_END));
+    assert!(automates(D::Mixer, EQ) && automates(D::Mixer, SHIFT + 5));
     assert!(!automates(D::Tr808, 128));
     let before = track(&e);
     e.automate(D::Tb303_1, 1, true, &event_bytes(&[(0, 5)]));
@@ -2148,7 +2148,7 @@ fn a_chorus_flanger_and_phaser() {
     assert_eq!((m.fork(MOD_SEND + 23), m.mod_send[3][2][1]), (Some(99), 99));
     m.set_fork(MOD + 41, 7);
     assert_eq!(m.mods[2][1][6], 7);
-    assert!(is_fork_mixer(FORK_END - 1) && !is_fork_mixer(FORK_END));
+    assert!(is_fork_mixer(FORK_END - 1) && FORK_END == SHIFT);
     assert_eq!(RVRB, MOD_SEND + 24);
 }
 
@@ -2320,7 +2320,7 @@ fn a_channels_own_compressor() {
     let mut m = MixerParams::default();
     m.set_fork(CCOMP + 4 * 3 + CCOMP_THRES as u8, 200);
     assert_eq!(m.fork(CCOMP + 4 * 3 + CCOMP_THRES as u8), Some(127));
-    assert!(is_fork_mixer(FORK_END - 1) && !is_fork_mixer(FORK_END));
+    assert!(is_fork_mixer(FORK_END - 1) && FORK_END == SHIFT);
     assert_eq!(SC, CCOMP + 16);
 }
 
@@ -2381,7 +2381,7 @@ fn a_303_channels_sidechain() {
     assert_eq!(m.fork(SC + 3), Some(1));
     m.set_fork(SC + 6, 90);
     assert_eq!((m.sc[3], m.fork(SC + 6)), ([90, 0], Some(90)));
-    assert!(is_fork_mixer(FORK_END - 1) && !is_fork_mixer(FORK_END));
+    assert!(is_fork_mixer(FORK_END - 1) && FORK_END == SHIFT);
     assert_eq!(FORK_END, SC + 8);
 }
 
@@ -2417,4 +2417,67 @@ fn a_drum_channels_sidechain() {
         (sc_source(2, 0), sc_source(3, 1), sc_source(1, 1)),
         (1, 0, 1)
     );
+}
+
+/// (this fork) The pitch shifter: not heard until a slot holds it, it is on and a channel sends
+/// into it; metered; its controllers and sends are this fork's mixer controllers, kept apart from
+/// the others'.
+#[test]
+fn a_pitch_shifter() {
+    let render = |setup: &dyn Fn(&mut Engine)| {
+        let mut d = Devices::implemented(None);
+        d.channels[0] = Box::new(Ramp(0));
+        let mut e = Engine::new(tables(), d);
+        setup(&mut e);
+        let mut buf = vec![0i16; 2 * 64 * 200];
+        e.render(&mut buf, 64 * 200);
+        (buf, e)
+    };
+    let (song, _) = render(&|_| {});
+    let slot = |e: &mut Engine| e.mixer_global(SLOT + 2, FX_SHIFT);
+    let send = |e: &mut Engine| e.mixer_global(SHIFT_SEND, 100);
+    let (quiet, e) = render(&slot);
+    assert_eq!(quiet, song);
+    assert!(e.frame.shift.is_none());
+    assert_eq!(render(&send).0, song);
+    let on = |e: &mut Engine| {
+        slot(e);
+        send(e);
+    };
+    let (b, e) = render(&on);
+    assert_ne!(b, song);
+    assert!(e.frame.meters_shift > 0);
+    // switched off, or both voices at 0: the song
+    let off = render(&|e| {
+        on(e);
+        e.mixer_global(SHIFT + crate::shift::ON as u8, 0);
+    });
+    assert_eq!(off.0, song);
+    let silent = render(&|e| {
+        on(e);
+        e.mixer_global(SHIFT + crate::shift::VOL1 as u8, 0);
+        e.mixer_global(SHIFT + crate::shift::VOL2 as u8, 0);
+    });
+    assert_eq!(silent.0, song);
+    // another TUNE: another sound
+    let tuned = render(&|e| {
+        on(e);
+        e.mixer_global(SHIFT + crate::shift::TUNE1 as u8, 127);
+    });
+    assert_ne!(tuned.0, b);
+    // the controllers
+    let mut m = MixerParams::default();
+    assert_eq!(m.shift, crate::shift::DEFAULTS);
+    m.set_fork(SHIFT + 5, 200);
+    m.set_fork(SHIFT_SEND + 3, 77);
+    assert_eq!(
+        (m.fork(SHIFT + 5), m.shift_send),
+        (Some(127), [0, 0, 0, 77])
+    );
+    m.set_fork(SLOT, FX_SHIFT);
+    assert_eq!(m.slots[0], FX_SHIFT);
+    m.set_fork(SLOT, 200);
+    assert_eq!(m.slots[0], FX_SHIFT);
+    assert!((SHIFT_SEND..SHIFT_SEND + 4).all(is_fork_mixer) && !is_fork_mixer(LFO - 1));
+    assert!(is_fork_mixer(255) && SHIFT_SEND + 4 == LIMIT);
 }

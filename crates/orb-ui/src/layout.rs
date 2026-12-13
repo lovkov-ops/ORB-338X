@@ -102,6 +102,8 @@ pub fn backgrounds() -> Vec<(&'static str, f32, f32)> {
     // and the reverb, in the delay's slot here
     v.push(("bg_rvrb", 526.0, 150.0));
     v.push(("bg_rvrb_b", 526.0, 150.0));
+    // and the pitch shifter, in the PCF's slot
+    v.push(("bg_shift", 526.0, 330.0));
     v
 }
 
@@ -152,8 +154,9 @@ mod tests {
         // effects lamps a sound in place of an FX key, + 66; each mixer channel's C key, + 4,
         // and its COMP face, nine gain-reduction LEDs, ON, OTT, RATIO, THRES, their labels and
         // the back key, + 64; each drum sound's MUTE and SOLO lamps, + 44; the COMP faces'
-        // sidechain knob and label, + 8, and the 303s' lamp, + 2)
-        assert_eq!(c.len(), 923);
+        // sidechain knob and label, + 8, and the 303s' lamp, + 2; the pitch shifter's face, 10
+        // controls, + 10, its sends and their labels, + 8)
+        assert_eq!(c.len(), 941);
         assert!(c.iter().all(|c| c.w > 0.0 && c.h > 0.0));
         let play = c.iter().find(|c| c.id == "transport.play").unwrap();
         // the mockup's play key (this fork, orb-ui-art's cuts.rs)

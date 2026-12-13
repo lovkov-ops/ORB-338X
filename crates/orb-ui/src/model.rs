@@ -517,13 +517,17 @@ pub fn mixer_channel(sec: &str) -> usize {
 
 /// This fork: the effects a slot may hold, by the engine's codes (`orb_engine::frame::FX_RVRB`
 /// ..), as section and knob names.
-pub const FX_KINDS: [&str; 8] = ["rvrb", "delay", "dist", "pcf", "cho", "fla", "pha", "comp"];
+pub const FX_KINDS: [&str; 9] = [
+    "rvrb", "delay", "dist", "pcf", "cho", "fla", "pha", "comp", "shift",
+];
 
 /// This fork: the effects a slot may hold (a slot's menu offers only these): not the
 /// compressor, each channel's own (`ccomp`).
-pub const FX_READY: [u8; 7] = {
+pub const FX_READY: [u8; 8] = {
     use orb_engine::frame::*;
-    [FX_RVRB, FX_DELAY, FX_DIST, FX_PCF, FX_CHO, FX_FLA, FX_PHA]
+    [
+        FX_RVRB, FX_DELAY, FX_DIST, FX_PCF, FX_CHO, FX_FLA, FX_PHA, FX_SHIFT,
+    ]
 };
 
 /// This fork: the effect code of a section or knob name (`delay`, `dist`, ...).
@@ -613,6 +617,7 @@ impl Panel {
                         "shuffle" | "delay" | "limit_amt" => 0,
                         // this fork: the channels' sends into the chorus, flanger and phaser
                         "cho" | "fla" | "pha" | "cho_b" | "fla_b" | "pha_b" | "rvrb" | "rvrb_b"
+                        | "shift"
                             if c.section.starts_with("mixer") =>
                         {
                             0
@@ -1073,8 +1078,9 @@ impl Panel {
             .or((orb_engine::frame::FX_CHO..=orb_engine::frame::FX_PHA)
                 .contains(&fx)
                 .then_some(2))
-            // the reverb in the delay's
-            .or((fx == orb_engine::frame::FX_RVRB).then_some(0));
+            // the reverb in the delay's, the pitch shifter in the PCF's
+            .or((fx == orb_engine::frame::FX_RVRB).then_some(0))
+            .or((fx == orb_engine::frame::FX_SHIFT).then_some(2));
         match (home, self.slot_of(fx, inst)) {
             (Some(home), Some(now)) => step * (now as f32 - home as f32),
             _ => 0.0,
@@ -1098,10 +1104,15 @@ impl Panel {
     }
 
     /// This fork: whether effect `fx` may go into slot `s` (the effect there leaves the rack):
-    /// an effect the engine has, in at most two slots.
+    /// an effect the engine has, in at most two slots (the pitch shifter in one).
     pub fn can_put(&self, s: usize, fx: u8) -> bool {
         let others = (0..4).filter(|&o| o != s && self.slots[o] == fx).count();
-        s < 4 && self.slots[s] != fx && FX_READY.contains(&fx) && others <= 1
+        let most = if fx == orb_engine::frame::FX_SHIFT {
+            0
+        } else {
+            1
+        };
+        s < 4 && self.slots[s] != fx && FX_READY.contains(&fx) && others <= most
     }
 
     /// This fork: effect `fx` into slot `s` ([`Panel::can_put`]), sent; the effect that was
@@ -2176,6 +2187,11 @@ impl Panel {
             }
             (s, "edit_step") if s.starts_with("tb303_") => {
                 Some(self.synth[index_of(s, "tb303_")?.min(1)].edit as i32 + 1)
+            }
+            // the pitch shifter's displays (this fork): their TUNE knob's controller value
+            ("shift", "disp1" | "disp2") => {
+                let knob = format!("shift.tune{}", &name[4..]);
+                Some(behavior::knob_send(*self.knobs.get(&knob)?) as i32)
             }
             _ => self.numbers.get(id).copied(),
         }

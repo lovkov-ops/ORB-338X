@@ -676,7 +676,7 @@ fn mixer(b: &mut Builder, c: usize) {
         b.part(&format!("{id}_label"), "label", "mixlbl_rvrb", 31.0, 34.0);
         b.knob(id, KNOB_SMALL, 36.0, 26.0, 0.0);
     }
-    for id in ["cho", "fla", "pha", "cho_b", "fla_b", "pha_b"] {
+    for id in ["cho", "fla", "pha", "cho_b", "fla_b", "pha_b", "shift"] {
         b.part(
             &format!("{id}_label"),
             "label",
@@ -819,6 +819,24 @@ fn effects(b: &mut Builder) {
             modfx(b, &format!("{sec}{sfx}"), disp, knobs);
         }
     }
+    shift(b);
+}
+
+/// The pitch shifter's face (this fork, the user's drawing; cuts.rs puts its controls where the
+/// drawing has them), in the PCF's slot here: its two TUNE displays (a sign cell and two
+/// digits), the TUNE knobs (0 in the middle), the VOL and SPREAD knobs.
+fn shift(b: &mut Builder) {
+    b.section("shift", "bg_shift", 526.0, 330.0);
+    b.part("on", "toggle", "power_14x14_on", 4.0, 4.0);
+    b.part("meter", "meter", "meter_10x16_4", 69.0, 2.0);
+    b.part("menu", "fxmenu", "hit_fx_title", 23.0, 2.0);
+    b.display_of("seg", "disp1", 7.5, 22.5, 27.0, 3, "  0");
+    b.display_of("seg", "disp2", 48.5, 22.5, 27.0, 3, "  0");
+    b.pan("tune1", KNOB_FX, 10.0, 43.0, 0.5);
+    b.pan("tune2", KNOB_FX, 51.0, 43.0, 0.5);
+    for (x, id) in [(10.0, "vol1"), (30.0, "spread"), (51.0, "vol2")] {
+        b.knob(id, KNOB_SMALL, x, 66.0, 0.75);
+    }
 }
 
 /// A chorus's, flanger's or phaser's face (this fork): as the PCF's.
@@ -954,7 +972,7 @@ pub fn compose(parts: &[Part], l: &Layout) -> String {
     // the demo has the original's effects, one of each: the second ones' faces and knobs and
     // the chorus's, the flanger's and the phaser's (this fork) are left out
     let second = |id: &str| {
-        let modfx = ["rvrb", "cho", "fla", "pha"].iter().any(|fx| {
+        let modfx = ["rvrb", "cho", "fla", "pha", "shift"].iter().any(|fx| {
             id.starts_with(&format!("{fx}."))
                 || id.starts_with(&format!("{fx}_b."))
                 || id.ends_with(&format!(".{fx}"))
