@@ -1434,6 +1434,8 @@ pub struct Frame {
     /// This fork's gains on the drum machines' channels (808, 909): `DRUM_GAINS` when
     /// [`set_fork_drum_gain`] was on at the frame's making, else 1 (the original's sound).
     pub drum_gain: [f64; 2],
+    /// And on the 303s' channels, by the same switch: [`BASS_GAIN`], else 1.
+    pub bass_gain: f64,
     /// This fork's one set of settings for pattern and song mode ([`set_fork_shared_modes`]
     /// at the frame's making; off: the original's two sets).
     pub shared_modes: bool,
@@ -1566,6 +1568,11 @@ impl Frame {
                 DRUM_GAINS
             } else {
                 [1.0; 2]
+            },
+            bass_gain: if FORK_DRUM_GAIN.load(Ordering::Relaxed) {
+                BASS_GAIN
+            } else {
+                1.0
             },
             shared_modes: FORK_SHARED_MODES.load(Ordering::Relaxed),
             voice_mix: [voices::VoiceMix::default(); 2],
@@ -2346,6 +2353,11 @@ impl Frame {
                         }
                     }
                 }
+            } else if self.bass_gain != 1.0 {
+                // and the 303s' a little quieter, at the same place
+                for x in bus.iter_mut() {
+                    *x = st(*x as f64 * self.bass_gain);
+                }
             }
             // this fork: the channel's EQ (not run while its bands are all at 0 dB), on the
             // bus, or a split drum machine's sides and send
@@ -2529,9 +2541,13 @@ impl Frame {
 /// louder than its 303 at their default values, as a kick is over a bass line. Measured as
 /// heard (K-weighted, ITU-R BS.1770, the most of 400 ms): a 303 note on every step at -31.4
 /// LUFS; one BD hit of the 808 at -31.6 with the former 1.79 (+4 dB: 2.84), of the 909 at
-/// -33.6 with the former 1.44 (+6 dB: 2.87). With [`VOICE_TRIMS`] the only places the engine
-/// leaves the original's numbers on purpose.
+/// -33.6 with the former 1.44 (+6 dB: 2.87). With [`BASS_GAIN`] and [`VOICE_TRIMS`] the only
+/// places the engine leaves the original's numbers on purpose.
 pub const DRUM_GAINS: [f64; 2] = [2.84, 2.87];
+
+/// This fork's gain on the 303s' channels, with [`DRUM_GAINS`]: 2 dB down, so the BD is about
+/// 6 dB over them.
+pub const BASS_GAIN: f64 = 0.794;
 
 /// This fork: the gains of the quietest sounds of the drum machines over the others (with
 /// [`DRUM_GAINS`]), by instrument index (1 BD .. 11), 808 then 909: the hi-hats, measured as

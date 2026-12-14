@@ -744,8 +744,34 @@ mod tests {
         }
     }
 
+    /// (this fork) With the same switch both 303s are quieter than the original by
+    /// `BASS_GAIN`.
+    #[test]
+    fn the_303s_take_the_forks_gain() {
+        let _one_at_a_time = drum_gain_lock();
+        let tables = Arc::new(Tables::new());
+        let song = song();
+        let note = Step303 {
+            note: 7,
+            rest: false,
+            ..Step303::default()
+        };
+        for synth in 0..2 {
+            let render = |on: bool| {
+                orb_engine::frame::set_fork_drum_gain(on);
+                let a = render_note(tables.clone(), &song, synth, 0, note);
+                orb_engine::frame::set_fork_drum_gain(false);
+                peak(&a.unwrap()) as f64
+            };
+            let ratio = render(true) / render(false);
+            let gain = orb_engine::frame::BASS_GAIN;
+            assert!((ratio / gain - 1.0).abs() < 0.02, "synth {synth}: {ratio}");
+        }
+    }
+
     #[test]
     fn a_note_is_heard_quickly_and_dies_out() {
+        let _one_at_a_time = drum_gain_lock();
         let tables = Arc::new(Tables::new());
         let song = song();
         for synth in 0..2 {
