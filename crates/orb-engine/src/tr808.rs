@@ -168,6 +168,8 @@ pub struct Tr808 {
     step_own: StepOwn,
     /// This fork: what each voice's last hit had of its own, in slot 14's order.
     voice_own: [u16; 12],
+    /// This fork: each instrument's gain over the original's ([`crate::frame::VOICE_TRIMS`]).
+    trims: [f64; 12],
 }
 
 const SIMPLE_RS: usize = 0;
@@ -208,6 +210,7 @@ impl Tr808 {
             bd_hit: false,
             step_own: step_own::none(),
             voice_own: [0; 12],
+            trims: crate::frame::voice_trims(0),
         }
     }
 
@@ -287,13 +290,14 @@ impl Tr808 {
             }
             OH => {
                 // 0x10027DDB: level >> 1, hold 4*decay, m 0.998
-                let g = st(self.level(lv[OH_LEVEL] >> 1, LEVEL_SCALE));
+                let g = st(self.level(lv[OH_LEVEL] >> 1, LEVEL_SCALE) * self.trims[OH]);
                 let s = self.sample(slot::OH);
                 self.simple[SIMPLE_OH].trigger(s, g, OH_DECAY_M, 4 * lv[OH_DECAY] as u32);
             }
             CH => {
                 // 0x10027E90: (2*level)/3, then every SIMPLE voice's hold is cleared (the choke)
-                let g = st(self.level(((2 * lv[CH_LEVEL] as i32) / 3) as u8, LEVEL_SCALE));
+                let l = ((2 * lv[CH_LEVEL] as i32) / 3) as u8;
+                let g = st(self.level(l, LEVEL_SCALE) * self.trims[CH]);
                 let s = self.sample(slot::CH);
                 self.simple[SIMPLE_CH].trigger(s, g, NO_DECAY, 0);
                 for v in &mut self.simple {

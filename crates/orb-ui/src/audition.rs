@@ -337,7 +337,8 @@ mod tests {
     }
 
     /// (this fork) With the fork's drum gains on (the app turns them on at its start), the
-    /// drum machines are louder than the original by `DRUM_GAINS`; off, they are the original's.
+    /// drum machines are louder than the original by `DRUM_GAINS`, the hi-hats by
+    /// `VOICE_TRIMS` more; off, they are the original's.
     #[test]
     fn the_drum_machines_take_the_forks_gains() {
         let _one_at_a_time = drum_gain_lock();
@@ -348,16 +349,29 @@ mod tests {
             ch.level = 70;
         }
         let kit = Some(rbm::standard::builtin_samples());
-        for (is808, gain) in [(true, 1.79), (false, 1.44)] {
+        use orb_engine::frame::{DRUM_GAINS, VOICE_TRIMS};
+        // the SD, and the hi-hats (CH, and the 808's OH) more
+        for (k, is808, inst, more) in [
+            (0, true, 2, 1.0),
+            (1, false, 2, 1.0),
+            (0, true, 11, 1.995),
+            (0, true, 10, 1.585),
+            (1, false, 8, 1.585),
+        ] {
+            assert_eq!(VOICE_TRIMS[k][inst], more);
             let render = |on: bool| {
                 orb_engine::frame::set_fork_drum_gain(on);
-                let a = render_drum(tables.clone(), kit.clone(), &song, is808, 0, 2, 0).unwrap();
+                let a = render_drum(tables.clone(), kit.clone(), &song, is808, 0, inst, 0);
                 orb_engine::frame::set_fork_drum_gain(false);
-                a
+                a.unwrap()
             };
             let (orig, loud) = (render(false), render(true));
             let ratio = peak(&loud) as f64 / peak(&orig) as f64;
-            assert!((ratio - gain).abs() < 0.03, "808 {is808}: {ratio}");
+            let gain = DRUM_GAINS[k] * more;
+            assert!(
+                (ratio / gain - 1.0).abs() < 0.02,
+                "808 {is808} {inst}: {ratio}"
+            );
         }
     }
 

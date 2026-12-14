@@ -2525,12 +2525,35 @@ impl Frame {
     }
 }
 
-/// This fork's gains on the drum machines' channels, 808 then 909: a new song's drums as loud
-/// as its 303s at their default values. Measured as heard (K-weighted, ITU-R BS.1770) over a
-/// bar at 140 BPM, a note on every 303 step against a BD/SD/hi-hat groove: the 303 at -33.0
-/// dB, the 808 at -38.1 dB (+5.0 dB: 1.79) and the 909 at -36.2 dB (+3.2 dB: 1.44). The only
-/// place the engine leaves the original's numbers on purpose.
-pub const DRUM_GAINS: [f64; 2] = [1.79, 1.44];
+/// This fork's gains on the drum machines' channels, 808 then 909: a new song's BD about 4 dB
+/// louder than its 303 at their default values, as a kick is over a bass line. Measured as
+/// heard (K-weighted, ITU-R BS.1770, the most of 400 ms): a 303 note on every step at -31.4
+/// LUFS; one BD hit of the 808 at -31.6 with the former 1.79 (+4 dB: 2.84), of the 909 at
+/// -33.6 with the former 1.44 (+6 dB: 2.87). With [`VOICE_TRIMS`] the only places the engine
+/// leaves the original's numbers on purpose.
+pub const DRUM_GAINS: [f64; 2] = [2.84, 2.87];
+
+/// This fork: the gains of the quietest sounds of the drum machines over the others (with
+/// [`DRUM_GAINS`]), by instrument index (1 BD .. 11), 808 then 909: the hi-hats, measured as
+/// [`DRUM_GAINS`] 9 to 15 dB under the 303, the 808's CH +6 dB and OH +4 dB, the 909's CH
+/// +4 dB.
+pub const VOICE_TRIMS: [[f64; 12]; 2] = {
+    let mut t = [[1.0; 12]; 2];
+    t[0][crate::tr808::OH] = 1.585;
+    t[0][crate::tr808::CH] = 1.995;
+    t[1][crate::tr909::CH] = 1.585;
+    t
+};
+
+/// The gains [`VOICE_TRIMS`] gives drum machine `k` (0 the 808): all 1 (the original's) while
+/// this fork's drum gain is off.
+pub fn voice_trims(k: usize) -> [f64; 12] {
+    if FORK_DRUM_GAIN.load(Ordering::Relaxed) {
+        VOICE_TRIMS[k]
+    } else {
+        [1.0; 12]
+    }
+}
 
 static FORK_DRUM_GAIN: AtomicBool = AtomicBool::new(false);
 

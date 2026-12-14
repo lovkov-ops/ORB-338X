@@ -220,6 +220,8 @@ pub struct Tr909 {
     step_own: StepOwn,
     /// This fork: what each voice's last hit had of its own, in slot 14's order.
     voice_own: [u16; 12],
+    /// This fork: each instrument's gain over the original's ([`crate::frame::VOICE_TRIMS`]).
+    trims: [f64; 12],
 }
 
 const SIMPLE_RS: usize = 0;
@@ -263,6 +265,7 @@ impl Tr909 {
             bd_hit: false,
             step_own: step_own::none(),
             voice_own: [0; 12],
+            trims: crate::frame::voice_trims(1),
         }
     }
 
@@ -352,7 +355,8 @@ impl Tr909 {
             _ => (SIMPLE_OH, C_RS_OH, dt),
         };
         let l = level as f64;
-        let g = st((((LEVEL_SCALE as f64 * l) * l) * c as f64) * self.gain as f64);
+        let g = (((LEVEL_SCALE as f64 * l) * l) * c as f64) * self.gain as f64;
+        let g = st(g * self.trims[i]);
         let s = self.sample(sample);
         self.simple[voice].trigger(s, g, m, 0);
     }
