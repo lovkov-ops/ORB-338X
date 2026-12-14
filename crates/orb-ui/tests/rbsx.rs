@@ -612,6 +612,54 @@ fn an_rbsx_keeps_the_effects_slots() {
     assert_eq!(h3.app.panel.slots, orb_engine::frame::DEFAULT_SLOTS);
 }
 
+/// This fork: an `.rbsx` keeps the pitch shifter (SHIFT): its slot, its settings and the
+/// channels' knobs of it.
+#[test]
+fn an_rbsx_keeps_the_pitch_shifter() {
+    use orb_engine::frame::FX_SHIFT;
+    let dir = tempfile::tempdir().unwrap();
+    // a new song (pattern mode: a save keeps the live mixer)
+    let mut h = Harness::new();
+    h.app.panel.put_slot(2, FX_SHIFT);
+    // every value another than at first
+    for (id, v) in [
+        ("shift.tune1", 1000),
+        ("shift.vol1", 300),
+        ("shift.tune2", 100),
+        ("shift.vol2", 500),
+        ("shift.spread", 200),
+        ("mixer1.shift", 800),
+        ("mixer4.shift", 400),
+    ] {
+        h.app.panel.set_knob(id, v);
+    }
+    h.calls(2);
+    h.calls(2);
+    let of = |h: &mut Harness| {
+        let m = h.app.link.as_mut().unwrap().player().snapshot().mixer;
+        (m.slots, m.shift, m.shift_send)
+    };
+    let was = of(&mut h);
+    assert_eq!(was.0[2], FX_SHIFT);
+    let first = orb_engine::shift::DEFAULTS;
+    assert!((1..first.len()).all(|p| was.1[p] != first[p]), "{was:?}");
+    assert!(was.2[0] > 0 && was.2[3] > 0 && was.2[1] == 0);
+    let kept = h.app.gen_state();
+    let out = dir.path().join("shift.rbsx");
+    h.app.command(Cmd::SaveAs);
+    h.app.chosen(Mode::SaveSong, out.clone());
+    assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
+
+    let mut h2 = Harness::new();
+    h2.open(&out);
+    h2.calls(2);
+    h2.calls(2);
+    assert_eq!(h2.app.gen_state(), kept);
+    assert_eq!(of(&mut h2), was);
+    assert_eq!(h2.app.panel.slots, was.0);
+    assert!(!h2.app.doc.modified, "opening is no edit");
+}
+
 /// This fork: an `.rbsx` keeps the reverb: its slot, its settings and the channels' knobs of
 /// it.
 #[test]

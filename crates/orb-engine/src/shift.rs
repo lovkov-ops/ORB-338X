@@ -13,9 +13,13 @@
 //! way (about 30° of the knob) detune by hundredths of a semitone, the rest steps by whole
 //! semitones ([`semitones`]).
 //!
-//! Each voice reads a delay line with a tap gliding at the pitch ratio's rate; at the end of
-//! its range it fades into a tap whole periods of the sound away (found by comparing the line),
-//! so the voice keeps its pitch.
+//! Each voice reads a delay line with a tap gliding at the pitch ratio's rate. It stays as near
+//! to now as it can: as it runs out of line it fades into a tap one period of the sound back,
+//! and as it falls a period behind it fades into one whole periods on (found by comparing the
+//! line), so the voice keeps its pitch and is late by about half a period of the note, one at
+//! most. After silence it starts with next to no delay.
+//!
+//! Its sound has a low cut ([`LOW_CUT`]): the deep bass stays the original's.
 
 use crate::frame::Block;
 
@@ -40,21 +44,42 @@ const DETUNE_STEP: f64 = 0.07;
 /// The farthest shift (semitones).
 pub const RANGE: i32 = 12;
 
-/// The delay line's length (a power of two).
-const LINE: usize = 4096;
-/// A tap glides (at the pitch ratio's rate) between these delays (samples), then fades into
-/// another, a jump of about [`JUMP`] away: one with whole periods of the sound more or less, so
-/// the two are in phase (no slip in pitch, little roughness). Where a voice starts.
-const D_MIN: f64 = 600.0;
-const D_MAX: f64 = 2600.0;
-const START: f64 = 1024.0;
-const JUMP: usize = 1400;
-/// The jumps tried: up to a period of 43 Hz either way of [`JUMP`].
-const JUMP_MIN: usize = JUMP - 512;
-const JUMP_MAX: usize = JUMP + 512;
-/// The stretch of the line compared, and the fade's length (samples).
-const MATCH: usize = 512;
-const FADE: usize = 512;
+/// The delay line's length (a power of two): the farthest tap, jump and stretch fit.
+const LINE: usize = 8192;
+/// The jumps tried: the shortest (5 ms; a shorter one roughens high notes) and the longest (a
+/// period of 23 Hz).
+const JUMP_MIN: usize = 220;
+const JUMP_MAX: usize = 1912;
+/// The longest jump while the sound has no clear period (drums with the bass, a filter on the
+/// move): a period of the lowest C, 33 Hz. Only a lower note that is sure takes a longer one.
+const JUMP_UNSURE: usize = 1360;
+/// How alike the stretches of such a note are at least, and how much more than any shorter
+/// jump's.
+const SURE: f64 = 0.9;
+const SURER: f64 = 0.1;
+/// The stretch of the line compared (longer than a period of the lowest C, 33 Hz, whose ringing
+/// alone looks alike at wrong places) and the longest fade (samples).
+const MATCH: usize = 1500;
+const FADE: usize = 128;
+/// A jump this much worse than the best one found is as good, when it is shorter.
+const AS_GOOD: f64 = 0.015;
+/// How much worse than the best a jump can be at the coarse look to get a fine one, and how
+/// many get it at most.
+const MAYBE: f64 = 0.15;
+const PEAKS: usize = 10;
+/// The nearest a gliding tap comes to now (the read needs samples around it).
+const NEAR: f64 = 4.0;
+/// Where a voice starts (samples).
+const START: f64 = (FADE + JUMP_MIN) as f64 + NEAR;
+/// How often a voice that falls behind looks for the sound's period (samples).
+const LOOK: usize = 2048;
+/// Under this the send is silent (-80 dB).
+const SILENT: f64 = 1e-4;
+/// The voices' low cut (Hz, 12 dB an octave): the bass under it stays the original's alone,
+/// the two do not muddy each other.
+pub const LOW_CUT: f64 = 100.0;
+/// The engine's sample rate.
+const RATE: f64 = 44_100.0;
 /// How fast a voice's level follows its knob (per sample).
 const GLIDE: f64 = 0.002;
 /// The meter's decay per mixer update.
@@ -101,8 +126,12 @@ pub fn tune_text(v: u8) -> String {
 struct Voice {
     /// The tap's delay (samples).
     d: f64,
-    /// The next tap's delay and the samples faded so far.
-    fade: Option<(f64, usize)>,
+    /// The next tap's delay, the samples faded so far and the fade's length.
+    fade: Option<(f64, usize, usize)>,
+    /// The sound's period as last found (samples; 0 not yet) and the samples until the next
+    /// look.
+    period: f64,
+    look: usize,
     /// The level, gliding to its knob.
     gain: f64,
 }
@@ -112,8 +141,39 @@ impl Default for Voice {
         Voice {
             d: START,
             fade: None,
+            period: 0.0,
+            look: 0,
             gain: 0.0,
         }
+    }
+}
+
+/// A side's low cut (a second-order Butterworth high pass): its last two inputs and outputs.
+#[derive(Clone, Debug, Default)]
+struct LowCut {
+    x: [f64; 2],
+    y: [f64; 2],
+}
+
+impl LowCut {
+    /// The coefficients for [`LOW_CUT`]: b0 (b1 is -2 b0, b2 is b0), a1, a2.
+    fn coefficients() -> [f64; 3] {
+        let k = (std::f64::consts::PI * LOW_CUT / RATE).tan();
+        let a0 = 1.0 + std::f64::consts::SQRT_2 * k + k * k;
+        [
+            1.0 / a0,
+            2.0 * (k * k - 1.0) / a0,
+            (1.0 - std::f64::consts::SQRT_2 * k + k * k) / a0,
+        ]
+    }
+
+    fn run(&mut self, [b, a1, a2]: [f64; 3], x: f64) -> f64 {
+        let y = b * (x - 2.0 * self.x[0] + self.x[1]) - a1 * self.y[0] - a2 * self.y[1];
+        // (no denormals in the silence after)
+        let y = if y.abs() < 1e-15 { 0.0 } else { y };
+        self.x = [x, self.x[0]];
+        self.y = [y, self.y[0]];
+        y
     }
 }
 
@@ -123,6 +183,10 @@ pub struct Shift {
     line: Vec<f64>,
     pos: usize,
     voices: [Voice; 2],
+    /// The left and the right side's low cut.
+    low_cut: [LowCut; 2],
+    /// For how many samples the send has been silent.
+    quiet: usize,
     /// The output's peak (the meter).
     peak: f64,
 }
@@ -140,6 +204,8 @@ impl Shift {
             line: vec![0.0; LINE],
             pos: 0,
             voices: Default::default(),
+            low_cut: Default::default(),
+            quiet: 0,
             peak: 0.0,
         }
     }
@@ -172,37 +238,120 @@ impl Shift {
         ((c3 * f + c2) * f + c1) * f + x0
     }
 
-    /// How far a tap at delay `d` jumps (`up`: to a longer delay, else a shorter): the jump
-    /// in [`JUMP_MIN`]..=[`JUMP_MAX`] whose stretch of the line looks most like the tap's
-    /// (so the two are in phase as they fade), coarse then fine.
-    fn jump(&self, d: f64, up: bool) -> f64 {
+    /// How much the line's stretches at the delays `d` and `e` look alike (1 the same, 0
+    /// not at all), every `step`th sample compared.
+    fn alike(&self, d: usize, e: usize, step: usize) -> f64 {
+        let (mut xx, mut xy, mut yy) = (0.0, 0.0, 0.0);
+        for k in (0..MATCH).step_by(step) {
+            let (x, y) = (self.at(d + k), self.at(e + k));
+            xx += x * x;
+            xy += x * y;
+            yy += y * y;
+        }
+        xy / (xx * yy + 1e-12).sqrt()
+    }
+
+    /// The period of the sound at delay `d`: the shortest jump back in
+    /// [`JUMP_MIN`]..=[`JUMP_MAX`] whose stretch of the line looks like the tap's about as much
+    /// as the best one's, coarse then fine.
+    fn period(&self, d: f64) -> f64 {
+        const COARSE: usize = 3;
+        const N: usize = (JUMP_MAX - JUMP_MIN) / COARSE + 1;
         let d = d.round() as usize;
-        let score = |j: usize, step: usize| {
-            let e = if up { d + j } else { d - j };
-            let (mut xy, mut yy) = (0.0, 0.0);
-            for k in (0..MATCH).step_by(step) {
-                let (x, y) = (self.at(d + k), self.at(e + k));
-                xy += x * y;
-                yy += y * y;
-            }
-            xy / (yy + 1e-9).sqrt()
+        let mut score = [0.0; N];
+        for (i, s) in score.iter_mut().enumerate() {
+            *s = self.alike(d, d + JUMP_MIN + i * COARSE, 8);
+        }
+        let most = |s: &[f64]| s.iter().copied().fold(f64::MIN, f64::max);
+        let short = &score[..(JUMP_UNSURE - JUMP_MIN) / COARSE + 1];
+        let (all, best) = (most(&score), most(short));
+        let (score, best) = if all >= SURE && all > best + SURER {
+            (&score[..], all)
+        } else {
+            (short, best)
         };
-        let mut best = (JUMP, score(JUMP, 4));
-        for j in (JUMP_MIN..=JUMP_MAX).step_by(2) {
-            let s = score(j, 4);
-            if s > best.1 + 1e-9 {
+        let n = score.len();
+        // the peaks near the best, the shortest first: a sharp wave's can fall between the
+        // coarse steps, so each is looked at finely
+        let peaks = (0..n).filter(|&i| {
+            score[i] >= best - MAYBE
+                && (i == 0 || score[i - 1] <= score[i])
+                && (i + 1 == n || score[i + 1] <= score[i])
+        });
+        let mut found = [(JUMP_MIN, f64::MIN); PEAKS];
+        let mut n = 0;
+        for (i, f) in peaks.zip(found.iter_mut()) {
+            let c = JUMP_MIN + i * COARSE;
+            let near = c.saturating_sub(COARSE).max(JUMP_MIN)..=(c + COARSE).min(JUMP_MAX);
+            *f = self.most_alike(near, |j| (d, d + j));
+            n += 1;
+        }
+        let found = &found[..n.max(1)];
+        let best = found.iter().map(|f| f.1).fold(f64::MIN, f64::max);
+        let first = found.iter().find(|f| f.1 >= best - AS_GOOD);
+        first.map_or(JUMP_MIN, |f| f.0) as f64
+    }
+
+    /// Of the jumps `near`, the one whose two stretches (`at` gives their delays) look most
+    /// alike, and how much.
+    fn most_alike(
+        &self,
+        near: std::ops::RangeInclusive<usize>,
+        at: impl Fn(usize) -> (usize, usize),
+    ) -> (usize, f64) {
+        let mut best = (*near.start(), f64::MIN);
+        for j in near {
+            let (d, e) = at(j);
+            let s = self.alike(d, e, 2);
+            if s > best.1 {
                 best = (j, s);
             }
         }
-        let c = best.0;
-        let mut fine = (c, score(c, 1));
-        for j in c.saturating_sub(2).max(JUMP_MIN)..=(c + 2).min(JUMP_MAX) {
-            let s = score(j, 1);
-            if s > fine.1 + 1e-9 {
-                fine = (j, s);
-            }
+        best
+    }
+
+    /// Where voice `k`, not fading, whose tap's delay changes by `step` a sample, jumps to now:
+    /// the next tap's delay, if it does.
+    fn jump(&mut self, k: usize, step: f64) -> Option<f64> {
+        let d = self.voices[k].d;
+        if step == 0.0 {
+            // no shift: the sound as it comes
+            return (d > 0.0).then_some(0.0);
         }
-        fine.0 as f64
+        if step < 0.0 {
+            // it runs out of line: a period back
+            return (d < FADE as f64 * -step + NEAR).then(|| d + self.period(d));
+        }
+        // it falls behind: whole periods on, as soon as they fit
+        if d <= JUMP_MIN as f64 + NEAR {
+            return None;
+        }
+        let v = &self.voices[k];
+        if v.look == 0 || v.period == 0.0 {
+            let period = self.period(NEAR);
+            let v = &mut self.voices[k];
+            (v.period, v.look) = (period, LOOK);
+        }
+        let period = self.voices[k].period;
+        if d <= period + NEAR {
+            return None;
+        }
+        let at = d.round() as usize;
+        let j = (period * ((d - NEAR) / period).floor()).round() as usize;
+        let most = (j + 8).min(at - NEAR as usize + 1);
+        let (j, _) = self.most_alike(j - 8..=most, |j| (at, at - j));
+        Some(d - j as f64)
+    }
+
+    /// The nearest delay a voice whose tap's delay changes by `step` a sample can start at.
+    fn nearest(step: f64) -> f64 {
+        if step < 0.0 {
+            FADE as f64 * -step + JUMP_MIN as f64 + NEAR
+        } else if step > 0.0 {
+            NEAR
+        } else {
+            0.0
+        }
     }
 
     /// One block: the send bus `send` (mono) through the effect with controllers `p`, its
@@ -226,26 +375,35 @@ impl Shift {
                 (1.0 + pan).min(1.0),
             );
         }
+        let cut = LowCut::coefficients();
         for (j, &x) in send.iter().enumerate() {
             self.line[self.pos] = x as f64;
+            self.quiet = if (x as f64).abs() < SILENT {
+                (self.quiet + 1).min(LINE)
+            } else {
+                0
+            };
             let (mut a, mut b) = (0.0, 0.0);
             for (k, &(step, target, gl, gr)) in set.iter().enumerate() {
-                // a tap at its end starts the fade to the next (whole periods on or back)
-                let v = &self.voices[k];
-                if v.fade.is_none() && ((step < 0.0 && v.d < D_MIN) || (step > 0.0 && v.d > D_MAX))
-                {
-                    let up = step < 0.0;
-                    let jump = self.jump(v.d, up);
-                    let e = if up { v.d + jump } else { v.d - jump };
-                    self.voices[k].fade = Some((e, 0));
+                if self.voices[k].fade.is_none() {
+                    let nearest = Self::nearest(step);
+                    if self.quiet > self.voices[k].d.max(nearest) as usize + 4 {
+                        // nothing to hear: the next note comes as soon as it can
+                        self.voices[k].d = nearest;
+                    } else if let Some(e) = self.jump(k, step) {
+                        // (a fade ends before the next jump)
+                        let v = &mut self.voices[k];
+                        let most = 0.8 * (e - v.d).abs() / step.abs().max(1e-9);
+                        v.fade = Some((e, 0, (FADE as f64).min(most).max(16.0) as usize));
+                    }
                 }
                 let v = &self.voices[k];
                 let (d, fade) = (v.d, v.fade);
                 let gain = v.gain + (target - v.gain) * GLIDE;
                 let y = if gain < 1e-6 {
                     0.0
-                } else if let Some((e, t)) = fade {
-                    let w = (std::f64::consts::FRAC_PI_2 * t as f64 / FADE as f64).sin();
+                } else if let Some((e, t, len)) = fade {
+                    let w = (std::f64::consts::FRAC_PI_2 * t as f64 / len as f64).sin();
                     let w = w * w;
                     (1.0 - w) * self.read(d) + w * self.read(e)
                 } else {
@@ -253,17 +411,28 @@ impl Shift {
                 };
                 let v = &mut self.voices[k];
                 v.gain = gain;
-                v.d += step;
-                if let Some((e, t)) = v.fade {
-                    v.fade = Some((e + step, t + 1));
-                    if t + 1 >= FADE {
-                        v.d = e + step;
+                v.look = v.look.saturating_sub(1);
+                // (a TUNE turned while it sounds can leave a tap no room: it waits at now)
+                let glide = |d: f64| {
+                    if step < 0.0 {
+                        (d + step).max(2.0)
+                    } else {
+                        d + step
+                    }
+                };
+                v.d = glide(v.d);
+                if let Some((e, t, len)) = v.fade {
+                    v.fade = Some((glide(e), t + 1, len));
+                    if t + 1 >= len {
+                        v.d = glide(e);
                         v.fade = None;
                     }
                 }
                 a += y * gain * gl;
                 b += y * gain * gr;
             }
+            let a = self.low_cut[0].run(cut, a);
+            let b = self.low_cut[1].run(cut, b);
             self.peak = self.peak.max(a.abs()).max(b.abs());
             l[j] = (l[j] as f64 + a) as f32;
             r[j] = (r[j] as f64 + b) as f32;
@@ -276,9 +445,6 @@ impl Shift {
 mod tests {
     use super::*;
     use crate::frame::BLOCK;
-
-    /// The sample rate.
-    const RATE: f64 = 44_100.0;
 
     /// The effect's output (left, right) of a sine of `hz` sent for `blocks` blocks.
     fn run(p: [u8; PARAMS], hz: f64, blocks: usize) -> Vec<(f64, f64)> {
@@ -368,11 +534,96 @@ mod tests {
         }
     }
 
+    /// A saw of `hz`, `n` samples from sample `from` on.
+    fn saw(hz: f64, from: usize, n: usize) -> Vec<f32> {
+        (from..from + n)
+            .map(|i| (0.6 * ((i as f64 * hz / RATE).fract() - 0.5)) as f32)
+            .collect()
+    }
+
+    #[test]
+    fn a_voice_is_about_half_a_period_late() {
+        for hz in [41.2, 55.0, 110.0, 220.0] {
+            for tune in [127, MIDDLE + 5, MIDDLE, MIDDLE - 5, 0] {
+                let mut s = Shift::new();
+                let (mut sum, mut most, mut n) = (0.0, 0.0f64, 0.0);
+                for (i, c) in saw(hz, 0, 4000 * BLOCK)
+                    .as_chunks::<BLOCK>()
+                    .0
+                    .iter()
+                    .enumerate()
+                {
+                    let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+                    s.process(&one(tune), c, &mut l, &mut r);
+                    if i * BLOCK > 44_100 {
+                        sum += s.voices[0].d;
+                        most = most.max(s.voices[0].d);
+                        n += 1.0;
+                    }
+                }
+                // the jump: a period, or as few as make the shortest
+                let period = RATE / hz;
+                let jump = (JUMP_MIN as f64 / period).ceil() * period;
+                let what = format!("{hz} Hz tune {tune}: {} {most}", sum / n);
+                // (now and then two periods look more alike than one)
+                assert!(most < (JUMP_MAX + FADE) as f64 + NEAR, "{what}");
+                assert!(sum / n < 0.5 * jump + FADE as f64 + 20.0, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_note_after_silence_is_heard_at_once() {
+        for tune in [127, 100, MIDDLE + 5, MIDDLE, MIDDLE - 5, 20, 0] {
+            let mut s = Shift::new();
+            // a note, a rest, a note
+            let mut x = saw(110.0, 0, 200 * BLOCK);
+            x.extend(vec![0.0; 80 * BLOCK]);
+            let at = x.len();
+            x.extend(saw(110.0, 0, 20 * BLOCK));
+            let mut out = Vec::new();
+            for c in x.as_chunks::<BLOCK>().0 {
+                let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+                s.process(&one(tune), c, &mut l, &mut r);
+                out.extend(l);
+            }
+            // silent before it, there within 12 ms (it was up to 60)
+            assert!(out[at - 100..at].iter().all(|v| v.abs() < 1e-3));
+            let heard = out[at..].iter().position(|v| v.abs() > 0.1).unwrap();
+            assert!(heard < 530, "tune {tune}: {heard}");
+        }
+    }
+
+    #[test]
+    fn tune_turned_while_a_note_sounds_does_not_click() {
+        let mut s = Shift::new();
+        let mut out = Vec::new();
+        for i in 0..1200 {
+            let mut b = [0.0f32; BLOCK];
+            for (k, x) in b.iter_mut().enumerate() {
+                let t = (i * BLOCK + k) as f64 / RATE;
+                *x = (0.5 * (std::f64::consts::TAU * 110.0 * t).sin()) as f32;
+            }
+            // up, down, the middle, up ...
+            let tune = [127, 0, MIDDLE, 90, 40, MIDDLE + 1, MIDDLE - 1][i / 37 % 7];
+            let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+            s.process(&one(tune), &b, &mut l, &mut r);
+            out.extend(l);
+        }
+        // an octave up the sine moves at most 0.016 a sample; a click would be a jump
+        let step = out
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(step < 0.04, "{step}");
+    }
+
     #[test]
     fn full_volume_is_as_loud_as_the_original() {
         let input = 0.5 / 2f64.sqrt();
+        // (above the low cut)
         for tune in [MIDDLE, MIDDLE + 5, 127, 0, MIDDLE + 40] {
-            let out = run(one(tune), 220.0, 400);
+            let out = run(one(tune), 440.0, 400);
             let level = rms(out[BLOCK * 100..].iter().map(|x| x.0));
             let db = 20.0 * (level / input).log10();
             assert!(db.abs() < 1.5, "tune {tune}: {db} dB");
@@ -380,6 +631,22 @@ mod tests {
         // and nothing at 0
         let out = run([1, 127, 0, 0, 0, 127], 220.0, 50);
         assert!(out.iter().all(|&(a, b)| a == 0.0 && b == 0.0));
+    }
+
+    #[test]
+    fn the_deep_bass_is_cut() {
+        // an unshifted voice: 50 Hz an octave under the cut 12 dB down, 400 Hz as it was
+        let input = 0.5 / 2f64.sqrt();
+        for (hz, low, high) in [
+            (50.0, -13.0, -11.5),
+            (100.0, -3.5, -2.5),
+            (400.0, -0.2, 0.1),
+        ] {
+            let out = run(one(MIDDLE), hz, 800);
+            let level = rms(out[BLOCK * 200..].iter().map(|x| x.0));
+            let db = 20.0 * (level / input).log10();
+            assert!((low..high).contains(&db), "{hz} Hz: {db} dB");
+        }
     }
 
     #[test]
