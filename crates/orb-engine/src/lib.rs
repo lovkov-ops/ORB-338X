@@ -26,6 +26,7 @@ pub mod dist_kinds;
 pub mod drums;
 pub mod eq;
 pub mod frame;
+pub mod glitch;
 pub mod limiter;
 pub mod load;
 pub mod modfx;

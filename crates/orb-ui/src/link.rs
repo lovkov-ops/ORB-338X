@@ -36,6 +36,7 @@ use std::sync::Arc;
 
 use orb_engine::frame::voices::VoiceMix;
 use orb_engine::frame::{Engine, LoadRefused, MixerParams};
+use orb_engine::glitch::Glitch;
 use orb_engine::samples::{STARTUP_ID, SampleSet};
 use orb_engine::seq::{Event as TrackEvent, POOL_NODES};
 use orb_engine::song::{Device, Song};
@@ -713,6 +714,8 @@ pub struct Link {
     player: Player,
     /// The drum machines' sounds' pans and effects switches the newest song has (this fork).
     voice_mix: [VoiceMix; 2],
+    /// GLTCH's settings the newest song has ([`Link::sync_glitch`]).
+    glitch: Glitch,
     controls: HashMap<String, (Device, u8)>,
     /// The value each knob has in a new empty song ([`Link::knob_default`]).
     knob_defaults: HashMap<String, u8>,
@@ -845,6 +848,7 @@ impl Link {
             shown_gr: None,
             mixer: Default::default(),
             voice_mix: [VoiceMix::default(); 2],
+            glitch: Glitch::default(),
         };
         (link, audio)
     }
@@ -857,6 +861,13 @@ impl Link {
         let (sec, name) = id.split_once('.')?;
         if crate::model::FLIP_FACES.contains(&sec) && name.starts_with("pan") {
             return Some(orb_engine::frame::voices::PAN_CENTER);
+        }
+        // GLTCH's GATE and the channels' knobs of it (this fork), no controllers either
+        if id == "glitch.gate" {
+            return Some(Glitch::default().gate);
+        }
+        if sec.starts_with("mixer") && name == "glitch" {
+            return Some(0);
         }
         self.knob_defaults.get(id).copied()
     }
@@ -1048,6 +1059,7 @@ impl Link {
         self.send_end();
         // the new song's sounds' pans and effects switches are neutral (this fork)
         self.voice_mix = [VoiceMix::default(); 2];
+        self.glitch = Glitch::default();
         self.recorded_at = None;
         self.saved = None;
         // Every Load queued here becomes current at once (the Stop before it), so each raises
@@ -1587,6 +1599,16 @@ impl Link {
         }
     }
 
+    /// GLTCH's settings and steps (this fork), to the newest song when they differ from what it
+    /// has (a new song has the default ones).
+    pub fn sync_glitch(&mut self, g: Glitch) {
+        if self.glitch != g {
+            self.glitch = g;
+            self.backlog.push_back(Command::Glitch(g));
+            self.flush();
+        }
+    }
+
     /// This fork's arranger: the bars of row `row`'s track, each the pattern it plays (0..=31)
     /// or [`orb_engine::seq::EMPTY`].
     pub fn cells(&self, row: usize) -> &[u8] {
@@ -1931,6 +1953,9 @@ impl Link {
         panel
             .meters
             .insert("shift.meter".into(), meter_state(s.meters_shift));
+        panel
+            .meters
+            .insert("glitch.meter".into(), meter_state(s.meters_glitch));
         let step = |d: Device, i: usize| {
             live(d, i)
                 .filter(|&b| s.playing && b < 16)

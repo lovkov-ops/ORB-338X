@@ -333,6 +333,8 @@ pub struct App {
     pub(crate) machine_kit: [Option<orb_cli::mods::Kit>; 2],
     /// The drum machines' sounds' mixes as the song had them last (a change is an edit).
     pub(crate) voice_mix_seen: [orb_engine::frame::voices::VoiceMix; 2],
+    /// What the pointer does on GLTCH's face (glitch_ui.rs).
+    pub(crate) glitch_hand: crate::glitch_ui::Hand,
     /// Whether a mod file has a `Demo.rbs`, for the file last asked (the Mods menu's item).
     pub(crate) demo_cache: Option<(PathBuf, bool)>,
     /// The splash picture of the kit last shown in the 808's mod window (`App::mod_view`).
@@ -469,6 +471,7 @@ impl App {
             mod_scan: None,
             machine_kit: [None, None],
             voice_mix_seen: Default::default(),
+            glitch_hand: Default::default(),
             demo_cache: None,
             splash: None,
             info_open: false,
@@ -891,7 +894,7 @@ impl PartTextures {
     }
 }
 
-fn paint_part_rotated(ui: &Ui, name: &str, rect: Rect, rot: Option<(f32, Vec2)>) {
+pub(crate) fn paint_part_rotated(ui: &Ui, name: &str, rect: Rect, rot: Option<(f32, Vec2)>) {
     paint_part_with(ui, name, rect, rot, Color32::WHITE);
 }
 
@@ -1136,6 +1139,8 @@ impl App {
                     self.undo.edited = true;
                 }
             }
+            // GLTCH (its changes are the panel's events, so edits already)
+            link.sync_glitch(self.panel.glitch());
             let before = link.recorded_revision();
             link.sync(&mut self.panel);
             // a bank the song went to is not a press (notes.rs)
@@ -1344,6 +1349,10 @@ impl App {
                 }
             }
             "lfoknob" => self.knob(ui, view, c, rect),
+            // GLTCH's steps, SIZE knob and its label (this fork, glitch_ui.rs)
+            "glitchsteps" => self.glitch_steps(ui, view, c, rect, now),
+            "glitchsize" => self.glitch_size_knob(ui, view, c, rect),
+            "glitchlabel" => self.glitch_label(ui, rect),
             "lfomode" => self.lfo_mode_control(ui, c, rect),
             // the 303's step LEDs (this fork): a click chooses the edit step
             "stepled" => {
@@ -1992,7 +2001,7 @@ fn part_size(name: &str) -> (f32, f32) {
         // this fork: the four effects slots, 90 px each
         "bg_delay" | "bg_delay_b" | "bg_dist" | "bg_dist_b" | "bg_pcf" | "bg_pcf_b" | "bg_comp"
         | "bg_comp_b" | "bg_cho" | "bg_cho_b" | "bg_fla" | "bg_fla_b" | "bg_pha" | "bg_pha_b"
-        | "bg_rvrb" | "bg_rvrb_b" | "bg_shift" => (82.0, 90.0),
+        | "bg_rvrb" | "bg_rvrb_b" | "bg_shift" | "bg_glitch" => (82.0, 90.0),
         _ => panic!("no size for background {name}"),
     }
 }
@@ -2087,7 +2096,7 @@ fn save_png(path: &PathBuf, image: &egui::ColorImage) -> Result<(), image::Image
 }
 
 /// The effects a slot can hold (this fork), as an effects slot's title menu lists them.
-const FX_NAMES: [(&str, &str); 8] = [
+const FX_NAMES: [(&str, &str); 9] = [
     ("rvrb", "Reverb"),
     ("delay", "Delay"),
     ("dist", "Distortion"),
@@ -2096,6 +2105,7 @@ const FX_NAMES: [(&str, &str); 8] = [
     ("fla", "Flanger"),
     ("pha", "Phaser"),
     ("shift", "Pitch shifter"),
+    ("glitch", "Glitch"),
 ];
 
 /// A choice in an effects slot's menu (this fork).

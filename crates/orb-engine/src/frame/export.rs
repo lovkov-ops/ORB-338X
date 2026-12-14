@@ -209,6 +209,8 @@ pub fn apply_fork(engine: &mut Engine, song: &Song) {
             engine.step_fx(d, (i / 16) as u8, (i % 16) as u8, v);
         }
     }
+    // and GLTCH's settings
+    engine.glitch(song.glitch);
 }
 
 /// The 44-byte header rbhost and the app write before the samples (16-bit stereo 44100 Hz PCM).

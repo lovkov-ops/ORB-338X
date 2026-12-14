@@ -22,6 +22,7 @@ pub mod drum_notes;
 pub mod error_box;
 pub mod fonts;
 pub mod generate;
+pub mod glitch_ui;
 pub mod info;
 pub mod key_help;
 pub mod keys;

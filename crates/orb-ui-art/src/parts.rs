@@ -35,7 +35,7 @@ pub struct KnobDesign {
     pub outline: &'static str,
 }
 
-pub const KNOBS: [KnobDesign; 8] = [
+pub const KNOBS: [KnobDesign; 9] = [
     KnobDesign {
         // (this fork: 10% under the original 30 px, the same look)
         name: "knob_303",
@@ -185,6 +185,26 @@ pub const KNOBS: [KnobDesign; 8] = [
         arc: pal::AMBER,
         track: "#00000021",
         outline: "#0b0d11",
+    },
+    // GLTCH's SIZE knob (this fork): the effects' knob without the ring, the background has a
+    // colored dot for each of its places.
+    KnobDesign {
+        name: "knob_size",
+        w: 22.0,
+        h: 22.0,
+        cx: 11.0,
+        cy: 11.0,
+        ring_r: 0.0,
+        ring_w: 0.0,
+        body_r: 7.9,
+        ptr0: 2.4,
+        ptr1: 6.7,
+        ptr_w: 1.5,
+        body: pal::SLATE_DARK,
+        pointer: pal::STEEL,
+        arc: pal::AMBER,
+        track: "#00000040",
+        outline: "",
     },
 ];
 

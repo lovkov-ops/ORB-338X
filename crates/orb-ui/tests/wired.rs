@@ -7359,3 +7359,139 @@ fn a_303s_step_has_effects_lamps() {
         assert_eq!(again, lamps);
     }
 }
+
+/// (this fork) GLTCH: one slot only; a click on an empty place makes a step, a drag makes it
+/// longer (over the row's end too), SIZE sets its size and its label shows it, a double click
+/// takes it away, the 32 key gives a second page; each is a step of Undo, and the engine has it.
+#[test]
+fn the_glitchs_steps_by_mouse() {
+    use orb_engine::frame::FX_GLITCH;
+    use orb_engine::glitch::{Cell, Glitch};
+    let mut h = Harness::new();
+    assert!(h.app.panel.out_of_slots("glitch", "steps"));
+    // in the PCF's slot, where the layout has it
+    h.app.panel.put_slot(2, FX_GLITCH);
+    assert!(!h.app.panel.can_put(1, FX_GLITCH));
+    h.frame(vec![]);
+    let screen = layout::controls()
+        .into_iter()
+        .find(|c| c.id == "glitch.steps")
+        .unwrap();
+    let dy = h.app.panel.slot_dy("glitch", "steps");
+    let place = |i: usize| {
+        let (x, y) = ((i % 8) as f32 * 9.0, (i / 8) as f32 * 9.0);
+        Pos2::new(screen.x + 5.5 + x, screen.y + dy + 5.5 + y)
+    };
+    let at = |id: &str| Harness::center(id) + Vec2::new(0.0, dy);
+    let cell = |h: &Harness, i: usize| h.app.panel.glitch_steps.cells[i];
+    let engine = |h: &mut Harness| -> Glitch {
+        h.frame(vec![]);
+        h.calls(2);
+        let g = h.app.panel.glitch();
+        let e = h.audio.current_mut().frame.glitch;
+        assert_eq!(e, g);
+        e
+    };
+    let label = |h: &Harness| h.app.glitch_label_size();
+    let steps = h.app.undo.len();
+    assert_eq!(label(&h), None);
+
+    // a click makes a 1/32 step, chosen; its size shows
+    h.wait();
+    h.click_at(place(6));
+    assert_eq!(cell(&h, 6), Cell { len: 1, size: 2 });
+    assert_eq!(h.app.panel.glitch_steps.chosen, Some(6));
+    assert_eq!(label(&h), Some(2));
+    assert_eq!(h.app.undo.len(), steps + 1);
+    // a drag to the next row: five long; back by one
+    h.wait();
+    h.sweep(&[place(6), place(7), place(10), place(9)]);
+    assert_eq!(cell(&h, 6), Cell { len: 4, size: 2 });
+    assert_eq!(h.app.undo.len(), steps + 2);
+    assert!(engine(&mut h).cells[6].len == 4);
+    // SIZE up: one step of Undo, the chosen one's size; a 1/2 is eight long at least
+    let size = at("glitch.size");
+    h.wait();
+    h.sweep(&[
+        size,
+        size - Vec2::new(0.0, 20.0),
+        size - Vec2::new(0.0, 43.0),
+    ]);
+    assert_eq!(cell(&h, 6), Cell { len: 8, size: 10 });
+    assert_eq!(h.app.undo.len(), steps + 3);
+    h.wait();
+    h.sweep(&[size, size + Vec2::new(0.0, 20.0)]);
+    let c = cell(&h, 6);
+    assert!(
+        c.len == 4 && c.size < 8,
+        "{c:?}: as long as the drag left it"
+    );
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(cell(&h, 6), Cell { len: 8, size: 10 });
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(cell(&h, 6), Cell { len: 4, size: 2 });
+    assert_eq!(engine(&mut h).cells[6].size, 2);
+
+    // a tap on it lets it go, and again chooses it; a press elsewhere lets it go too
+    h.wait();
+    h.move_to(place(9));
+    h.tap();
+    h.frame(vec![]);
+    assert_eq!(h.app.panel.glitch_steps.chosen, None);
+    assert_eq!(label(&h), Some(2), "the one under the pointer");
+    h.wait();
+    h.tap();
+    h.frame(vec![]);
+    assert_eq!(h.app.panel.glitch_steps.chosen, Some(6));
+    h.click("mixer1.eq_hi");
+    assert_eq!(h.app.panel.glitch_steps.chosen, None);
+    assert_eq!(label(&h), None);
+
+    // a double click on an empty place makes a step and keeps it, on a step takes it away
+    h.wait();
+    h.click_at(place(0));
+    h.click_at(place(0));
+    assert_eq!(cell(&h, 0).len, 1);
+    h.wait();
+    let before = h.app.undo.len();
+    h.click_at(place(7));
+    h.click_at(place(7));
+    assert_eq!(cell(&h, 6).len, 0);
+    assert_eq!(h.app.undo.len(), before + 1);
+    h.app.undo();
+    h.frame(vec![]);
+    assert_eq!(cell(&h, 6).len, 4);
+
+    // 32: the second page's steps start at 16; a drag goes on over the page's end
+    h.click_at(at("glitch.next"));
+    assert_eq!(h.app.panel.glitch_steps.page, 0);
+    h.click_at(at("glitch.long"));
+    h.wait();
+    h.click_at(place(15));
+    h.wait();
+    h.sweep(&[place(15), place(15) + Vec2::new(18.0, 0.0)]);
+    assert_eq!(cell(&h, 15).len, 3);
+    h.click_at(at("glitch.next"));
+    assert_eq!(h.app.panel.glitch_steps.page, 1);
+    h.wait();
+    h.click_at(place(1));
+    assert_eq!(h.app.panel.glitch_steps.chosen, Some(15), "its end is here");
+    h.wait();
+    h.click_at(place(4));
+    assert_eq!(cell(&h, 20).len, 1);
+    // the switch, GATE and a channel's knob
+    h.click_at(at("glitch.mode"));
+    h.app.panel.set_knob("glitch.gate", 1000);
+    h.app.panel.set_knob("mixer2.glitch", 1000);
+    let g = engine(&mut h);
+    assert!(g.on && g.stutter && g.long && g.gate == 127);
+    assert_eq!(g.send, [0, 127, 0, 0]);
+    h.click_at(at("glitch.on"));
+    assert!(!engine(&mut h).on);
+    // 16 again: the first page
+    h.click_at(at("glitch.long"));
+    assert_eq!(h.app.panel.glitch_steps.page, 0);
+    assert!(h.app.doc.modified);
+}

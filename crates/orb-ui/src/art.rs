@@ -55,7 +55,7 @@ pub struct KnobDesign {
     pub arc: [u8; 3],
 }
 
-pub const KNOBS: [KnobDesign; 8] = [
+pub const KNOBS: [KnobDesign; 9] = [
     KnobDesign {
         // (this fork: 10% under the original 30 px)
         name: "knob_303",
@@ -138,6 +138,17 @@ pub const KNOBS: [KnobDesign; 8] = [
         cy: 7.0,
         ring_r: 6.4,
         ring_w: 0.9,
+        arc: [0xff, 0xb0, 0x00],
+    },
+    // GLTCH's SIZE (this fork): no arc, its places' dots are the background's
+    KnobDesign {
+        name: "knob_size",
+        w: 22.0,
+        h: 22.0,
+        cx: 11.0,
+        cy: 11.0,
+        ring_r: 0.0,
+        ring_w: 0.0,
         arc: [0xff, 0xb0, 0x00],
     },
 ];

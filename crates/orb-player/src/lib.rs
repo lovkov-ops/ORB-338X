@@ -183,6 +183,9 @@ pub enum Command {
     /// This fork (not a message of the original): the pans and effects switches of the 808's
     /// or the 909's sounds ([`Engine::voice_mix`]).
     VoiceMix { device: Device, mix: VoiceMix },
+    /// This fork (not a message of the original): GLTCH's settings and steps
+    /// ([`Engine::glitch`]).
+    Glitch(orb_engine::glitch::Glitch),
     /// This fork (not a message of the original): what a sound of a drum machine's step has of
     /// its own ([`Engine::step_own`]).
     StepOwn {
@@ -443,6 +446,8 @@ pub struct Snapshot {
     pub meters_rvrb: [u8; 2],
     /// This fork: the pitch shifter's meter byte ([`orb_engine::frame::Frame::meters_shift`]).
     pub meters_shift: u8,
+    /// And GLTCH's ([`orb_engine::frame::Frame::meters_glitch`]).
+    pub meters_glitch: u8,
     /// The pattern each channel device plays (303 #1, 303 #2, 808, 909).
     pub patterns: [Option<u8>; 4],
     /// This fork: the 303s' sub-oscillator levels, live and as a save keeps them (the
@@ -806,6 +811,7 @@ impl Audio {
             } => self.target().device_param(device, ctrl, value),
             Command::MixerGlobal { id, value } => self.target().mixer_global(id, value),
             Command::VoiceMix { device, mix } => self.target().voice_mix(device, mix),
+            Command::Glitch(g) => self.target().glitch(g),
             Command::StepOwn {
                 device,
                 pattern,
@@ -996,6 +1002,7 @@ impl Audio {
         s.meters_mod = f.meters_mod;
         s.meters_rvrb = f.meters_rvrb;
         s.meters_shift = f.meters_shift;
+        s.meters_glitch = f.meters_glitch;
         for (p, d) in s.patterns.iter_mut().zip(&f.devices.channels) {
             *p = d.playing_pattern();
         }

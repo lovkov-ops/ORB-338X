@@ -527,6 +527,8 @@ mixer1.pha_b_label	mixer1	label	mixlbl_pha	487.5	134	20	4
 mixer1.pha_b	mixer1	knob	knob_small	490.5	119	14	14
 mixer1.shift_label	mixer1	label	mixlbl_shift	487.5	134	20	4
 mixer1.shift	mixer1	knob	knob_small	490.5	119	14	14
+mixer1.glitch_label	mixer1	label	mixlbl_glitch	487.5	134	20	4
+mixer1.glitch	mixer1	knob	knob_small	490.5	119	14	14
 mixer1.c	mixer1	ccompkey	mixc_off	510.5	150	10	12
 mixer1.delay_b_label	mixer1	label	mixlbl_delay	487.5	90	20	4
 mixer1.delay_b	mixer1	knob	knob_small	490.5	75	14	14
@@ -570,6 +572,8 @@ mixer2.pha_b_label	mixer2	label	mixlbl_pha	487.5	249	20	4
 mixer2.pha_b	mixer2	knob	knob_small	490.5	234	14	14
 mixer2.shift_label	mixer2	label	mixlbl_shift	487.5	249	20	4
 mixer2.shift	mixer2	knob	knob_small	490.5	234	14	14
+mixer2.glitch_label	mixer2	label	mixlbl_glitch	487.5	249	20	4
+mixer2.glitch	mixer2	knob	knob_small	490.5	234	14	14
 mixer2.c	mixer2	ccompkey	mixc_off	510.5	265	10	12
 mixer2.delay_b_label	mixer2	label	mixlbl_delay	487.5	205	20	4
 mixer2.delay_b	mixer2	knob	knob_small	490.5	190	14	14
@@ -613,6 +617,8 @@ mixer3.pha_b_label	mixer3	label	mixlbl_pha	487.5	364	20	4
 mixer3.pha_b	mixer3	knob	knob_small	490.5	349	14	14
 mixer3.shift_label	mixer3	label	mixlbl_shift	487.5	364	20	4
 mixer3.shift	mixer3	knob	knob_small	490.5	349	14	14
+mixer3.glitch_label	mixer3	label	mixlbl_glitch	487.5	364	20	4
+mixer3.glitch	mixer3	knob	knob_small	490.5	349	14	14
 mixer3.c	mixer3	ccompkey	mixc_off	510.5	380	10	12
 mixer3.delay_b_label	mixer3	label	mixlbl_delay	487.5	320	20	4
 mixer3.delay_b	mixer3	knob	knob_small	490.5	305	14	14
@@ -656,6 +662,8 @@ mixer4.pha_b_label	mixer4	label	mixlbl_pha	487.5	479	20	4
 mixer4.pha_b	mixer4	knob	knob_small	490.5	464	14	14
 mixer4.shift_label	mixer4	label	mixlbl_shift	487.5	479	20	4
 mixer4.shift	mixer4	knob	knob_small	490.5	464	14	14
+mixer4.glitch_label	mixer4	label	mixlbl_glitch	487.5	479	20	4
+mixer4.glitch	mixer4	knob	knob_small	490.5	464	14	14
 mixer4.c	mixer4	ccompkey	mixc_off	510.5	495	10	12
 mixer4.delay_b_label	mixer4	label	mixlbl_delay	487.5	435	20	4
 mixer4.delay_b	mixer4	knob	knob_small	490.5	420	14	14
@@ -940,3 +948,14 @@ shift.tune2	shift	knob	knob_fx	577	373	22	22
 shift.vol1	shift	knob	knob_small	540	396	14	14
 shift.spread	shift	knob	knob_small	560	396	14	14
 shift.vol2	shift	knob	knob_small	581	396	14	14
+glitch.on	glitch	toggle	power_14x14_on	530	333	14	14
+glitch.meter	glitch	meter	meter_10x16_4	595	332.25	10	16
+glitch.menu	glitch	fxmenu	hit_fx_title	549	332	36	15
+glitch.steps	glitch	glitchsteps	glitch_screen	530	351.5	74	20
+glitch.mode	glitch	hswitch	switch_rs_0	534	374.5	18	9
+glitch.long	glitch	toggle	glitch32_off	570	373	10	12
+glitch.prev	glitch	trigger	glitchprev_off	582	373	10	12
+glitch.next	glitch	trigger	glitchnext_off	594	373	10	12
+glitch.size	glitch	glitchsize	knob_size	536	389	22	22
+glitch.size_label	glitch	glitchlabel	glitchlbl_size	535	410.95	24	5
+glitch.gate	glitch	knob	knob_fx	577	389	22	22

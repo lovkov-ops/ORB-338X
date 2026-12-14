@@ -185,6 +185,7 @@ pub fn cuts() -> &'static Cuts {
         tr909(&mut c);
         mixer_and_effects(&mut c);
         shift_face(&mut c);
+        glitch_face(&mut c);
         channel_comp(&mut c);
         channel_comp_sc(&mut c);
         drum_solo(&mut c);
@@ -276,6 +277,123 @@ fn shift_face(c: &mut Cuts) {
         "bg_shift",
         Bx::new(526.0, 330.0, 82.0, 90.0),
     );
+}
+
+/// The sizes of GLTCH's steps as its SIZE label shows them, the labels' parts `glitchlbl_0`..
+pub const GLITCH_SIZES: [&str; 13] = [
+    "1/128", "1/64", "1/32", "1/32T", "1/16", "1/16T", "1/8", "1/8T", "1/4", "1/4T", "1/2", "1/2T",
+    "RND",
+];
+
+/// GLTCH's face (this fork): the user's drawing (`assets/mockup/fx_glitch.svg`) in the PCF's
+/// slot. Its header as the pitch shifter's; the screen without its steps, which the app draws;
+/// the Repeater / Stutter switch (drawn on S); the 32 key (drawn lit) and the pages' keys (the
+/// left one drawn with nothing to go to); the SIZE knob, its dots the background's, its label a
+/// part for each size; the GATE knob.
+fn glitch_face(c: &mut Cuts) {
+    let m = Mockup::fx_glitch();
+    let v = grp(m, "0.16");
+    let (cx, cy) = center(&[v[1]]);
+    c.take(&v);
+    c.place("glitch.on", cx - 7.0, cy - 7.0);
+    let well = grp(m, "0.13");
+    let wb = bbox(&well);
+    c.take(&well);
+    c.take(&grp(m, "0.17"));
+    c.place("glitch.meter", wb.x0, wb.y0);
+    c.place("glitch.menu", 549.0, 332.0);
+    // the screen
+    let screen = grps(m, &["0.15.0", "0.15.1"]);
+    let b = bbox(&screen);
+    let screen = part("glitch_screen", b.x0, b.y0, b.w(), b.h(), &body(&screen));
+    c.parts.push(screen);
+    c.take(&grp(m, "0.15"));
+    c.place("glitch.steps", b.x0, b.y0);
+    // the switch: the handle as far from the left on R as from the right on S
+    let track = grp(m, "0.5.0");
+    let handle = grp(m, "0.5.1");
+    let (b, h) = (bbox(&track), bbox(&handle));
+    let left = (b.x0 + b.x1) - (h.x0 + h.x1);
+    for (i, dx) in [(0, left), (1, 0.0)] {
+        let svg = format!("{}{}", body(&track), moved(&handle, dx, 0.0));
+        c.parts.push(part(
+            &format!("switch_rs_{i}"),
+            b.x0,
+            b.y0,
+            b.w(),
+            b.h(),
+            &svg,
+        ));
+    }
+    c.take(&grp(m, "0.5"));
+    c.place("glitch.mode", b.x0, b.y0);
+    // the keys: the base, then the cap and its sign, 1 px lower while pressed
+    let (gray, green) = ("#9aa7b8", "#53d86a");
+    for (g, name, id) in [
+        ("0.6", "glitch32", "long"),
+        ("0.8", "glitchprev", "prev"),
+        ("0.7", "glitchnext", "next"),
+    ] {
+        let v = grp(m, g);
+        let b = bbox(&v);
+        let base = body(&grp(m, &format!("{g}.0")));
+        let cap = body(&grp(m, &format!("{g}.1")));
+        let sign = |color: &str, opacity: f32| -> String {
+            grp(m, &format!("{g}.2"))
+                .iter()
+                .map(|s| tint(s, color, opacity))
+                .collect()
+        };
+        let states = if id == "long" {
+            vec![("off", sign(gray, 1.0), 0.0), ("on", sign(green, 1.0), 0.0)]
+        } else {
+            vec![
+                ("off", sign(gray, 0.25), 0.0),
+                ("rest", sign(gray, 1.0), 0.0),
+                ("pressed", sign(gray, 1.0), 1.0),
+            ]
+        };
+        for (state, sign, dy) in states {
+            let dy = crate::svg::n(dy);
+            let svg = format!(r#"{base}<g transform="translate(0 {dy})">{cap}{sign}</g>"#);
+            c.parts.push(part(
+                &format!("{name}_{state}"),
+                b.x0,
+                b.y0,
+                b.w(),
+                b.h(),
+                &svg,
+            ));
+        }
+        c.take(&v);
+        c.place(&format!("glitch.{id}"), b.x0, b.y0);
+    }
+    // the knobs
+    let cap = grp(m, "0.9.8");
+    let pointer = grp(m, "0.9.9");
+    let (x, y) = center(&cap);
+    knob(c, "knob_size", &cap, &pointer, (x, y, 22.0, 22.0));
+    c.take(&cap);
+    c.take(&pointer);
+    c.place("glitch.size", x - 11.0, y - 11.0);
+    let v = grp(m, "0.11");
+    let (gx, gy) = center(&grp(m, "0.11.1"));
+    c.take(&v);
+    c.place("glitch.gate", gx - 11.0, gy - 11.0);
+    // the SIZE label and the sizes in its place
+    let label = grp(m, "0.4");
+    let (w, h) = (24.0, 5.0);
+    let (lx, ly) = (x - w / 2.0, bbox(&label).cy() - h / 2.0);
+    c.parts
+        .push(part("glitchlbl_size", lx, ly, w, h, &body(&label)));
+    for (i, size) in GLITCH_SIZES.iter().enumerate() {
+        c.parts.push(Part::new(format!("glitchlbl_{i}"), w, h, |s| {
+            crate::font::label(s, w / 2.0, h / 2.0, 3.0, "#e9edf2", size);
+        }));
+    }
+    c.take(&label);
+    c.place("glitch.size_label", lx, ly);
+    c.background(m, "glitch", "bg_glitch", Bx::new(526.0, 330.0, 82.0, 90.0));
 }
 
 /// The app icon (this fork): the user's drawing (`assets/mockup/icon.svg`, 512 x 512) on a
@@ -1563,7 +1681,7 @@ fn flip_lamps(
 }
 
 /// The FLIP lamps' labels: the effects' names (the app's) and what the label says.
-const FLIP_LABELS: [(&str, &str); 9] = [
+const FLIP_LABELS: [(&str, &str); 10] = [
     ("rvrb", "RVRB"),
     ("delay", "DLY"),
     ("dist", "DIST"),
@@ -1573,6 +1691,7 @@ const FLIP_LABELS: [(&str, &str); 9] = [
     ("pha", "PHA"),
     ("comp", "COMP"),
     ("shift", "SHFT"),
+    ("glitch", "GLCH"),
 ];
 
 /// A display's top-left corner so that its first digit's cell is the mockup's: `seg` the
@@ -1657,11 +1776,11 @@ fn fader(c: &mut Cuts, m: &Mockup, id: &str, track: &str, handle: &str, parts: b
 }
 
 /// The effects a slot can hold (this fork), as part names and as the mixer's knob labels.
-pub const FX_KINDS: [&str; 9] = [
-    "rvrb", "delay", "dist", "pcf", "cho", "fla", "pha", "comp", "shift",
+pub const FX_KINDS: [&str; 10] = [
+    "rvrb", "delay", "dist", "pcf", "cho", "fla", "pha", "comp", "shift", "glitch",
 ];
-const FX_LABELS: [&str; 9] = [
-    "RVRB", "DELAY", "DIST", "PCF", "CHO", "FLA", "PHA", "COMP", "SHIFT",
+const FX_LABELS: [&str; 10] = [
+    "RVRB", "DELAY", "DIST", "PCF", "CHO", "FLA", "PHA", "COMP", "SHIFT", "GLTCH",
 ];
 /// The width of a mixer knob's label part.
 pub const MIX_LABEL_W: f32 = 20.0;
@@ -1828,7 +1947,7 @@ fn mixer_and_effects(c: &mut Cuts) {
         .map(|(k, &at)| (k.clone(), at))
         .collect();
     for (k, at) in pcf {
-        for fx in ["cho", "fla", "pha", "shift"] {
+        for fx in ["cho", "fla", "pha", "shift", "glitch"] {
             c.place(&k.replacen(".pcf", &format!(".{fx}"), 1), at.0, at.1);
         }
     }

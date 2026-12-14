@@ -193,6 +193,7 @@ const KNOB_FX: usize = 6;
 /// The mixer's, the master's and the effects' small knobs (this fork; the 303's LFO knobs are
 /// [`KNOB_LFO`]).
 const KNOB_SMALL: usize = 7;
+const KNOB_SIZE: usize = 8;
 /// The instruments' column (the original's and the mockup's 90: 4 px between it and the
 /// pattern sections, the focus bar in them).
 const INSTR_X: f32 = 90.0;
@@ -676,7 +677,9 @@ fn mixer(b: &mut Builder, c: usize) {
         b.part(&format!("{id}_label"), "label", "mixlbl_rvrb", 31.0, 34.0);
         b.knob(id, KNOB_SMALL, 36.0, 26.0, 0.0);
     }
-    for id in ["cho", "fla", "pha", "cho_b", "fla_b", "pha_b", "shift"] {
+    for id in [
+        "cho", "fla", "pha", "cho_b", "fla_b", "pha_b", "shift", "glitch",
+    ] {
         b.part(
             &format!("{id}_label"),
             "label",
@@ -820,6 +823,26 @@ fn effects(b: &mut Builder) {
         }
     }
     shift(b);
+    glitch(b);
+}
+
+/// GLTCH's face (this fork, the user's drawing; cuts.rs puts its controls where the drawing has
+/// them), in the PCF's slot here: the steps' screen (the app draws the steps), the Repeater /
+/// Stutter switch, the 32 key and the pages' keys, the SIZE knob, whose label shows a step's
+/// size, and the GATE knob.
+fn glitch(b: &mut Builder) {
+    b.section("glitch", "bg_glitch", 526.0, 330.0);
+    b.part("on", "toggle", "power_14x14_on", 4.0, 4.0);
+    b.part("meter", "meter", "meter_10x16_4", 69.0, 2.0);
+    b.part("menu", "fxmenu", "hit_fx_title", 23.0, 2.0);
+    b.part("steps", "glitchsteps", "glitch_screen", 4.0, 21.5);
+    b.part("mode", "hswitch", "switch_rs_0", 8.0, 44.5);
+    b.part("long", "toggle", "glitch32_off", 44.0, 43.0);
+    b.part("prev", "trigger", "glitchprev_off", 56.0, 43.0);
+    b.part("next", "trigger", "glitchnext_off", 68.0, 43.0);
+    b.knob_of("glitchsize", "size", KNOB_SIZE, 10.0, 59.0, 2.0 / 12.0);
+    b.part("size_label", "glitchlabel", "glitchlbl_size", 9.0, 81.0);
+    b.knob("gate", KNOB_FX, 51.0, 59.0, 0.5);
 }
 
 /// The pitch shifter's face (this fork, the user's drawing; cuts.rs puts its controls where the
@@ -972,13 +995,15 @@ pub fn compose(parts: &[Part], l: &Layout) -> String {
     // the demo has the original's effects, one of each: the second ones' faces and knobs and
     // the chorus's, the flanger's and the phaser's (this fork) are left out
     let second = |id: &str| {
-        let modfx = ["rvrb", "cho", "fla", "pha", "shift"].iter().any(|fx| {
-            id.starts_with(&format!("{fx}."))
-                || id.starts_with(&format!("{fx}_b."))
-                || id.ends_with(&format!(".{fx}"))
-                || id.ends_with(&format!(".{fx}_label"))
-                || id == format!("bg_{fx}")
-        });
+        let modfx = ["rvrb", "cho", "fla", "pha", "shift", "glitch"]
+            .iter()
+            .any(|fx| {
+                id.starts_with(&format!("{fx}."))
+                    || id.starts_with(&format!("{fx}_b."))
+                    || id.ends_with(&format!(".{fx}"))
+                    || id.ends_with(&format!(".{fx}_label"))
+                    || id == format!("bg_{fx}")
+            });
         modfx
             || id.contains("_b.")
             || id.ends_with("_b")

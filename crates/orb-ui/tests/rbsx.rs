@@ -751,3 +751,46 @@ fn an_rbsx_keeps_the_303s_sidechain() {
     assert!(h2.app.panel.toggle_on("ccomp2.sc_src"));
     assert!(!h2.app.panel.toggle_on("ccomp1.sc_src"));
 }
+
+/// This fork: an `.rbsx` keeps GLTCH: its slot, its settings, its steps and the channels' knobs
+/// of it; a song without it opens with a new one.
+#[test]
+fn an_rbsx_keeps_the_glitch() {
+    use orb_engine::frame::FX_GLITCH;
+    use orb_engine::glitch::{Cell, Glitch};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new();
+    let plain = dir.path().join("plain.rbsx");
+    h.app.command(Cmd::SaveAs);
+    h.app.chosen(Mode::SaveSong, plain.clone());
+    h.app.panel.put_slot(2, FX_GLITCH);
+    let mut g = Glitch {
+        on: false,
+        stutter: true,
+        long: true,
+        gate: 90,
+        send: [127, 0, 3, 64],
+        ..Default::default()
+    };
+    g.cells[4] = Cell { len: 2, size: 5 };
+    g.cells[20] = Cell { len: 12, size: 12 };
+    h.app.panel.put_glitch(&g);
+    h.calls(2);
+    let kept = h.app.gen_state();
+    assert_eq!(kept.glitch, g);
+    let out = dir.path().join("glitch.rbsx");
+    h.app.command(Cmd::SaveAs);
+    h.app.chosen(Mode::SaveSong, out.clone());
+    assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
+
+    let mut h2 = Harness::new();
+    for (path, want) in [(&out, g), (&plain, Glitch::default()), (&out, g)] {
+        h2.open(path);
+        h2.calls(2);
+        h2.calls(2);
+        assert_eq!(h2.app.gen_state().glitch, want);
+        assert_eq!(h2.audio.current_mut().frame.glitch, want);
+        assert!(!h2.app.doc.modified, "opening is no edit");
+    }
+    assert_eq!(h2.app.gen_state(), kept);
+}

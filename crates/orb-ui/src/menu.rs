@@ -973,6 +973,7 @@ impl App {
             }
             // and the drum machines' FLIP faces
             song.voice_mix = g.voice_mix;
+            song.glitch = g.glitch;
             song.step_own = g.step_own;
             song.step_fx = g.step_fx;
             song

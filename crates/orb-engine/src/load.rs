@@ -473,6 +473,7 @@ pub fn load(song: &rbs::Song) -> Result<Loaded, LoadError> {
         voice_mix: Default::default(),
         step_own: Default::default(),
         step_fx: Default::default(),
+        glitch: Default::default(),
     };
     Ok(Loaded {
         song: out,

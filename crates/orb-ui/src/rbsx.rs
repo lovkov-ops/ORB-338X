@@ -25,6 +25,7 @@ use crate::lfo;
 use crate::random::{MOVES, PARAMS};
 use crate::scale::{KEYS, SCALES, ScaleKeys};
 use orb_engine::frame::voices::{self, VoiceMix};
+use orb_engine::glitch::{Cell, Glitch, SIZES};
 use orb_engine::seq::top_value;
 use orb_engine::song::Device;
 use orb_engine::{step_fx, step_own};
@@ -64,6 +65,8 @@ pub struct GenState {
     pub flip: [bool; 2],
     pub voice_mix: [VoiceMix; 2],
     pub kits: [Option<String>; 2],
+    /// GLTCH's settings and steps (this fork).
+    pub glitch: Glitch,
     /// The 808's and the 909's sounds' SOLO and MUTE lamps (this fork), by instrument index
     /// (1 BD .. 11).
     pub drum_solo: [[bool; 12]; 2],
@@ -318,6 +321,9 @@ pub fn encode(state: &GenState) -> Vec<u8> {
             }
         }
     }
+    if state.glitch != Glitch::default() {
+        lines.extend(glitch_lines(&state.glitch));
+    }
     for ((d, ctrl), lane) in &state.lanes {
         let key = format!("{LANE}{d}.{ctrl}");
         lines.push(format!("{key}={}", points_text(&lane.points)));
@@ -330,6 +336,54 @@ pub fn encode(state: &GenState) -> Vec<u8> {
         body.push(b'\n');
     }
     body
+}
+
+/// GLTCH's lines: its switches and knobs, then its steps, `sixteenth:length:size,...`.
+fn glitch_lines(g: &Glitch) -> Vec<String> {
+    let cells = g.cells.iter().enumerate().filter(|(_, c)| c.len > 0);
+    let cells: Vec<String> = cells
+        .map(|(at, c)| {
+            let size = SIZES.get(c.size as usize).map_or("", |s| s.0);
+            format!("{at}:{}:{size}", c.len)
+        })
+        .collect();
+    let mut lines = vec![
+        format!("glitch.on={}", g.on as u8),
+        format!("glitch.stutter={}", g.stutter as u8),
+        format!("glitch.long={}", g.long as u8),
+        format!("glitch.gate={}", g.gate),
+    ];
+    lines.extend((0..4).map(|c| format!("mixer{}.glitch={}", c + 1, g.send[c])));
+    lines.push(format!("glitch.steps={}", cells.join(",")));
+    lines
+}
+
+/// What [`glitch_lines`] wrote; a setting not there is a new song's.
+fn glitch_of<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Glitch {
+    let mut g = Glitch::default();
+    let flag = |key: &str, new: bool| get(key).map_or(new, |v| v == "1");
+    let knob = |key: &str, new: u8| get(key).and_then(|v| v.parse().ok()).unwrap_or(new);
+    g.on = flag("glitch.on", g.on);
+    g.stutter = flag("glitch.stutter", g.stutter);
+    g.long = flag("glitch.long", g.long);
+    g.gate = knob("glitch.gate", g.gate);
+    for c in 0..4 {
+        g.send[c] = knob(&format!("mixer{}.glitch", c + 1), g.send[c]);
+    }
+    for e in get("glitch.steps").unwrap_or("").split(',') {
+        let f: Vec<&str> = e.split(':').map(str::trim).collect();
+        if let [at, len, size] = f[..]
+            && let Some(cell) = at.parse().ok().and_then(|at: usize| g.cells.get_mut(at))
+            && let Ok(len) = len.parse()
+            && let Some(size) = SIZES.iter().position(|s| s.0 == size)
+        {
+            *cell = Cell {
+                len,
+                size: size as u8,
+            };
+        }
+    }
+    g.valid()
 }
 
 /// The settings of a chunk's body; None when it is not this format.
@@ -497,6 +551,7 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
             .filter(|v| !v.is_empty())
             .map(String::from);
     }
+    state.glitch = glitch_of(get);
     for (k, dev) in DRUMS.into_iter().enumerate() {
         for p in 0..32 {
             let text = get(&format!("{dev}.own{p}")).unwrap_or("");
@@ -762,6 +817,7 @@ impl App {
             lfo,
             flip: [self.panel.flipped(0), self.panel.flipped(1)],
             voice_mix: [self.panel.voice_mix(0), self.panel.voice_mix(1)],
+            glitch: self.panel.glitch(),
             drum_solo: self.panel.drum_solo,
             drum_mute: self.panel.drum_mute,
             step_own: std::array::from_fn(|k| {
@@ -956,6 +1012,8 @@ impl App {
             // the automation, over these tracks
             link.load_lanes(&state.lanes);
         }
+        // GLTCH (this fork)
+        self.panel.put_glitch(&state.glitch);
         // the drum machines' FLIP faces (this fork) and their own kits
         self.voice_mix_seen = state.voice_mix;
         for (k, sec) in crate::model::FLIP_FACES.into_iter().enumerate() {
@@ -1049,6 +1107,12 @@ mod tests {
         st.voice_mix[0].lamps[2] = 0b0101;
         st.voice_mix[1].pan[1] = 127;
         st.kits[1] = Some("PBE2".into());
+        st.glitch.stutter = true;
+        st.glitch.long = true;
+        st.glitch.gate = 100;
+        st.glitch.send = [0, 127, 5, 0];
+        st.glitch.cells[0] = Cell { len: 4, size: 8 };
+        st.glitch.cells[14] = Cell { len: 6, size: 12 };
         st.sub = [0, 90];
         st.sub_track[1] = vec![(0, 40), (984, 110), (1008, 40)];
         st.limit = [1, 70];
@@ -1116,6 +1180,12 @@ mod tests {
         // (this fork) each drum sound's SOLO and MUTE
         assert!(text.contains("tr808.solo=0,1,0,0,0,0,0,0,0,0,0\ntr808.mute=0,0,0,"));
         assert!(text.contains("mixer4.solo=0\nmixer4.mute=1\n"));
+        // (this fork) GLTCH; nothing of it in a song without it
+        assert!(text.contains("glitch.on=1\nglitch.stutter=1\nglitch.long=1\nglitch.gate=100\n"));
+        assert!(text.contains("mixer2.glitch=127\n"));
+        assert!(text.contains("glitch.steps=0:4:1/4,14:6:RND\n"));
+        let new = String::from_utf8(encode(&GenState::default())).unwrap();
+        assert!(!new.contains("glitch"));
         // (this fork) the sub-oscillators
         assert!(text.contains("baze1.sub=0\nbaze1.sub.track=\n"));
         assert!(text.contains("baze2.sub=90\nbaze2.sub.track=0:40,984:110,1008:40\n"));

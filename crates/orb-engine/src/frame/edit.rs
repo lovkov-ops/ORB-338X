@@ -270,6 +270,11 @@ impl Engine {
         }
     }
 
+    /// This fork ([`crate::glitch`], not a message of the original): GLTCH's settings.
+    pub fn glitch(&mut self, g: crate::glitch::Glitch) {
+        self.frame.glitch = g.valid();
+    }
+
     /// Mixer msg 145 `{id, v}` (0x10015900, sender `sub_4131BC`): id 0 the live master
     /// (0x1001592C, no record hook), 1 the compressor id and 2 the PCF id (0x10015947,
     /// 0x10015989: slot 11's controllers 1 and 2, then the record hook with that controller,

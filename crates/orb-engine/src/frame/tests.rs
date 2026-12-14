@@ -2477,7 +2477,7 @@ fn a_pitch_shifter() {
     m.set_fork(SLOT, FX_SHIFT);
     assert_eq!(m.slots[0], FX_SHIFT);
     m.set_fork(SLOT, 200);
-    assert_eq!(m.slots[0], FX_SHIFT);
+    assert_eq!(m.slots[0], FX_GLITCH);
     assert!((SHIFT_SEND..SHIFT_SEND + 4).all(is_fork_mixer) && !is_fork_mixer(LFO - 1));
     assert!(is_fork_mixer(255) && SHIFT_SEND + 4 == LIMIT);
 }
@@ -2519,4 +2519,66 @@ fn a_303s_step_lamps_keep_its_sound_from_a_slot() {
     assert_ne!(off, sent);
     let tail = 2 * 64 * 100;
     assert_eq!(off[tail..], song[tail..]);
+}
+
+/// (this fork) GLTCH: the song as it is until a slot holds it, a channel's knob is up, a step is
+/// there and the song plays; then the step's sound only; a 303's step whose lamp of its slot is
+/// out does not go through it.
+#[test]
+fn a_glitch() {
+    use crate::glitch::{Cell, Glitch};
+    let with = |cells: &[(usize, u8, u8)], send: u8| {
+        let mut g = Glitch {
+            gate: 40,
+            ..Glitch::default()
+        };
+        g.send[0] = send;
+        for &(at, len, size) in cells {
+            g.cells[at] = Cell { len, size };
+        }
+        g
+    };
+    let render = |off: u8, slot: bool, play: bool, g: Glitch| {
+        let mut d = Devices::implemented(None);
+        d.channels[0] = Box::new(Lamped(Ramp(0), off));
+        let mut e = Engine::new(tables(), d);
+        if slot {
+            e.mixer_global(SLOT + 1, FX_GLITCH);
+        }
+        e.glitch(g);
+        if play {
+            e.play();
+        }
+        let mut buf = vec![0i16; 2 * 64 * 400];
+        e.render(&mut buf, 64 * 400);
+        (buf, e.frame.meters_glitch)
+    };
+    let steps = [(1, 2, 2)];
+    let (song, _) = render(0, true, true, with(&steps, 0));
+    let same = |x: (Vec<i16>, u8)| x.0 == song;
+    assert!(same(render(0, true, true, with(&[], 127))));
+    assert!(same(render(0, false, true, with(&steps, 127))));
+    let stopped = |send: u8| render(0, true, false, with(&steps, send)).0;
+    assert_eq!(stopped(127), stopped(0));
+    assert!(same(render(0b10, true, true, with(&steps, 127))));
+    let (cut, meter) = render(0, true, true, with(&steps, 127));
+    assert!(cut != song && meter > 0);
+    // another slot's lamps: as cut (to the rounding: an empty send is not quite 0)
+    let others = render(0b1101, true, true, with(&steps, 127)).0;
+    let near = |a: &[i16], b: &[i16]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1);
+    assert!(near(&others, &cut));
+    // before the step the song, in the step's closed gate nothing, after it the song
+    let sixteenth = |e: f64| 2 * (e * 5512.5) as usize;
+    assert!(near(&cut[..sixteenth(0.98)], &song[..sixteenth(0.98)]));
+    assert!(
+        cut[sixteenth(1.3)..sixteenth(1.45)]
+            .iter()
+            .all(|&v| v.abs() <= 1)
+    );
+    assert!(near(&cut[sixteenth(3.3)..], &song[sixteenth(3.3)..]));
+    // half of the knob: half of both
+    let half = render(0, true, true, with(&steps, 64)).0;
+    let at = sixteenth(1.4);
+    let want = song[at] as f64 * (1.0 - 64.0 / 127.0);
+    assert!((half[at] as f64 - want).abs() <= 2.0);
 }

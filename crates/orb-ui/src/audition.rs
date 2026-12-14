@@ -185,6 +185,8 @@ impl App {
         for mix in &mut song.voice_mix {
             mix.silent = [false; 12];
         }
+        // and whole, whatever GLTCH's steps do to the song
+        song.glitch.on = false;
         let tables = self
             .audition_tables
             .get_or_insert_with(|| Arc::new(Tables::new()))
@@ -665,6 +667,50 @@ mod tests {
                     assert!(hits(with, Some(false)) == dry, "{what}: off");
                     assert!(hits(without, Some(true)) == wet, "{what}: on");
                 }
+            }
+        }
+    }
+
+    /// (this fork) GLTCH, the same: a drum machine's hit goes through it or around it by its
+    /// own lamp of GLTCH's slot, together with the machine's other sounds' pans or not.
+    #[test]
+    fn the_glitch_takes_a_hits_own_lamp() {
+        use orb_engine::frame::{FX_GLITCH, SLOT};
+        use orb_engine::glitch::{Cell, Glitch};
+        use orb_engine::step_own::with_lamp;
+        for (is808, inst) in [(true, 1), (false, 2)] {
+            for stutter in [false, true] {
+                let hits = |lamps: u8, own: Option<bool>, knob: u8, apart: bool| {
+                    let mut m = VoiceMix::default();
+                    m.lamps[inst] = lamps;
+                    if apart {
+                        m.pan[11] = 0;
+                    }
+                    let own = with_lamp(0, 3, own);
+                    let mut g = Glitch {
+                        stutter,
+                        gate: 20,
+                        ..Glitch::default()
+                    };
+                    g.cells[0] = Cell { len: 3, size: 1 };
+                    hits_through(is808, inst, m, &[(0, own), (2, own)], |e, c| {
+                        e.mixer_global(SLOT + 3, FX_GLITCH);
+                        let mut g = g;
+                        g.send[c as usize] = knob;
+                        e.glitch(g);
+                    })
+                };
+                let what = format!("808 {is808}, stutter {stutter}");
+                let dry = hits(0b1111, None, 0, true);
+                let cut = hits(0b1111, None, 127, true);
+                assert!(cut != dry, "{what}: not heard");
+                assert!(hits(0b0111, None, 127, true) == dry, "{what}");
+                assert!(hits(0b1111, Some(false), 127, true) == dry, "{what}: off");
+                assert!(hits(0b0111, Some(true), 127, true) == cut, "{what}: on");
+                // the machine's sides summed as one: the same cut
+                let one = hits(0b1111, None, 127, false);
+                let near = |a: &[i16; 2], b: &[i16; 2]| (0..2).all(|k| (a[k] - b[k]).abs() <= 2);
+                assert!(one.iter().zip(&cut).all(|(a, b)| near(a, b)), "{what}: one");
             }
         }
     }

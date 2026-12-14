@@ -80,6 +80,8 @@ const DRAWN: &str = "arranger.points";
 const NOTES: &str = "notes";
 /// The step a drag of the arranger's marked cells edits.
 const CELLS: &str = "arranger.cells";
+/// The steps a drag on GLTCH's steps or a turn of its SIZE knob edits.
+const GLITCH: [&str; 2] = ["glitch.steps", "glitch.size"];
 
 impl History {
     pub fn can_undo(&self) -> bool {
@@ -270,6 +272,10 @@ impl App {
             && self.panel.display(id).is_some()
         {
             // a drag on a display
+            Some(id.clone())
+        } else if let Some(id) = self.panel.held.as_ref()
+            && GLITCH.contains(&id.as_str())
+        {
             Some(id.clone())
         } else {
             one
