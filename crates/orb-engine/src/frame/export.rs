@@ -202,6 +202,13 @@ pub fn apply_fork(engine: &mut Engine, song: &Song) {
             engine.step_own(d, pattern as u8, step as u8, inst as u8, v);
         }
     }
+    // and the effects lamps of the 303s' steps
+    for (k, d) in [Device::Tb303_1, Device::Tb303_2].into_iter().enumerate() {
+        let fx = song.step_fx[k].iter().enumerate();
+        for (i, &v) in fx.filter(|(_, v)| **v != 0) {
+            engine.step_fx(d, (i / 16) as u8, (i % 16) as u8, v);
+        }
+    }
 }
 
 /// The 44-byte header rbhost and the app write before the samples (16-bit stereo 44100 Hz PCM).

@@ -11,6 +11,7 @@
 //!   note takes it away, a drag moves it to another step or note. Without Shift it is heard.
 //! - A press on a key of the keyboard plays it.
 //! - Under each step DOWN, UP, ACCENT and SLIDE; a drag over them gives them all the first's value.
+//! - Under them the four effects slots' lamps of each step, and their R buttons (bass_fx.rs).
 //! - The line at the pattern's end is dragged: the pattern's STEPS. Steps after it are dim and take
 //!   no clicks.
 //! - The keyboard, ZOOM and All notes / Scale only stay as the window was left: the next window (of
@@ -63,7 +64,7 @@ pub(crate) const STEP_W: f32 = 26.0;
 pub(crate) const GRID_Y: f32 = 34.0;
 const GRID_H: f32 = 168.0;
 /// The parameters' top, their rows, a button.
-const PAR_Y: f32 = 210.0;
+pub(crate) const PAR_Y: f32 = 210.0;
 pub(crate) const PAR_DY: f32 = 12.0;
 pub(crate) const PAR_H: f32 = 10.0;
 pub(crate) const PAR_W: f32 = 21.0;
@@ -78,6 +79,8 @@ const ZOOM_AT: (f32, f32, f32, f32) = (8.0, 210.0, 28.0, 46.0);
 const ZOOM_UP: (f32, f32, f32, f32) = (14.0, 221.5, 16.0, 10.0);
 const ZOOM_DOWN: (f32, f32, f32, f32) = (14.0, 245.5, 16.0, 10.0);
 const CLOSE_AT: (f32, f32, f32, f32) = (482.0, 3.0, 42.0, 20.0);
+/// The second synth's window's left: right of its PATTERN buttons.
+const SECOND_X: f32 = 70.0;
 /// The patterns' buttons, the panel's: where the banks' and the patterns' start, how far apart they
 /// are, their top, width and height.
 const BANK_X: f32 = 290.0;
@@ -236,7 +239,11 @@ impl App {
 
 /// The height of row `row`'s window, and its end line's bottom.
 pub(crate) fn height(row: usize) -> f32 {
-    if row < 2 { H } else { drum_notes::height(row) }
+    if row < 2 {
+        crate::bass_fx::HEIGHT
+    } else {
+        drum_notes::height(row)
+    }
 }
 
 fn end_y(row: usize) -> f32 {
@@ -372,7 +379,7 @@ impl App {
         // knobs, over the drum machines
         let y = match row {
             0 => 168.0,
-            1 => PANEL_H - H - 2.0,
+            1 => PANEL_H - height(1) - 2.0,
             // (the transport stays in view)
             2 => 52.0,
             _ => 393.0 - height(3),
@@ -380,7 +387,13 @@ impl App {
         // an open window of the same machine stays where it is; every window shows the notes as
         // the last one was left
         let open = self.notes.as_ref().filter(|n| n.row == row);
-        let at = open.map_or(Pos2::new((PANEL_W - W) / 2.0, y), |n| n.at);
+        // (the second synth's, as tall as it is with the effects rows, right of its PATTERN
+        // buttons, which it would cover)
+        let x = match row {
+            1 => SECOND_X,
+            _ => (PANEL_W - W) / 2.0,
+        };
+        let at = open.map_or(Pos2::new(x, y), |n| n.at);
         self.notes = Some(Notes {
             row,
             pattern,
@@ -855,6 +868,9 @@ impl App {
         if row >= 2 {
             return self.drum_press(p, m, now);
         }
+        if let Some(grab) = self.bass_fx_press(p, now) {
+            return grab;
+        }
         let grid = (GRID_Y..GRID_Y + GRID_H).contains(&p.y);
         if grid && (KEYS_X..KEYS_X + KEYS_W).contains(&p.x) {
             let note = self.note_place(p).1;
@@ -970,6 +986,7 @@ impl App {
                     moved: true,
                 }
             }
+            Grab::Param(..) if self.bass_fx_move(p, grab) => grab,
             Grab::Param(i, on) => {
                 if let Some((step, j)) = self.note_param_at(p)
                     && i == j
@@ -1233,6 +1250,7 @@ impl App {
                         }
                     } else if !self.notes_pattern_menu(p) && !menu {
                         self.drum_right_press(p);
+                        self.bass_fx_right(p);
                     }
                 }
                 egui::Event::PointerButton {
@@ -1550,6 +1568,7 @@ impl App {
         }
         let zoom = ZOOMS[self.notes_look.zoom];
         word(x, PAR_Y + 29.5, mid, zoom, 6.4, WHITE);
+        self.paint_bass_fx(pen);
     }
 
     /// The keyboard: with SCALE on the scale's keys, else all, the scale's lit.

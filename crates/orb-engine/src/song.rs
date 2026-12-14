@@ -473,6 +473,9 @@ pub struct Song {
     /// This fork: what the 808's and the 909's steps have of their own ([`crate::step_own`]),
     /// empty for nothing. [`crate::frame::export::export_song`] applies it.
     pub step_own: [Vec<u16>; 2],
+    /// This fork: the effects lamps of the 303s' steps ([`crate::step_fx`]), empty for none
+    /// off. [`crate::frame::export::export_song`] applies them.
+    pub step_fx: [Vec<u8>; 2],
 }
 
 /// This fork: a controller this fork adds to a device, as an `.rbsx` song keeps it: its value

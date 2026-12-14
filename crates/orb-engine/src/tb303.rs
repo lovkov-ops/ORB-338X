@@ -21,6 +21,7 @@ mod tests;
 
 use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
 use crate::seq::TrackMut;
+use crate::step_fx::{self, StepFx};
 use crate::tables::Tables;
 
 /// The parameter block (`+0x30` pattern-mode copy, `+0xC7C` live): controllers 0..8, then the
@@ -278,6 +279,10 @@ pub struct Tb303 {
     pub sub: u8,
     pub sub_params: u8,
     pub sub_hi: bool,
+    /// This fork ([`crate::step_fx`]): the effects lamps of the steps, and those of the step
+    /// that plays.
+    pub step_fx: StepFx,
+    pub fx_off: u8,
 }
 
 impl Default for Tb303 {
@@ -334,6 +339,8 @@ impl Tb303 {
             sub: 0,
             sub_params: 0,
             sub_hi: false,
+            step_fx: step_fx::none(),
+            fx_off: 0,
         }
     }
 
@@ -640,6 +647,9 @@ impl SongDevice for Tb303 {
             self.note_off();
         }
         self.live[LAST_STEP] = step as u8;
+        // this fork: the step's effects lamps
+        let at = step_fx::at(pat, step as usize);
+        self.fx_off = at.map_or(0, |at| self.step_fx[at]);
     }
 
     /// Slot 2, 0x100255E0: the argument is not read; the bar of the song's position, the pending
@@ -658,8 +668,9 @@ impl SongDevice for Tb303 {
         self.pat_start = Self::bar_of(now);
     }
 
-    /// Slot 4, 0x100106C0: slot 6.
+    /// Slot 4, 0x100106C0: slot 6. (This fork: the effects lamps are all on again.)
     fn stop(&mut self) {
+        self.fx_off = 0;
         self.silence();
     }
 
@@ -785,6 +796,14 @@ impl ChannelDevice for Tb303 {
 
     fn patterns_mut(&mut self) -> Option<&mut [u8]> {
         Some(&mut self.patterns[..])
+    }
+
+    fn step_fx_mut(&mut self) -> Option<&mut StepFx> {
+        Some(&mut self.step_fx)
+    }
+
+    fn fx_off(&self) -> u8 {
+        self.fx_off
     }
 
     /// Slot 14, 0x10023F10.

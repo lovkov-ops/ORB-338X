@@ -256,6 +256,44 @@ fn an_rbsx_keeps_what_the_steps_have_of_their_own() {
     assert!(!h2.app.doc.modified, "opening is no edit");
 }
 
+/// (this fork) An .rbsx keeps the effects lamps of the 303s' steps, and the engine gets them when
+/// the song is opened; an .rbs opened after it has them all lit.
+#[test]
+fn an_rbsx_keeps_the_303s_step_lamps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new();
+    h.open(&song());
+    assert!(h.app.gen_state().step_fx.iter().all(|f| f.is_empty()));
+    h.app.panel.put_step_fx(0, 31, 15, 0b1001);
+    h.app.panel.put_step_fx(1, 0, 3, 0b0100);
+    h.calls(2);
+    assert!(h.app.doc.modified);
+    let kept = h.app.gen_state();
+    let out = dir.path().join("fx.rbsx");
+    h.app.command(Cmd::SaveAs);
+    h.app.chosen(Mode::SaveSong, out.clone());
+    assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
+
+    let mut h2 = Harness::new();
+    h2.open(&out);
+    assert_eq!(h2.app.gen_state(), kept);
+    assert_eq!(h2.app.panel.step_fx(0, 31, 15), 0b1001);
+    assert_eq!(h2.app.panel.step_fx(1, 0, 3), 0b0100);
+    assert_eq!(h2.app.panel.step_fx(1, 0, 4), 0);
+    assert!(!h2.app.doc.modified, "opening is no edit");
+    h2.calls(2);
+    let fx = |h: &mut Harness, k: usize, at: usize| {
+        let ch = &mut h.audio.current_mut().frame.devices.channels[k];
+        ch.step_fx_mut().unwrap()[at]
+    };
+    assert_eq!((fx(&mut h2, 0, 511), fx(&mut h2, 1, 3)), (0b1001, 0b0100));
+    h2.open(&song());
+    assert!(h2.app.gen_state().step_fx.iter().all(|f| f.is_empty()));
+    assert_eq!(h2.app.panel.step_fx(0, 31, 15), 0);
+    h2.calls(2);
+    assert_eq!(fx(&mut h2, 0, 511), 0);
+}
+
 /// What drum machine `k`'s steps have of their own in the engine.
 fn engine_own(h: &mut Harness, k: usize) -> Vec<u16> {
     h.audio.current_mut().frame.devices.channels[k + 2]

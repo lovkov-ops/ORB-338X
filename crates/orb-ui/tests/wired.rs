@@ -7269,3 +7269,93 @@ fn the_pitch_shifter_reaches_the_engine() {
     assert_eq!(s.mixer.shift[orb_engine::shift::TUNE2], 127);
     assert_eq!(h.app.panel.display("shift.disp2"), Some(127));
 }
+
+/// (this fork) PATTERN EDIT of a bass synth: the effects lamps of its steps. Every lamp is lit; a
+/// click puts one out (the step does not go to that slot's effect), a double click the whole
+/// row, a right click lights it again; R puts them at random. They reach the engine's 303 and
+/// go with the pattern's copy.
+#[test]
+fn a_303s_step_has_effects_lamps() {
+    for row in [0, 1] {
+        let mut h = Harness::new_song();
+        h.calls(2);
+        h.click_mode(0);
+        h.calls(2);
+        let sel = h.app.panel.rows[row].pattern;
+        h.app.open_notes(row, None, sel);
+        h.frame(vec![]);
+        let place = |h: &Harness, step: usize, slot: usize| {
+            Harness::mid(h.app.bass_lamp_rect(step, slot).unwrap())
+        };
+        let lit = |h: &Harness, slot: usize| -> Vec<bool> {
+            (0..16)
+                .map(|s| h.app.bass_lamp(row, sel, s, slot))
+                .collect()
+        };
+        for slot in 0..4 {
+            assert_eq!(lit(&h, slot), [true; 16]);
+        }
+        let dev_of = [Device::Tb303_1, Device::Tb303_2][row];
+        let at = place(&h, 2, 1);
+        let steps = h.app.undo.len();
+        h.take_log();
+        h.click_at(at);
+        assert!(!h.app.bass_lamp(row, sel, 2, 1));
+        assert_eq!(h.app.panel.step_fx(row, sel, 2), 0b10);
+        assert!(h.take_log().contains(&dev(dev_of, 250, &[sel, 2, 0b10])));
+        assert_eq!(h.app.undo.len(), steps + 1);
+        // the engine's 303 has it
+        let engine = |h: &mut Harness, step: usize| {
+            h.calls(1);
+            let ch = &mut h.audio.current_mut().frame.devices.channels[row];
+            ch.step_fx_mut().unwrap()[16 * sel as usize + step]
+        };
+        assert_eq!(engine(&mut h, 2), 0b10);
+        // a right click: lit again
+        h.wait();
+        h.secondary_at(at);
+        assert_eq!(h.app.panel.step_fx(row, sel, 2), 0);
+        h.app.undo();
+        h.calls(2);
+        assert_eq!(h.app.panel.step_fx(row, sel, 2), 0b10);
+        // a double click: every step as the first click left that one
+        for on in [false, true] {
+            let at = place(&h, 7, 3);
+            h.wait();
+            h.click_at(at);
+            h.click_at(at);
+            assert_eq!(lit(&h, 3), [on; 16], "{on}");
+        }
+        // a drag: every step on the way the first one's, only that slot's
+        let ends = [place(&h, 8, 0), place(&h, 15, 0)];
+        h.wait();
+        h.sweep(&ends);
+        assert_eq!(lit(&h, 0)[8..], [false; 8]);
+        assert_eq!(lit(&h, 0)[..8], [true; 8]);
+        assert_eq!(lit(&h, 3), [true; 16]);
+        assert_eq!(engine(&mut h, 15), 0b1);
+        // R: the row at random, some lit and some not (not all lit, as before, in 20 tries)
+        let r = Harness::mid(h.app.bass_dice_rect(2).unwrap());
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..20 {
+            h.wait();
+            h.click_at(r);
+            seen.insert(lit(&h, 2));
+        }
+        assert!(seen.len() > 2);
+        assert!(lit(&h, 0)[8..] == [false; 8]);
+        // the pattern's copy has them, and a paste into another pattern
+        let lamps: Vec<u8> = (0..16).map(|s| h.app.panel.step_fx(row, sel, s)).collect();
+        h.app.close_notes();
+        let clip = h.app.panel.copy_pattern(row);
+        let text = clip.to_text();
+        assert!(text.contains("\nfx 8 "));
+        let back = orb_ui::pattern_clip::PatternClip::from_text(&text).unwrap();
+        assert_eq!(back, clip);
+        h.app.panel.clear_pattern(row);
+        assert!((0..16).all(|s| h.app.panel.step_fx(row, sel, s) == 0));
+        assert!(h.app.panel.paste_pattern(row, &back));
+        let again: Vec<u8> = (0..16).map(|s| h.app.panel.step_fx(row, sel, s)).collect();
+        assert_eq!(again, lamps);
+    }
+}

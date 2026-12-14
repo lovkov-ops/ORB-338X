@@ -11,6 +11,7 @@
 //! engine only what differs, as the controls' own changes would, so a song that plays goes on.
 
 use eframe::egui::{self, Ui};
+use orb_engine::step_fx::StepFx;
 use orb_engine::step_own::StepOwn;
 
 use crate::app::App;
@@ -34,6 +35,8 @@ pub struct State {
     patterns: [Vec<u8>; 4],
     /// What the drum machines' steps have of their own (`orb_engine::step_own`).
     step_own: [StepOwn; 2],
+    /// The effects lamps of the 303s' steps (`orb_engine::step_fx`).
+    step_fx: [StepFx; 2],
     /// The rows' bars (arranger.rs); empty without a player.
     cells: [Vec<u8>; 4],
     /// The automation's points (automation.rs).
@@ -187,6 +190,7 @@ impl App {
                 .map(|l| l.patterns().clone())
                 .unwrap_or_default(),
             step_own: self.panel.step_own.clone(),
+            step_fx: self.panel.step_fx.clone(),
             cells: self
                 .link
                 .as_ref()
@@ -248,6 +252,7 @@ impl App {
             .panel
             .one_control_from(&before.panel)
             .filter(|_| after.patterns == before.patterns && after.step_own == before.step_own)
+            .filter(|_| after.step_fx == before.step_fx)
             .filter(|_| after.cells == before.cells && !menus)
             .filter(|_| after.points == before.points);
         // the points a press moves are one step (the panel's knobs may move with them)
@@ -339,6 +344,11 @@ impl App {
         for (k, then) in s.step_own.iter().enumerate() {
             for (i, &v) in then.iter().enumerate() {
                 (self.panel).put_step_own(k + 2, (i / 192) as u8, i / 12 % 16, i % 12, v);
+            }
+        }
+        for (k, then) in s.step_fx.iter().enumerate() {
+            for (i, &v) in then.iter().enumerate() {
+                (self.panel).put_step_fx(k, (i / 16) as u8, i % 16, v);
             }
         }
         let Some(link) = &mut self.link else {

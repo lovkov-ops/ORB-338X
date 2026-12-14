@@ -375,3 +375,27 @@ fn song_mode_keeps_the_pattern_modes_sub_aside() {
     d.set_song_mode(false);
     assert_eq!(d.sub, 40);
 }
+
+#[test]
+fn a_step_has_its_effects_lamps() {
+    let mut d = device(&[NOTE, REST, NOTE]);
+    d.step_fx[step_fx::at(0, 1).unwrap()] = 0b0101;
+    d.step_fx[step_fx::at(0, 2).unwrap()] = 0b0010;
+    d.start(0);
+    // the sequencer's ticks
+    let to = |d: &mut Tb303, end: i32| {
+        for t in end - 47..=end {
+            d.step(t.max(0), t.max(0), 120_000);
+        }
+    };
+    to(&mut d, 0);
+    assert_eq!(d.fx_off(), 0);
+    // a rest has them too
+    to(&mut d, 48);
+    assert_eq!(d.fx_off(), 0b0101);
+    to(&mut d, 96);
+    assert_eq!(d.fx_off(), 0b0010);
+    // stopped: all on
+    d.stop();
+    assert_eq!(d.fx_off(), 0);
+}

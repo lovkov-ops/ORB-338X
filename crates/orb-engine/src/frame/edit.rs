@@ -256,6 +256,20 @@ impl Engine {
         }
     }
 
+    /// This fork ([`crate::step_fx`], not a message of the original): the effects lamps of a
+    /// step of 303 `d`. Other devices: nothing.
+    pub fn step_fx(&mut self, d: Device, pattern: u8, step: u8, value: u8) {
+        let c = match d {
+            Device::Tb303_1 => 0,
+            Device::Tb303_2 => 1,
+            _ => return,
+        };
+        let at = crate::step_fx::at(pattern, step as usize);
+        if let (Some(at), Some(fx)) = (at, self.frame.devices.channels[c].step_fx_mut()) {
+            fx[at] = crate::step_fx::valid(value);
+        }
+    }
+
     /// Mixer msg 145 `{id, v}` (0x10015900, sender `sub_4131BC`): id 0 the live master
     /// (0x1001592C, no record hook), 1 the compressor id and 2 the PCF id (0x10015947,
     /// 0x10015989: slot 11's controllers 1 and 2, then the record hook with that controller,

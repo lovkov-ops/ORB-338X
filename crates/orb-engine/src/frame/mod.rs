@@ -286,6 +286,16 @@ pub trait ChannelDevice: SongDevice {
     fn step_own_mut(&mut self) -> Option<&mut crate::step_own::StepOwn> {
         None
     }
+    /// Not a slot (this fork, [`crate::step_fx`]): the effects lamps of a 303's steps. `None`
+    /// for the drum machines and the placeholders.
+    fn step_fx_mut(&mut self) -> Option<&mut crate::step_fx::StepFx> {
+        None
+    }
+    /// Not a slot (this fork, [`crate::step_fx`]): the effects lamps of the step a 303 plays;
+    /// 0 (all on) for every other device.
+    fn fx_off(&self) -> u8 {
+        0
+    }
     /// Not a slot (this fork): a drum machine's voices' values ([`crate::step_own`]), each with
     /// its sound, as [`ChannelDevice::process_voices`] gives them: every one through `f`.
     fn voices_own(&mut self, _f: &mut dyn FnMut(usize, &mut u16)) {}
@@ -1442,6 +1452,9 @@ pub struct Frame {
     /// The sets of lamps the machines' voices had in the last block (bit set): a set's inserts
     /// go on while a voice has it, also one no step has any more.
     voice_sets: [u16; 2],
+    /// This fork: the 303s' gains of the effects slots, which follow the lamps of the steps
+    /// they play ([`crate::step_fx`]).
+    fx_gates: [crate::step_fx::Gates; 2],
     /// The inserts the drum machines' right wet buses go through, made when first needed.
     right: Option<Box<voices::RightInserts>>,
     /// This fork: each channel's own copies of the PCF and the compressor ([`Routing::pcf_copy`],
@@ -1560,6 +1573,7 @@ impl Frame {
             own_pans: [false; 2],
             own_changed: false,
             voice_sets: [0; 2],
+            fx_gates: Default::default(),
             right: None,
             copies: Default::default(),
             comp_right: Default::default(),
@@ -2040,6 +2054,20 @@ impl Frame {
             if !split_now {
                 self.devices.channels[c].process(bus, &ctx);
             }
+            // this fork: a 303's effects lamps of the step it plays, each slot's gains
+            // (step_fx.rs); none while they are all on
+            let gates = match c {
+                0 | 1 => {
+                    let off = self.devices.channels[c].fx_off();
+                    let g = &mut self.fx_gates[c];
+                    (!g.open(off)).then(|| {
+                        let mut out = [[0.0; BLOCK]; crate::step_fx::SLOTS];
+                        g.run(off, &mut out);
+                        out
+                    })
+                }
+                _ => None,
+            };
             // the word the audio slot leaves at its esp0 - 0x1C (the 303s leave the slot as it
             // was); the distortion (0x10010A50: no local there, calls only below its esp) leaves
             // it for the PCF after it
@@ -2085,14 +2113,16 @@ impl Frame {
             let mut seen = [false; 3];
             // the compressor, no slot's, after the slots' inserts (where the original's fourth
             // slot had it); a split drum machine's after its sets are summed (below)
-            let chain = in_slots
-                .into_iter()
-                .filter(|&fx| fx != FX_COMP)
-                .chain((!split_now).then_some(FX_COMP));
-            for fx in chain {
+            let chain = (in_slots.into_iter().enumerate())
+                .filter(|&(_, fx)| fx != FX_COMP)
+                .map(|(s, fx)| (Some(s), fx))
+                .chain((!split_now).then_some((None, FX_COMP)));
+            for (s, fx) in chain {
                 let Some(k) = [FX_DIST, FX_PCF, FX_COMP].iter().position(|&f| f == fx) else {
                     continue;
                 };
+                // a 303's sound before the insert of a slot whose lamp fades (step_fx.rs)
+                let before = s.zip(gates.as_ref()).map(|(s, g)| (g[s], *bus));
                 if seen[k] {
                     let [left, right] = &mut copies_b[k];
                     let Some(lc) = left else {
@@ -2122,58 +2152,63 @@ impl Frame {
                             run_copy(&mut rc.ins, b, wet_b[k], &ctx, alt, mem);
                         }
                     }
-                    continue;
-                }
-                seen[k] = true;
-                if let Some((ins, song)) = inserts[k].take() {
-                    ctx.stack_word = self.stack_word;
-                    let b = if split_now {
-                        &mut split.wet_l
-                    } else {
-                        &mut *bus
-                    };
-                    let dry = (wet[k] < WET_FULL).then_some(*b);
-                    // a channel's own compressor has its own OTT
-                    let ott = if k == 2 && !song { ccomp_ott } else { otts[0] };
-                    let alt = alt_of(k, kinds[0], ott);
-                    let params = ins_params(&**ins);
-                    let mem = AltMem {
-                        kind: &mut kind_a[0],
-                        ott: &mut ott_a[0],
-                    };
-                    run_insert(ins, b, &ctx, alt, mem);
-                    // a copy's faults are dropped (the original has no such call), and it
-                    // leaves the stack word as it is
-                    if let Some(f) = ins.faulted()
-                        && song
-                    {
-                        return Err(f);
-                    }
-                    if let Some(dry) = &dry {
-                        mix_wet(b, dry, wet[k]);
-                    }
-                    if song {
-                        self.stack_word = ins.stack_word(self.stack_word);
-                    }
-                    if split_now && let Some(right) = &mut self.right {
-                        let dry = (wet[k] < WET_FULL).then_some(split.wet_r);
-                        match alt {
-                            // the insert on a copy (its state as ever), the kind or the OTT
-                            // on the side
-                            Some(alt) => {
-                                let mut scratch = split.wet_r;
-                                right.process(k, &mut scratch, &ctx);
-                                let mem = AltMem {
-                                    kind: &mut kind_a[1],
-                                    ott: &mut ott_a[1],
-                                };
-                                run_alt(alt, params, mem, &mut split.wet_r);
-                            }
-                            None => right.process(k, &mut split.wet_r, &ctx),
+                } else {
+                    seen[k] = true;
+                    if let Some((ins, song)) = inserts[k].take() {
+                        ctx.stack_word = self.stack_word;
+                        let b = if split_now {
+                            &mut split.wet_l
+                        } else {
+                            &mut *bus
+                        };
+                        let dry = (wet[k] < WET_FULL).then_some(*b);
+                        // a channel's own compressor has its own OTT
+                        let ott = if k == 2 && !song { ccomp_ott } else { otts[0] };
+                        let alt = alt_of(k, kinds[0], ott);
+                        let params = ins_params(&**ins);
+                        let mem = AltMem {
+                            kind: &mut kind_a[0],
+                            ott: &mut ott_a[0],
+                        };
+                        run_insert(ins, b, &ctx, alt, mem);
+                        // a copy's faults are dropped (the original has no such call), and it
+                        // leaves the stack word as it is
+                        if let Some(f) = ins.faulted()
+                            && song
+                        {
+                            return Err(f);
                         }
                         if let Some(dry) = &dry {
-                            mix_wet(&mut split.wet_r, dry, wet[k]);
+                            mix_wet(b, dry, wet[k]);
                         }
+                        if song {
+                            self.stack_word = ins.stack_word(self.stack_word);
+                        }
+                        if split_now && let Some(right) = &mut self.right {
+                            let dry = (wet[k] < WET_FULL).then_some(split.wet_r);
+                            match alt {
+                                // the insert on a copy (its state as ever), the kind or the OTT
+                                // on the side
+                                Some(alt) => {
+                                    let mut scratch = split.wet_r;
+                                    right.process(k, &mut scratch, &ctx);
+                                    let mem = AltMem {
+                                        kind: &mut kind_a[1],
+                                        ott: &mut ott_a[1],
+                                    };
+                                    run_alt(alt, params, mem, &mut split.wet_r);
+                                }
+                                None => right.process(k, &mut split.wet_r, &ctx),
+                            }
+                            if let Some(dry) = &dry {
+                                mix_wet(&mut split.wet_r, dry, wet[k]);
+                            }
+                        }
+                    }
+                }
+                if let Some((g, dry)) = before {
+                    for ((x, &d), &g) in bus.iter_mut().zip(dry.iter()).zip(g.iter()) {
+                        *x = st(d as f64 + (*x as f64 - d as f64) * g);
                     }
                 }
             }
@@ -2347,9 +2382,13 @@ impl Frame {
             }
             // the channel's left and right signals and its send sources (this fork: each slot's):
             // the bus for every channel the original's way
+            // (a 303's: the bus as much as each slot's lamp lets through, step_fx.rs)
+            let gated = gates.map(|g| g.map(|g| std::array::from_fn(|j| st(bus[j] as f64 * g[j]))));
             let (bl, br, srcs): (&Block, &Block, [&Block; 4]) = if split_now {
                 let [s0, s1, s2, s3] = &split.sends;
                 (&split.wet_l, &split.wet_r, [s0, s1, s2, s3])
+            } else if let Some([s0, s1, s2, s3]) = &gated {
+                (&*bus, &*bus, [s0, s1, s2, s3])
             } else {
                 (&*bus, &*bus, [&*bus; 4])
             };

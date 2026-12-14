@@ -69,17 +69,17 @@ const PAR_Y: f32 = GRID_Y + 11.0 * ROW_H + 8.0;
 
 const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x24);
 /// The effects' rows, lower than the parameters' by this; their number.
-const FX_GAP: f32 = 3.0;
-const SLOTS: usize = 4;
+pub(crate) const FX_GAP: f32 = 3.0;
+pub(crate) const SLOTS: usize = 4;
 /// The chosen sound's big name, left of the effects' rows: its middle (x) and size.
-const BIG_X: f32 = 22.0;
-const BIG_SIZE: f32 = 13.0;
+pub(crate) const BIG_X: f32 = 22.0;
+pub(crate) const BIG_SIZE: f32 = 13.0;
 /// The R buttons of the pan row and the effects' rows: their left, width and height.
-const DICE: (f32, f32, f32) = (42.5, 9.0, 8.5);
+pub(crate) const DICE: (f32, f32, f32) = (42.5, 9.0, 8.5);
 /// How likely R turns an effect on at a step, and with two others on there already; how likely
 /// it puts a pan hard left or right, and leaves one the panel's (else any pan).
-const FX_CHANCE: f64 = 0.3;
-const CROWDED_CHANCE: f64 = 0.05;
+pub(crate) const FX_CHANCE: f64 = 0.3;
+pub(crate) const CROWDED_CHANCE: f64 = 0.05;
 const HARD_PAN_CHANCE: f64 = 0.45;
 const PANEL_PAN_CHANCE: f64 = 0.2;
 /// The row of the pan knobs (as tall as a parameter's, the knob as its buttons), their radius, and
@@ -94,16 +94,16 @@ const PAN_ROW: usize = usize::MAX;
 const PAN_PER_PX: f32 = 2.0;
 /// The effects lamps' LEDs: their radius, and how dark their ring is, lit on the 808 and the
 /// 909, and not lit.
-const LED_R: f32 = 2.0;
-const LED_RING: [u8; 3] = [130, 64, 191];
+pub(crate) const LED_R: f32 = 2.0;
+pub(crate) const LED_RING: [u8; 3] = [130, 64, 191];
 
 /// The 808's and the 909's FLIP faces' lamps, on (`flip808lamp_on`, `flip909lamp_on`).
-const LAMPS: [Color32; 2] = [
+pub(crate) const LAMPS: [Color32; 2] = [
     Color32::from_rgb(0xff, 0x26, 0x1e),
     Color32::from_rgb(0xff, 0x8a, 0x15),
 ];
 /// A second press on an effect's button this soon (seconds) is a double one.
-const DOUBLE: f64 = 0.35;
+pub(crate) const DOUBLE: f64 = 0.35;
 const ORANGE_EDGE: Color32 = Color32::from_rgb(0xc9, 0x63, 0x2a);
 /// The 808's red: its first sounds' hits and its big name; its light red: the alternate sounds'
 /// hits and the chosen sound's name (`SVG FILES/ARRANGER/1`).

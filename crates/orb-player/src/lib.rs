@@ -192,6 +192,14 @@ pub enum Command {
         inst: u8,
         value: u16,
     },
+    /// This fork (not a message of the original): the effects lamps of a step of a 303
+    /// ([`Engine::step_fx`]).
+    StepFx {
+        device: Device,
+        pattern: u8,
+        step: u8,
+        value: u8,
+    },
     /// This fork (not a message of the original): a 303's sub-oscillator as a song keeps it
     /// ([`Engine::sub`]): its level, and its track events, 5 bytes each (the tick as an i32,
     /// little-endian, then the level; see [`Command::sub_events`]).
@@ -805,6 +813,12 @@ impl Audio {
                 inst,
                 value,
             } => self.target().step_own(device, pattern, step, inst, value),
+            Command::StepFx {
+                device,
+                pattern,
+                step,
+                value,
+            } => self.target().step_fx(device, pattern, step, value),
             Command::Sub {
                 device,
                 level,

@@ -11,6 +11,7 @@ pub mod arranger;
 pub mod art;
 pub mod audition;
 pub mod automation;
+pub mod bass_fx;
 pub mod behavior;
 pub mod browser;
 pub mod cell_menu;

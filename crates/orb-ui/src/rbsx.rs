@@ -27,7 +27,7 @@ use crate::scale::{KEYS, SCALES, ScaleKeys};
 use orb_engine::frame::voices::{self, VoiceMix};
 use orb_engine::seq::top_value;
 use orb_engine::song::Device;
-use orb_engine::step_own;
+use orb_engine::{step_fx, step_own};
 
 /// The drum machines' names in the chunk (this fork's FLIP faces).
 const DRUMS: [&str; 2] = ["tr808", "tr909"];
@@ -71,6 +71,9 @@ pub struct GenState {
     /// What the 808's and the 909's steps have of their own (`orb_engine::step_own`), every
     /// pattern's; empty for nothing.
     pub step_own: [Vec<u16>; 2],
+    /// The effects lamps of the 303s' steps (`orb_engine::step_fx`), every pattern's; empty for
+    /// none off.
+    pub step_fx: [Vec<u8>; 2],
     /// Each synth's sub-oscillator (this fork): its level (0..=127, the pattern-mode value)
     /// and the song-mode track's events, `(tick, level)` in tick order. No `.rbs` controller
     /// is theirs, so only an `.rbsx` keeps them.
@@ -253,6 +256,14 @@ pub fn encode(state: &GenState) -> Vec<u8> {
             "baze{n}.sub.track={}",
             track_text(&state.sub_track[synth])
         ));
+        // the steps' effects lamps, a line a pattern: `step:lamps,...` (a bit a slot off)
+        for (p, fx) in state.step_fx[synth].chunks(16).enumerate() {
+            let set = fx.iter().enumerate().filter(|(_, v)| **v != 0);
+            let list: Vec<String> = set.map(|(s, v)| format!("{s}:{v}")).collect();
+            if !list.is_empty() {
+                lines.push(format!("baze{n}.fx{p}={}", list.join(",")));
+            }
+        }
     }
     // the master's limiter
     for (i, key) in LIMIT_KEYS.into_iter().enumerate() {
@@ -391,6 +402,20 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
             .map_or(0, |v| v.min(127) as u8);
         if let Some(v) = get(&format!("baze{n}.sub.track")) {
             state.sub_track[synth] = track_of(v, 127);
+        }
+        for p in 0..32 {
+            let text = get(&format!("baze{n}.fx{p}")).unwrap_or("");
+            for e in text.split(',') {
+                let f: Vec<usize> = e.split(':').filter_map(|v| v.trim().parse().ok()).collect();
+                if let [step, v] = f[..]
+                    && let Some(at) = step_fx::at(p, step)
+                    && let Ok(v) = u8::try_from(v)
+                    && step_fx::valid(v) != 0
+                {
+                    state.step_fx[synth].resize(step_fx::LEN, 0);
+                    state.step_fx[synth][at] = step_fx::valid(v);
+                }
+            }
         }
     }
     // the master's limiter (an older file without it: off)
@@ -744,6 +769,11 @@ impl App {
                 let any = own.iter().any(|&v| v != 0);
                 if any { own.to_vec() } else { Vec::new() }
             }),
+            step_fx: std::array::from_fn(|k| {
+                let fx = &self.panel.step_fx[k];
+                let any = fx.iter().any(|&v| v != 0);
+                if any { fx.to_vec() } else { Vec::new() }
+            }),
             // the sub's level as a save keeps the 303's knobs: in song mode the pattern-mode
             // copy, else the panel's
             sub: std::array::from_fn(|k| {
@@ -859,6 +889,16 @@ impl App {
                 self.panel.put_knob(&rate, to(l.rate));
                 self.panel.put_knob(&amount, to(l.amount));
                 self.lfo_mode[k][p] = l.mode;
+            }
+        }
+        // the 303s' steps' effects lamps (this fork); the song just loaded has none off
+        for k in 0..2 {
+            self.panel.step_fx[k] = step_fx::none();
+            for (at, &v) in state.step_fx[k].iter().enumerate().take(step_fx::LEN) {
+                self.panel.step_fx[k][at] = v;
+                if let Some(link) = &mut self.link {
+                    link.send_step_fx(k, at, v);
+                }
             }
         }
         // the 303s' sub-oscillators (this fork): their knobs, and the level and track events

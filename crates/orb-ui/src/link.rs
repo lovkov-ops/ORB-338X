@@ -55,7 +55,8 @@ pub const ROW_DEVICES: [Device; 4] = [
 ];
 
 /// This fork: the message of what a drum machine's step has of its own, `{p, step, sound, lo,
-/// hi}` (no message of the original's).
+/// hi}`, and of a 303's step's effects lamps, `{p, step, lamps}` (no message of the
+/// original's).
 const OWN_SUB: u8 = 250;
 
 /// What the original's panel sends: a song message of the exe's `sub_423C98` family, without the
@@ -1275,6 +1276,15 @@ impl Link {
                 let data = [*pattern, *step as u8, *inst as u8, lo, hi];
                 vec![dev(ROW_DEVICES[*row], OWN_SUB, &data)]
             }
+            Event::StepFx {
+                row,
+                pattern,
+                step,
+                value,
+            } => {
+                let data = [*pattern, *step as u8, *value];
+                vec![dev(ROW_DEVICES[*row], OWN_SUB, &data)]
+            }
             Event::Clear303 { synth, pattern } => {
                 let (_, plen, _) = layout(*synth);
                 let at = plen * *pattern as usize;
@@ -1417,6 +1427,12 @@ impl Link {
                         inst: b(2)?,
                         value: u16::from_le_bytes([b(3)?, b(4)?]),
                     }),
+                    (Device::Tb303_1 | Device::Tb303_2, OWN_SUB) => Some(Command::StepFx {
+                        device: d,
+                        pattern: b(0)?,
+                        step: b(1)?,
+                        value: b(2)?,
+                    }),
                     (Device::Mixer, 145) => Some(Command::MixerGlobal {
                         id: b(0)?,
                         value: b(1)?,
@@ -1540,6 +1556,20 @@ impl Link {
                 pattern: (at / 192) as u8,
                 step: (at / 12 % 16) as u8,
                 inst: (at % 12) as u8,
+                value,
+            });
+            self.flush();
+        }
+    }
+
+    /// The effects lamps of a step of 303 `k`, as a song that was just loaded keeps them
+    /// (`orb_engine::step_fx`; 0 it has already).
+    pub fn send_step_fx(&mut self, k: usize, at: usize, value: u8) {
+        if value != 0 {
+            self.backlog.push_back(Command::StepFx {
+                device: ROW_DEVICES[k],
+                pattern: (at / 16) as u8,
+                step: (at % 16) as u8,
                 value,
             });
             self.flush();

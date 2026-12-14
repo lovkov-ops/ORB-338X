@@ -38,6 +38,7 @@ pub mod seq;
 pub mod shift;
 pub mod sidechain;
 pub mod song;
+pub mod step_fx;
 pub mod step_own;
 pub mod tables;
 pub mod tape;

@@ -16,7 +16,7 @@
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, Ui};
 
-use orb_engine::step_own;
+use orb_engine::{step_fx, step_own};
 
 use crate::app::App;
 use crate::model::{Event, Panel, Step303};
@@ -43,7 +43,8 @@ pub struct PatternClip {
     /// 1..=16.
     pub len: u8,
     pub shuffle: bool,
-    /// What a drum machine's steps have of their own ([`Panel::pattern_own`]).
+    /// What a drum machine's steps have of their own, or a 303's steps' effects lamps
+    /// ([`Panel::pattern_own`]).
     pub own: Vec<u16>,
 }
 
@@ -113,9 +114,13 @@ impl PatternClip {
                 }
             }
         }
-        // what steps have of their own, a line each: the step, the sound, the value
+        // what steps have of their own, a line each: the step, the sound, the value; a 303's
+        // effects lamps: the step, the lamps
         for (i, v) in self.own.iter().enumerate().filter(|(_, v)| **v != 0) {
-            t += &format!("own {} {} {v}\n", i / 12, i % 12);
+            t += &match self.steps {
+                Steps::Bass(_) => format!("fx {i} {v}\n"),
+                _ => format!("own {} {} {v}\n", i / 12, i % 12),
+            };
         }
         t
     }
@@ -139,8 +144,20 @@ impl PatternClip {
             "1" => true,
             _ => return None,
         };
-        let (owns, lines): (Vec<&str>, Vec<&str>) = lines.partition(|l| l.starts_with("own "));
+        let (owns, lines): (Vec<&str>, Vec<&str>) =
+            lines.partition(|l| l.starts_with("own ") || l.starts_with("fx "));
+        let (fxs, owns): (Vec<&str>, Vec<&str>) =
+            owns.into_iter().partition(|l| l.starts_with("fx"));
         let mut own = Vec::new();
+        for l in fxs {
+            let mut f = l.split_whitespace().skip(1).map(str::parse::<u8>);
+            let (Some(Ok(step)), Some(Ok(v)), true) = (f.next(), f.next(), kind == "303") else {
+                return None;
+            };
+            let at = step_fx::at(0, step.into())?;
+            own.resize(16, 0);
+            own[at] = step_fx::valid(v).into();
+        }
         for l in owns {
             let mut f = l.split_whitespace().skip(1).map(str::parse::<u16>);
             let (Some(Ok(step)), Some(Ok(inst)), Some(Ok(v))) = (f.next(), f.next(), f.next())

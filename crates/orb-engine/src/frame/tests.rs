@@ -2481,3 +2481,42 @@ fn a_pitch_shifter() {
     assert!((SHIFT_SEND..SHIFT_SEND + 4).all(is_fork_mixer) && !is_fork_mixer(LFO - 1));
     assert!(is_fork_mixer(255) && SHIFT_SEND + 4 == LIMIT);
 }
+
+/// A [`Ramp`] whose step has effects lamps `off` ([`crate::step_fx`]).
+struct Lamped(Ramp, u8);
+impl SongDevice for Lamped {}
+impl ChannelDevice for Lamped {
+    fn process(&mut self, bus: &mut Block, ctx: &BlockContext) {
+        self.0.process(bus, ctx);
+    }
+    fn fx_off(&self) -> u8 {
+        self.1
+    }
+}
+
+#[test]
+fn a_303s_step_lamps_keep_its_sound_from_a_slot() {
+    let render = |off: u8, setup: &dyn Fn(&mut Engine)| {
+        let mut d = Devices::implemented(None);
+        d.channels[0] = Box::new(Lamped(Ramp(0), off));
+        let mut e = Engine::new(tables(), d);
+        setup(&mut e);
+        let mut buf = vec![0i16; 2 * 64 * 200];
+        e.render(&mut buf, 64 * 200);
+        buf
+    };
+    let song = render(0, &|_| {});
+    let on = |e: &mut Engine| {
+        e.mixer_global(SLOT + 2, FX_SHIFT);
+        e.mixer_global(SHIFT_SEND, 100);
+    };
+    let sent = render(0, &on);
+    assert_ne!(sent, song);
+    // another slot's lamp off: as sent
+    assert_eq!(render(0b1011, &on), sent);
+    // the shifter's slot's lamp off: it fades at once, and once its tail is over, the song
+    let off = render(0b0100, &on);
+    assert_ne!(off, sent);
+    let tail = 2 * 64 * 100;
+    assert_eq!(off[tail..], song[tail..]);
+}
