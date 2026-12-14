@@ -325,6 +325,10 @@ pub struct App {
     /// Whether Zoom In scrolled sideways at the last frame (this fork: the window upright).
     zoom_side: bool,
     pub(crate) mod_list: Option<Result<Vec<ModEntry>, String>>,
+    /// The start reads the Mods folder on a thread (`App::start`): the app main.rs runs, not a
+    /// test's. And that read while it goes.
+    pub scan_mods_aside: bool,
+    pub(crate) mod_scan: Option<std::sync::mpsc::Receiver<Result<Vec<ModEntry>, String>>>,
     /// The drum machines' own kits (this fork's KIT menu, kit_menu.rs).
     pub(crate) machine_kit: [Option<orb_cli::mods::Kit>; 2],
     /// The drum machines' sounds' mixes as the song had them last (a change is an edit).
@@ -385,6 +389,9 @@ pub struct App {
     /// It takes the songs the system asks to open (os_open.rs): the app main.rs runs, not a
     /// test's.
     pub open_asked_songs: bool,
+    /// Whether a frame was drawn (the window shows after the first): those songs wait for it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) window_shown: bool,
     /// The pattern Copy or Cut took last (`pattern_clip.rs`).
     pub(crate) pattern_clip: Option<crate::pattern_clip::PatternClip>,
     /// Its text, for the system clipboard at the end of the frame.
@@ -458,6 +465,8 @@ impl App {
             zoom_scroll: 0.0,
             zoom_side: false,
             mod_list: None,
+            scan_mods_aside: false,
+            mod_scan: None,
             machine_kit: [None, None],
             voice_mix_seen: Default::default(),
             demo_cache: None,
@@ -492,6 +501,8 @@ impl App {
             notes: None,
             notes_look: Default::default(),
             open_asked_songs: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            window_shown: false,
             clip_text: None,
             audition_tables: None,
             heard_early: false,
@@ -967,6 +978,7 @@ impl App {
     /// Draws the whole panel in the free area of `ui` and handles the input.
     pub fn show(&mut self, ui: &mut Ui) {
         self.check_audio();
+        self.take_mod_scan();
         // The theme is always dark (task-127): the colors of the windows assume it. Set on
         // every frame, so a system theme that changes at run time cannot switch it back.
         if ui.ctx().options(|o| o.theme_preference) != egui::ThemePreference::Dark {

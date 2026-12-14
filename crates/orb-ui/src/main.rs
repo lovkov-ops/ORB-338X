@@ -360,6 +360,7 @@ fn main() -> eframe::Result {
             app.audio_health = audio_health;
             app.menu = true;
             app.open_asked_songs = true;
+            app.scan_mods_aside = true;
             app.enable_logo_anim();
             app.settings = Settings::load();
             // this fork: a newer release offered (update.rs); not in a screenshot

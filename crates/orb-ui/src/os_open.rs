@@ -21,6 +21,13 @@ pub fn set_context(ctx: &egui::Context) {
     let _ = CONTEXT.set(ctx.clone());
 }
 
+/// Asks the app for a frame (from any thread).
+pub fn wake() {
+    if let Some(ctx) = CONTEXT.get() {
+        ctx.request_repaint();
+    }
+}
+
 /// A song the system asks to open.
 pub fn push(path: PathBuf) {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(path);

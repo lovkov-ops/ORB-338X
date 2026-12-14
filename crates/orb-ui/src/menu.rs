@@ -37,6 +37,7 @@ use crate::document::{self, Document};
 use crate::keys::KeyMode;
 use crate::palette::INK_DIM;
 use crate::session;
+use crate::settings::Settings;
 use crate::shortcuts;
 use crate::update::edition;
 
@@ -202,16 +203,69 @@ pub struct Job {
     path: PathBuf,
 }
 
+/// [`App::mod_opts`] of the settings.
+fn mod_opts(settings: &Settings) -> ModOpts {
+    ModOpts {
+        mod_dir: settings.mods_dir.clone().filter(|d| orb_fs::is_dir(d)),
+        ..ModOpts::default()
+    }
+}
+
+/// [`App::list_mods`] with the settings.
+fn list_mods(settings: &Settings) -> Result<Vec<ModEntry>, String> {
+    let dir = match mod_opts(settings).mod_dir() {
+        Ok(Some(d)) => d,
+        Ok(None) => return Ok(Vec::new()),
+        Err(orb_cli::Fail(_, m)) => return Err(m),
+    };
+    let found = mods::scan(&dir).map_err(|orb_cli::Fail(_, m)| m)?;
+    let mut groups: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    for (path, name) in found {
+        let Some(name) = name else { continue };
+        match groups.iter_mut().find(|(n, _)| mods::names_match(n, &name)) {
+            Some((_, files)) => files.push(path),
+            None => groups.push((name, vec![path])),
+        }
+    }
+    // by name, then by the owner's path as the last tie-break (it never fires, because
+    // entries with equal names merged above, but it makes the order total)
+    groups.sort_by(|(a, fa), (b, fb)| mod_name_order(a, b).then_with(|| fa[0].cmp(&fb[0])));
+    Ok(groups
+        .into_iter()
+        .map(|(name, files)| {
+            let variants = if files.len() < 2 {
+                Vec::new()
+            } else {
+                files
+                    .iter()
+                    .map(|p| ModVariant {
+                        path: p.clone(),
+                        version: session::mod_info(p)
+                            .ok()
+                            .and_then(|i| i.version)
+                            .map(|v| crate::mod_info::format_version(Some(v)))
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            };
+            let mut e = ModEntry {
+                path: files[0].clone(),
+                name,
+                variants,
+            };
+            e.resolve(settings.preferred_mod(&e.name));
+            e
+        })
+        .collect())
+}
+
 impl App {
     // ---- the Mods folder ----------------------------------------------------------------
 
     /// The options `mods::resolve` and the Mods menu look for mods with: the settings' Mods
     /// folder first, then `ORB_MOD_DIR` and the default places (`ModOpts::mod_dir`).
     pub fn mod_opts(&self) -> ModOpts {
-        ModOpts {
-            mod_dir: self.settings.mods_dir.clone().filter(|d| orb_fs::is_dir(d)),
-            ..ModOpts::default()
-        }
+        mod_opts(&self.settings)
     }
 
     /// The mods of the Mods folder, one entry per INFO name (ASCII case ignored), ordered by
@@ -220,50 +274,7 @@ impl App {
     /// in byte order of the file names, and the first of them owns the name (docs/rbm.md 11.3,
     /// task-151).
     pub fn list_mods(&self) -> Result<Vec<ModEntry>, String> {
-        let dir = match self.mod_opts().mod_dir() {
-            Ok(Some(d)) => d,
-            Ok(None) => return Ok(Vec::new()),
-            Err(orb_cli::Fail(_, m)) => return Err(m),
-        };
-        let found = mods::scan(&dir).map_err(|orb_cli::Fail(_, m)| m)?;
-        let mut groups: Vec<(String, Vec<PathBuf>)> = Vec::new();
-        for (path, name) in found {
-            let Some(name) = name else { continue };
-            match groups.iter_mut().find(|(n, _)| mods::names_match(n, &name)) {
-                Some((_, files)) => files.push(path),
-                None => groups.push((name, vec![path])),
-            }
-        }
-        // by name, then by the owner's path as the last tie-break (it never fires, because
-        // entries with equal names merged above, but it makes the order total)
-        groups.sort_by(|(a, fa), (b, fb)| mod_name_order(a, b).then_with(|| fa[0].cmp(&fb[0])));
-        Ok(groups
-            .into_iter()
-            .map(|(name, files)| {
-                let variants = if files.len() < 2 {
-                    Vec::new()
-                } else {
-                    files
-                        .iter()
-                        .map(|p| ModVariant {
-                            path: p.clone(),
-                            version: session::mod_info(p)
-                                .ok()
-                                .and_then(|i| i.version)
-                                .map(|v| crate::mod_info::format_version(Some(v)))
-                                .unwrap_or_default(),
-                        })
-                        .collect()
-                };
-                let mut e = ModEntry {
-                    path: files[0].clone(),
-                    name,
-                    variants,
-                };
-                e.resolve(self.settings.preferred_mod(&e.name));
-                e
-            })
-            .collect())
+        list_mods(&self.settings)
     }
 
     /// The variant of `entry` the preference names, when it is set and its file is there.
@@ -321,9 +332,42 @@ impl App {
     /// changes. The caches that depend on the folder's files go with it: the demo answer of
     /// the current mod and the splash picture of the mod window.
     pub fn refresh_mods(&mut self) {
-        self.mod_list = Some(self.list_mods());
+        let list = self.list_mods();
+        self.mods_read(list);
+    }
+
+    fn mods_read(&mut self, list: Result<Vec<ModEntry>, String>) {
+        self.mod_list = Some(list);
+        self.mod_scan = None;
         self.demo_cache = None;
         self.splash = None;
+    }
+
+    /// This fork: the start's [`App::refresh_mods`] on a thread ([`App::scan_mods_aside`]). The
+    /// Mods folder is in Documents, and the first time a version of the app reads that, macOS
+    /// asks the user and holds the read until the answer: read here, there would be no window
+    /// until then. The Mods menu has no mods before [`App::take_mod_scan`] gets them.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn scan_mods(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let settings = self.settings.clone();
+        let spawned = std::thread::Builder::new()
+            .name("mods".into())
+            .spawn(move || {
+                let _ = tx.send(list_mods(&settings));
+                crate::os_open::wake();
+            });
+        match spawned {
+            Ok(_) => self.mod_scan = Some(rx),
+            Err(_) => self.refresh_mods(),
+        }
+    }
+
+    /// Takes the list of the start's scan once it is there (each frame).
+    pub fn take_mod_scan(&mut self) {
+        if let Some(Ok(list)) = self.mod_scan.as_ref().map(|rx| rx.try_recv()) {
+            self.mods_read(list);
+        }
     }
 
     /// Mods > Refresh List: [`App::refresh_mods`], then the result on the status line, as the
@@ -451,10 +495,17 @@ impl App {
 
     /// The songs the system asked to open (os_open.rs: the Finder, a second start on Windows and
     /// Linux): the last of them, as File > Open opens it. They wait while a question, the file
-    /// browser or the format question is open.
+    /// browser or the format question is open, and for the window's first frame: macOS may hold
+    /// the reading of Documents until the user allows it ([`App::start`]), and the window shows
+    /// after its first frame.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_asked(&mut self) {
         if !self.open_asked_songs || self.prompting() || self.browsing() || self.format_prompt {
+            return;
+        }
+        if !self.window_shown {
+            self.window_shown = true;
+            crate::os_open::wake();
             return;
         }
         if let Some(path) = crate::os_open::take().pop() {
@@ -629,6 +680,13 @@ impl App {
     /// (`sub_40A50D` -> `sub_40A581` -> `sub_426CA8`, `sub_426C67` at 0x426D48) when the
     /// preference is on.
     pub fn start(&mut self, song: Option<(PathBuf, session::Opened)>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.scan_mods_aside {
+            self.scan_mods();
+        } else {
+            self.refresh_mods();
+        }
+        #[cfg(target_arch = "wasm32")]
         self.refresh_mods();
         match song {
             Some((path, opened)) => self.adopt(&path, opened),

@@ -57,3 +57,26 @@ fn list_mods_orders_the_entries_by_folded_name_lowercase_first() {
         [dir.path().join("i.rbm"), dir.path().join("j.rbm")]
     );
 }
+
+/// This fork: the app main.rs runs reads the Mods folder on a thread at its start (macOS may
+/// hold that read until the user allows it, and the window must not wait for that).
+#[test]
+fn the_start_does_not_wait_for_the_mods_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rbm"), empty_mod("One")).unwrap();
+    let mut app = App::new(Panel::new(), None);
+    app.settings.mods_dir = Some(dir.path().to_path_buf());
+    app.scan_mods_aside = true;
+    app.start(None);
+    assert!(app.mods().is_none());
+    for _ in 0..500 {
+        app.take_mod_scan();
+        if app.mods().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let list = app.mods().expect("the list came").as_ref().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "One");
+}
