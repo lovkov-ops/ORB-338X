@@ -81,7 +81,12 @@ const NOTES: &str = "notes";
 /// The step a drag of the arranger's marked cells edits.
 const CELLS: &str = "arranger.cells";
 /// The steps a drag on GLTCH's steps or a turn of its SIZE knob edits.
-const GLITCH: [&str; 2] = ["glitch.steps", "glitch.size"];
+const GLITCH: [&str; 4] = [
+    "glitch.steps",
+    "glitch.size",
+    "glitch_b.steps",
+    "glitch_b.size",
+];
 
 impl History {
     pub fn can_undo(&self) -> bool {

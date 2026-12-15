@@ -25,7 +25,7 @@ use crate::lfo;
 use crate::random::{MOVES, PARAMS};
 use crate::scale::{KEYS, SCALES, ScaleKeys};
 use orb_engine::frame::voices::{self, VoiceMix};
-use orb_engine::glitch::{Cell, Glitch, SIZES};
+use orb_engine::glitch::{COUNT as GLITCHES, Cell, Glitch, SIZES};
 use orb_engine::seq::top_value;
 use orb_engine::song::Device;
 use orb_engine::{step_fx, step_own};
@@ -65,8 +65,12 @@ pub struct GenState {
     pub flip: [bool; 2],
     pub voice_mix: [VoiceMix; 2],
     pub kits: [Option<String>; 2],
-    /// GLTCH's settings and steps (this fork).
-    pub glitch: Glitch,
+    /// The GLTCHes' settings (the pattern-mode values) and steps (this fork).
+    pub glitch: [Glitch; GLITCHES],
+    /// The song-mode events of their settings, the delay's controllers
+    /// (`orb_engine::glitch::ctrl`), `(tick, value)`: a controller's when it has any, in
+    /// controller order.
+    pub glitch_track: Vec<(u8, Vec<(i32, u8)>)>,
     /// The 808's and the 909's sounds' SOLO and MUTE lamps (this fork), by instrument index
     /// (1 BD .. 11).
     pub drum_solo: [[bool; 12]; 2],
@@ -321,8 +325,15 @@ pub fn encode(state: &GenState) -> Vec<u8> {
             }
         }
     }
-    if state.glitch != Glitch::default() {
-        lines.extend(glitch_lines(&state.glitch));
+    for (i, g) in state.glitch.iter().enumerate() {
+        if *g != Glitch::default() {
+            lines.extend(glitch_lines(i, g));
+        }
+    }
+    for (ctrl, track) in &state.glitch_track {
+        if let Some(id) = glitch_ctrl_id(*ctrl) {
+            lines.push(format!("{id}.track={}", track_text(track)));
+        }
     }
     for ((d, ctrl), lane) in &state.lanes {
         let key = format!("{LANE}{d}.{ctrl}");
@@ -338,8 +349,23 @@ pub fn encode(state: &GenState) -> Vec<u8> {
     body
 }
 
-/// GLTCH's lines: its switches and knobs, then its steps, `sixteenth:length:size,...`.
-fn glitch_lines(g: &Glitch) -> Vec<String> {
+/// The panel's id of a GLTCH controller of the delay's (`glitch.gate`, `mixer2.glitch_b`).
+fn glitch_ctrl_id(ctrl: u8) -> Option<String> {
+    use crate::glitch_ui::{id, send_id};
+    use orb_engine::glitch::{GATE, LONG, ON, SEND};
+    let (i, p) = orb_engine::glitch::of_ctrl(ctrl)?;
+    Some(match p {
+        ON => id(i, "on"),
+        LONG => id(i, "long"),
+        GATE => id(i, "gate"),
+        _ if p >= SEND => send_id(i, (p - SEND) as usize),
+        _ => id(i, "stutter"),
+    })
+}
+
+/// GLTCH `i`'s lines: its switches and knobs, then its steps, `sixteenth:length:size,...`.
+fn glitch_lines(i: usize, g: &Glitch) -> Vec<String> {
+    use crate::glitch_ui::{id, send_id};
     let cells = g.cells.iter().enumerate().filter(|(_, c)| c.len > 0);
     let cells: Vec<String> = cells
         .map(|(at, c)| {
@@ -348,29 +374,30 @@ fn glitch_lines(g: &Glitch) -> Vec<String> {
         })
         .collect();
     let mut lines = vec![
-        format!("glitch.on={}", g.on as u8),
-        format!("glitch.stutter={}", g.stutter as u8),
-        format!("glitch.long={}", g.long as u8),
-        format!("glitch.gate={}", g.gate),
+        format!("{}={}", id(i, "on"), g.on as u8),
+        format!("{}={}", id(i, "stutter"), g.stutter as u8),
+        format!("{}={}", id(i, "long"), g.long as u8),
+        format!("{}={}", id(i, "gate"), g.gate),
     ];
-    lines.extend((0..4).map(|c| format!("mixer{}.glitch={}", c + 1, g.send[c])));
-    lines.push(format!("glitch.steps={}", cells.join(",")));
+    lines.extend((0..4).map(|c| format!("{}={}", send_id(i, c), g.send[c])));
+    lines.push(format!("{}={}", id(i, "steps"), cells.join(",")));
     lines
 }
 
-/// What [`glitch_lines`] wrote; a setting not there is a new song's.
-fn glitch_of<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Glitch {
+/// What [`glitch_lines`] wrote of GLTCH `i`; a setting not there is a new song's.
+fn glitch_of<'a>(i: usize, get: impl Fn(&str) -> Option<&'a str>) -> Glitch {
+    use crate::glitch_ui::{id, send_id};
     let mut g = Glitch::default();
     let flag = |key: &str, new: bool| get(key).map_or(new, |v| v == "1");
     let knob = |key: &str, new: u8| get(key).and_then(|v| v.parse().ok()).unwrap_or(new);
-    g.on = flag("glitch.on", g.on);
-    g.stutter = flag("glitch.stutter", g.stutter);
-    g.long = flag("glitch.long", g.long);
-    g.gate = knob("glitch.gate", g.gate);
+    g.on = flag(&id(i, "on"), g.on);
+    g.stutter = flag(&id(i, "stutter"), g.stutter);
+    g.long = flag(&id(i, "long"), g.long);
+    g.gate = knob(&id(i, "gate"), g.gate);
     for c in 0..4 {
-        g.send[c] = knob(&format!("mixer{}.glitch", c + 1), g.send[c]);
+        g.send[c] = knob(&send_id(i, c), g.send[c]);
     }
-    for e in get("glitch.steps").unwrap_or("").split(',') {
+    for e in get(&id(i, "steps")).unwrap_or("").split(',') {
         let f: Vec<&str> = e.split(':').map(str::trim).collect();
         if let [at, len, size] = f[..]
             && let Some(cell) = at.parse().ok().and_then(|at: usize| g.cells.get_mut(at))
@@ -551,7 +578,19 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
             .filter(|v| !v.is_empty())
             .map(String::from);
     }
-    state.glitch = glitch_of(get);
+    state.glitch = std::array::from_fn(|i| glitch_of(i, get));
+    for i in 0..GLITCHES {
+        for p in 0..orb_engine::glitch::PARAMS {
+            let ctrl = orb_engine::glitch::ctrl(i, p);
+            let track = glitch_ctrl_id(ctrl)
+                .and_then(|id| get(&format!("{id}.track")))
+                .map(|t| track_of(t, orb_engine::glitch::value_of(p, 127)))
+                .unwrap_or_default();
+            if !track.is_empty() {
+                state.glitch_track.push((ctrl, track));
+            }
+        }
+    }
     for (k, dev) in DRUMS.into_iter().enumerate() {
         for p in 0..32 {
             let text = get(&format!("{dev}.own{p}")).unwrap_or("");
@@ -817,7 +856,21 @@ impl App {
             lfo,
             flip: [self.panel.flipped(0), self.panel.flipped(1)],
             voice_mix: [self.panel.voice_mix(0), self.panel.voice_mix(1)],
-            glitch: self.panel.glitch(),
+            // the settings as a save keeps the delay's: in song mode the pattern-mode copy, else
+            // the panel's
+            glitch: std::array::from_fn(|i| {
+                let mut g = self.panel.glitch(i);
+                let saved = self.link.as_ref().and_then(|l| l.song_mode_blocks());
+                if let Some(b) = saved {
+                    g.set_settings(&b.glitch[i]);
+                }
+                g
+            }),
+            glitch_track: self
+                .link
+                .as_ref()
+                .map(|l| crate::document::glitch_events(l.loaded_tracks()))
+                .unwrap_or_default(),
             drum_solo: self.panel.drum_solo,
             drum_mute: self.panel.drum_mute,
             step_own: std::array::from_fn(|k| {
@@ -1009,11 +1062,21 @@ impl App {
                 };
                 link.send_fork_track(Device::Mixer, g, v, track);
             }
+            // the GLTCHes (this fork): their settings and steps, and their settings' events
+            for (i, &g) in state.glitch.iter().enumerate() {
+                link.send_glitch(i, g);
+            }
+            for (ctrl, track) in &state.glitch_track {
+                let (i, p) = orb_engine::glitch::of_ctrl(*ctrl).unwrap_or_default();
+                let v = state.glitch[i].settings()[p as usize];
+                link.send_fork_track(Device::Delay, *ctrl, v, track);
+            }
             // the automation, over these tracks
             link.load_lanes(&state.lanes);
         }
-        // GLTCH (this fork)
-        self.panel.put_glitch(&state.glitch);
+        for (i, g) in state.glitch.iter().enumerate() {
+            self.panel.put_glitch(i, g);
+        }
         // the drum machines' FLIP faces (this fork) and their own kits
         self.voice_mix_seen = state.voice_mix;
         for (k, sec) in crate::model::FLIP_FACES.into_iter().enumerate() {
@@ -1107,12 +1170,19 @@ mod tests {
         st.voice_mix[0].lamps[2] = 0b0101;
         st.voice_mix[1].pan[1] = 127;
         st.kits[1] = Some("PBE2".into());
-        st.glitch.stutter = true;
-        st.glitch.long = true;
-        st.glitch.gate = 100;
-        st.glitch.send = [0, 127, 5, 0];
-        st.glitch.cells[0] = Cell { len: 4, size: 8 };
-        st.glitch.cells[14] = Cell { len: 6, size: 12 };
+        st.glitch[0].stutter = true;
+        st.glitch[0].long = true;
+        st.glitch[0].gate = 100;
+        st.glitch[0].send = [0, 127, 5, 0];
+        st.glitch[0].cells[0] = Cell { len: 4, size: 8 };
+        st.glitch[0].cells[14] = Cell { len: 6, size: 12 };
+        st.glitch[1].on = false;
+        st.glitch[1].cells[3] = Cell { len: 2, size: 0 };
+        st.glitch_track = vec![
+            (orb_engine::glitch::ctrl(0, 3), vec![(0, 100), (384, 7)]),
+            (orb_engine::glitch::ctrl(1, 0), vec![(0, 0), (768, 1)]),
+            (orb_engine::glitch::ctrl(1, 6), vec![(96, 127)]),
+        ];
         st.sub = [0, 90];
         st.sub_track[1] = vec![(0, 40), (984, 110), (1008, 40)];
         st.limit = [1, 70];
@@ -1184,6 +1254,16 @@ mod tests {
         assert!(text.contains("glitch.on=1\nglitch.stutter=1\nglitch.long=1\nglitch.gate=100\n"));
         assert!(text.contains("mixer2.glitch=127\n"));
         assert!(text.contains("glitch.steps=0:4:1/4,14:6:RND\n"));
+        // (this fork) the second one, and the settings' events
+        assert!(text.contains("glitch_b.on=0\nglitch_b.stutter=0\n"));
+        assert!(text.contains("mixer3.glitch_b=0\n"));
+        assert!(text.contains("glitch_b.steps=3:2:1/128\n"));
+        assert!(text.contains("glitch.gate.track=0:100,384:7\n"));
+        assert!(text.contains("glitch_b.on.track=0:0,768:1\nmixer3.glitch_b.track=96:127\n"));
+        // a switch's events are 0 or 1
+        let on = text.replace("glitch_b.on.track=0:0,768:1", "glitch_b.on.track=0:0,768:9");
+        let back = decode(on.as_bytes()).unwrap().glitch_track;
+        assert_eq!(back[1].1, [(0, 0), (768, 1)]);
         let new = String::from_utf8(encode(&GenState::default())).unwrap();
         assert!(!new.contains("glitch"));
         // (this fork) the sub-oscillators

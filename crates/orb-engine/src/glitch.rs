@@ -1,6 +1,6 @@
-//! This fork (not the original): GLTCH, an effect of one slot that cuts the channels' sound in
-//! time with the tempo. It has steps of its own ([`Glitch::cells`]), 16 (a bar) or 32 (two), as
-//! long as 1 to 16 sixteenths, each with a size ([`SIZES`]).
+//! This fork (not the original): GLTCH, an effect of a slot (two slots can hold one each) that
+//! cuts the channels' sound in time with the tempo. It has steps of its own ([`Glitch::cells`]), 16
+//! (a bar) or 32 (two), as long as 1 to 16 sixteenths, each with a size ([`SIZES`]).
 //!
 //! While a step plays, as the Repeater it plays the step's first `size` of the sound over and
 //! over; as the Stutter the sound goes on, switched on and off at each `size`. GATE is how much
@@ -9,6 +9,10 @@
 //! Each channel goes through it as an insert, as much as its knob says, after the DIST and the
 //! PCF and before the channel's compressor and EQ, so the sends take the cut sound. A step
 //! starts in the block its sixteenth does (shuffled as the patterns are), as the notes do.
+//!
+//! Its switches and knobs ([`Glitch::settings`]) are controllers a song can move: the mixer has
+//! no numbers left, so they are the delay's, [`ctrl`] (no `.rbs` song carries them, an `.rbsx`
+//! does). The steps are no controller: [`crate::frame::Engine::glitch_steps`].
 
 use crate::frame::{BLOCK, Block};
 
@@ -53,6 +57,38 @@ pub fn fitting(size: u8, room: u8) -> u8 {
         return size;
     }
     (0..size).rev().find(|&s| min_len(s) <= room).unwrap_or(0)
+}
+
+/// The GLTCHes a song has at most (two slots).
+pub const COUNT: usize = 2;
+/// A GLTCH's controllers: ON, the Stutter, 32, GATE, and each channel's knob (`SEND + c`).
+pub const ON: u8 = 0;
+pub const STUTTER: u8 = 1;
+pub const LONG: u8 = 2;
+pub const GATE: u8 = 3;
+pub const SEND: u8 = 4;
+pub const PARAMS: u8 = 8;
+/// The delay's first controller of them (its own are 0..=4).
+pub const CTRL: u8 = 64;
+
+/// The delay's controller of GLTCH `i`'s (0, 1) setting `p`.
+pub const fn ctrl(i: usize, p: u8) -> u8 {
+    CTRL + PARAMS * i as u8 + p
+}
+
+/// Which GLTCH's setting the delay's controller `ctrl` is, `(i, p)`.
+pub fn of_ctrl(ctrl: u8) -> Option<(usize, u8)> {
+    let k = ctrl.checked_sub(CTRL)?;
+    ((k as usize) < COUNT * PARAMS as usize).then_some(((k / PARAMS) as usize, k % PARAMS))
+}
+
+/// A controller's value as a setting has it: the switches 0 or 1, the knobs 0..=127.
+pub fn value_of(p: u8, value: u8) -> u8 {
+    if p < GATE {
+        (value != 0).into()
+    } else {
+        value.min(127)
+    }
 }
 
 /// A step: its length in sixteenths (0: none starts here) and its size.
@@ -179,6 +215,21 @@ impl Glitch {
             free = at + c.len as usize;
         }
         self
+    }
+
+    /// The settings by controller ([`ON`]..[`PARAMS`]).
+    pub fn settings(&self) -> [u8; PARAMS as usize] {
+        let s = &self.send;
+        let (on, stutter, long) = (self.on.into(), self.stutter.into(), self.long.into());
+        [on, stutter, long, self.gate, s[0], s[1], s[2], s[3]]
+    }
+
+    /// The settings of [`Glitch::settings`]' values.
+    pub fn set_settings(&mut self, v: &[u8; PARAMS as usize]) {
+        let v: [u8; PARAMS as usize] = std::array::from_fn(|p| value_of(p as u8, v[p]));
+        (self.on, self.stutter, self.long) = (v[0] != 0, v[1] != 0, v[2] != 0);
+        self.gate = v[3];
+        self.send.copy_from_slice(&v[4..]);
     }
 
     /// The message of the panel: the settings, then the steps' lengths and sizes.

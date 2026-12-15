@@ -678,7 +678,7 @@ fn mixer(b: &mut Builder, c: usize) {
         b.knob(id, KNOB_SMALL, 36.0, 26.0, 0.0);
     }
     for id in [
-        "cho", "fla", "pha", "cho_b", "fla_b", "pha_b", "shift", "glitch",
+        "cho", "fla", "pha", "cho_b", "fla_b", "pha_b", "shift", "glitch", "glitch_b",
     ] {
         b.part(
             &format!("{id}_label"),
@@ -823,15 +823,18 @@ fn effects(b: &mut Builder) {
         }
     }
     shift(b);
-    glitch(b);
+    // GLTCH and (this fork) its second one
+    for sec in ["glitch", "glitch_b"] {
+        glitch(b, sec);
+    }
 }
 
 /// GLTCH's face (this fork, the user's drawing; cuts.rs puts its controls where the drawing has
 /// them), in the PCF's slot here: the steps' screen (the app draws the steps), the Repeater /
 /// Stutter switch, the 32 key and the pages' keys, the SIZE knob, whose label shows a step's
 /// size, and the GATE knob.
-fn glitch(b: &mut Builder) {
-    b.section("glitch", "bg_glitch", 526.0, 330.0);
+fn glitch(b: &mut Builder, sec: &str) {
+    b.section(sec, &format!("bg_{sec}"), 526.0, 330.0);
     b.part("on", "toggle", "power_14x14_on", 4.0, 4.0);
     b.part("meter", "meter", "meter_10x16_4", 69.0, 2.0);
     b.part("menu", "fxmenu", "hit_fx_title", 23.0, 2.0);

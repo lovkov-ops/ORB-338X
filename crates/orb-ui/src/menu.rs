@@ -974,6 +974,16 @@ impl App {
             // and the drum machines' FLIP faces
             song.voice_mix = g.voice_mix;
             song.glitch = g.glitch;
+            // and the GLTCHes' settings' events
+            for (ctrl, events) in &g.glitch_track {
+                let (i, p) = orb_engine::glitch::of_ctrl(*ctrl).unwrap_or_default();
+                song.fork_tracks.push(orb_engine::song::ForkTrack {
+                    device: orb_engine::song::Device::Delay,
+                    ctrl: *ctrl,
+                    value: g.glitch[i].settings()[p as usize],
+                    events: events.clone(),
+                });
+            }
             song.step_own = g.step_own;
             song.step_fx = g.step_fx;
             song

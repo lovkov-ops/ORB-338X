@@ -757,13 +757,15 @@ fn an_rbsx_keeps_the_303s_sidechain() {
 #[test]
 fn an_rbsx_keeps_the_glitch() {
     use orb_engine::frame::FX_GLITCH;
-    use orb_engine::glitch::{Cell, Glitch};
+    use orb_engine::glitch::{Cell, GATE, Glitch, ctrl};
+    use orb_engine::song::Device;
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::new();
     let plain = dir.path().join("plain.rbsx");
     h.app.command(Cmd::SaveAs);
     h.app.chosen(Mode::SaveSong, plain.clone());
     h.app.panel.put_slot(2, FX_GLITCH);
+    h.app.panel.put_slot(3, FX_GLITCH);
     let mut g = Glitch {
         on: false,
         stutter: true,
@@ -774,17 +776,37 @@ fn an_rbsx_keeps_the_glitch() {
     };
     g.cells[4] = Cell { len: 2, size: 5 };
     g.cells[20] = Cell { len: 12, size: 12 };
-    h.app.panel.put_glitch(&g);
+    let mut g2 = Glitch {
+        gate: 30,
+        send: [0, 0, 127, 0],
+        ..Default::default()
+    };
+    g2.cells[0] = Cell { len: 1, size: 1 };
+    // as a song gives them, and the second one's GATE moves in song mode
+    let gate = ctrl(1, GATE);
+    let track = [(0, 30), (768, 100)];
+    for (i, g) in [g, g2].into_iter().enumerate() {
+        h.app.panel.put_glitch(i, &g);
+        h.app.link.as_mut().unwrap().send_glitch(i, g);
+    }
+    h.app
+        .link
+        .as_mut()
+        .unwrap()
+        .send_fork_track(Device::Delay, gate, 30, &track);
+    h.calls(2);
     h.calls(2);
     let kept = h.app.gen_state();
-    assert_eq!(kept.glitch, g);
+    assert_eq!(kept.glitch, [g, g2]);
+    assert_eq!(kept.glitch_track, [(gate, track.to_vec())]);
     let out = dir.path().join("glitch.rbsx");
     h.app.command(Cmd::SaveAs);
     h.app.chosen(Mode::SaveSong, out.clone());
     assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
 
     let mut h2 = Harness::new();
-    for (path, want) in [(&out, g), (&plain, Glitch::default()), (&out, g)] {
+    let none = [Glitch::default(); 2];
+    for (path, want) in [(&out, [g, g2]), (&plain, none), (&out, [g, g2])] {
         h2.open(path);
         h2.calls(2);
         h2.calls(2);
@@ -793,4 +815,15 @@ fn an_rbsx_keeps_the_glitch() {
         assert!(!h2.app.doc.modified, "opening is no edit");
     }
     assert_eq!(h2.app.gen_state(), kept);
+    // a plain .rbs has none of it
+    let rbs = dir.path().join("glitch.rbs");
+    h2.app.command(Cmd::SaveAs);
+    h2.app.chosen(Mode::SaveSong, rbs.clone());
+    let song = rbs::Song::parse(&std::fs::read(&rbs).unwrap()).unwrap();
+    assert!(
+        song.tracks[Device::Delay as usize]
+            .events
+            .iter()
+            .all(|e| e.ctrl < 64)
+    );
 }

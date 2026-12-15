@@ -151,8 +151,13 @@ impl Engine {
     /// 808 30, 909 31). Then the record hook for the controllers [`hooks`] names. The mixer has
     /// no such message (its are [`Engine::mixer_global`] and [`Engine::mixer_channel`]).
     pub fn device_param(&mut self, d: Device, ctrl: u8, value: u8) {
-        if matches!(d, Device::Tb303_1 | Device::Tb303_2) && ctrl == crate::tb303::SUB {
-            self.fork_start(d, crate::tb303::SUB);
+        let fork = match d {
+            Device::Tb303_1 | Device::Tb303_2 => ctrl == crate::tb303::SUB,
+            Device::Delay => crate::glitch::of_ctrl(ctrl).is_some(),
+            _ => false,
+        };
+        if fork {
+            self.fork_start(d, ctrl);
         }
         if d != Device::Mixer {
             self.frame.devices.device_mut(d).param_message(ctrl, value);
@@ -270,9 +275,27 @@ impl Engine {
         }
     }
 
-    /// This fork ([`crate::glitch`], not a message of the original): GLTCH's settings.
-    pub fn glitch(&mut self, g: crate::glitch::Glitch) {
-        self.frame.glitch = g.valid();
+    /// This fork ([`crate::glitch`], not a message of the original): GLTCH `i`'s (0, 1) settings
+    /// and steps as a song keeps them: its controllers' values, live and in the pattern-mode
+    /// copy (no track events), and its steps.
+    pub fn glitch(&mut self, i: usize, g: crate::glitch::Glitch) {
+        let Some(f) = self.frame.glitch.get_mut(i) else {
+            return;
+        };
+        *f = g.valid();
+        for (p, v) in g.settings().into_iter().enumerate() {
+            let ctrl = crate::glitch::ctrl(i, p as u8);
+            self.frame.devices.delay.fork_set(ctrl, v);
+        }
+    }
+
+    /// This fork (not a message of the original): GLTCH `i`'s steps (its settings are
+    /// controllers, [`Engine::device_param`]).
+    pub fn glitch_steps(&mut self, i: usize, cells: &[crate::glitch::Cell; crate::glitch::STEPS]) {
+        if let Some(f) = self.frame.glitch.get_mut(i) {
+            f.cells = *cells;
+            *f = f.valid();
+        }
     }
 
     /// Mixer msg 145 `{id, v}` (0x10015900, sender `sub_4131BC`): id 0 the live master

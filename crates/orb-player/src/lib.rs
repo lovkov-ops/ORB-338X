@@ -165,27 +165,45 @@ pub enum Command {
     /// [`Command::MixerGlobal`] ids 1 and 2, [`Command::MixerChannel`] fields 1..4). The pattern
     /// (controller 1) and the on/off switch (0) of a 303, 808 or 909 are latched by the device
     /// at the next bar line.
-    Param { device: Device, ctrl: u8, value: u8 },
+    Param {
+        device: Device,
+        ctrl: u8,
+        value: u8,
+    },
     /// The mixer's master level (msg 145 `{0,v}`), not a controller.
     Master(u8),
     /// A mixer channel's on/off (mute) switch (msg 147 `{c,0,v}`), not a controller.
-    ChannelEnabled { channel: u8, on: bool },
+    ChannelEnabled {
+        channel: u8,
+        on: bool,
+    },
     /// A device's whole data block (song msg 41, [`Song::device_payload`]): the parameters and
     /// the patterns. It goes into the pattern-mode copy, and live only in pattern mode (so in
     /// pattern mode it also resets the live parameters to the block's: a pattern edit goes as
     /// one of the pattern commands below).
-    DeviceData { device: Device, payload: Box<[u8]> },
+    DeviceData {
+        device: Device,
+        payload: Box<[u8]>,
+    },
     /// The panel's knob or switch message `{ctrl, v}` of a 303, 808, 909 or effect
     /// ([`Engine::device_param`]: 303 msg 41 sub 40, 808 57, 909 74, delay 84, dist 92,
     /// compressor 102, PCF 114). The same as [`Command::Param`] for the controllers slot 11
     /// takes, plus the device's one extra live byte. Ignored for the mixer.
-    DeviceParam { device: Device, ctrl: u8, value: u8 },
+    DeviceParam {
+        device: Device,
+        ctrl: u8,
+        value: u8,
+    },
     /// This fork (not a message of the original): the pans and effects switches of the 808's
     /// or the 909's sounds ([`Engine::voice_mix`]).
-    VoiceMix { device: Device, mix: VoiceMix },
-    /// This fork (not a message of the original): GLTCH's settings and steps
-    /// ([`Engine::glitch`]).
-    Glitch(orb_engine::glitch::Glitch),
+    VoiceMix {
+        device: Device,
+        mix: VoiceMix,
+    },
+    /// This fork (not a message of the original): GLTCH `i`'s settings and steps as a song
+    /// keeps them ([`Engine::glitch`]), and its steps alone ([`Engine::glitch_steps`]).
+    Glitch(usize, orb_engine::glitch::Glitch),
+    GlitchSteps(usize, [orb_engine::glitch::Cell; orb_engine::glitch::STEPS]),
     /// This fork (not a message of the original): what a sound of a drum machine's step has of
     /// its own ([`Engine::step_own`]).
     StepOwn {
@@ -247,10 +265,17 @@ pub enum Command {
     SongEnd(i32),
     /// Mixer msg 145 `{id, v}` ([`Engine::mixer_global`]): 0 the master, 1 the compressor id,
     /// 2 the PCF id (this fork: 64 and 65 the master's limiter).
-    MixerGlobal { id: u8, value: u8 },
+    MixerGlobal {
+        id: u8,
+        value: u8,
+    },
     /// Mixer msg 147 `{c, k, v}` ([`Engine::mixer_channel`]): channel c's field k, 0 enabled,
     /// 1 level, 2 pan, 3 delay send, 4 dist.
-    MixerChannel { channel: u8, field: u8, value: u8 },
+    MixerChannel {
+        channel: u8,
+        field: u8,
+        value: u8,
+    },
     /// A pattern's shuffle flag (field 0) or length (1) ([`Engine::pattern_field`]: 303 sub 42,
     /// 808 59, 909 76).
     PatternField {
@@ -446,14 +471,18 @@ pub struct Snapshot {
     pub meters_rvrb: [u8; 2],
     /// This fork: the pitch shifter's meter byte ([`orb_engine::frame::Frame::meters_shift`]).
     pub meters_shift: u8,
-    /// And GLTCH's ([`orb_engine::frame::Frame::meters_glitch`]).
-    pub meters_glitch: u8,
+    /// And the GLTCHes' ([`orb_engine::frame::Frame::meters_glitch`]).
+    pub meters_glitch: [u8; orb_engine::glitch::COUNT],
     /// The pattern each channel device plays (303 #1, 303 #2, 808, 909).
     pub patterns: [Option<u8>; 4],
     /// This fork: the 303s' sub-oscillator levels, live and as a save keeps them (the
     /// pattern-mode copy in song mode), as `live` and `saved`.
     pub sub: [u8; 2],
     pub saved_sub: [u8; 2],
+    /// This fork: the GLTCHes' settings, the delay's controllers ([`orb_engine::glitch::ctrl`]),
+    /// as `sub` and `saved_sub`.
+    pub glitch: [[u8; orb_engine::glitch::PARAMS as usize]; orb_engine::glitch::COUNT],
+    pub saved_glitch: [[u8; orb_engine::glitch::PARAMS as usize]; orb_engine::glitch::COUNT],
     /// Every device's live block, by device id (index 0, the mixer, is empty: see `mixer`).
     /// The playing step of the 303s, the 808 and the 909 is their byte 9, 29 and 30.
     pub live: [LiveBlock; 9],
@@ -811,7 +840,8 @@ impl Audio {
             } => self.target().device_param(device, ctrl, value),
             Command::MixerGlobal { id, value } => self.target().mixer_global(id, value),
             Command::VoiceMix { device, mix } => self.target().voice_mix(device, mix),
-            Command::Glitch(g) => self.target().glitch(g),
+            Command::Glitch(i, g) => self.target().glitch(i, g),
+            Command::GlitchSteps(i, cells) => self.target().glitch_steps(i, &cells),
             Command::StepOwn {
                 device,
                 pattern,
@@ -1035,6 +1065,18 @@ impl Audio {
                 dev.fork_param(sub)
             }
             .unwrap_or(0);
+        }
+        for (i, (live, saved)) in s.glitch.iter_mut().zip(&mut s.saved_glitch).enumerate() {
+            for p in 0..orb_engine::glitch::PARAMS {
+                let ctrl = orb_engine::glitch::ctrl(i, p);
+                live[p as usize] = d.delay.fork_param(ctrl).unwrap_or(0);
+                saved[p as usize] = if sm {
+                    d.delay.fork_pattern_param(ctrl)
+                } else {
+                    d.delay.fork_param(ctrl)
+                }
+                .unwrap_or(0);
+            }
         }
         s.faulted_calls = e.fault().map_or(0, |f| f.calls);
         s.output_errors = self.output_errors;

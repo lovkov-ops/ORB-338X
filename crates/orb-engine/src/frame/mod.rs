@@ -626,8 +626,9 @@ pub const FX_PHA: u8 = 6;
 pub const FX_COMP: u8 = 7;
 /// This fork: the pitch shifter, in one slot at most (the first that holds it is heard).
 pub const FX_SHIFT: u8 = 8;
-/// This fork: GLTCH ([`crate::glitch`]), in one slot at most. Its settings and the channels'
-/// knobs are no controllers (there are no numbers left): [`Frame::glitch`].
+/// This fork: GLTCH ([`crate::glitch`]), in two slots at most, each its own: its settings and the
+/// channels' knobs are the delay's controllers ([`crate::glitch::ctrl`]), its steps
+/// [`Frame::glitch`]'s.
 pub const FX_GLITCH: u8 = 9;
 /// This fork: the mixer's controllers of the second delay (the lower of two slots that hold
 /// the delay): `DELAY_B + p`, p the delay's controller 0..4 ([`crate::delay::ENABLED`]..).
@@ -1511,12 +1512,12 @@ pub struct Frame {
     shift_bus: Block,
     shift_gain: [f32; 4],
     pub meters_shift: u8,
-    /// This fork: GLTCH's settings, its steps' clock, each channel's memory while its knob is
-    /// up, its meter byte.
-    pub glitch: crate::glitch::Glitch,
-    glitch_clock: crate::glitch::Clock,
-    glitches: [crate::glitch::Channel; 4],
-    pub meters_glitch: u8,
+    /// This fork: each GLTCH's settings (the delay's controllers, as the last block took them)
+    /// and steps, its steps' clock, each channel's memory while its knob is up, its meter byte.
+    pub glitch: [crate::glitch::Glitch; crate::glitch::COUNT],
+    glitch_clock: [crate::glitch::Clock; crate::glitch::COUNT],
+    glitches: [[crate::glitch::Channel; 4]; crate::glitch::COUNT],
+    pub meters_glitch: [u8; crate::glitch::COUNT],
     /// This fork: the second delay (two slots hold the delay), with its own line, and the
     /// controllers it was last given; its send bus, and each channel's send gain into it.
     delay_b: Option<Box<crate::delay::Delay>>,
@@ -1616,7 +1617,7 @@ impl Frame {
             glitch: Default::default(),
             glitch_clock: Default::default(),
             glitches: Default::default(),
-            meters_glitch: 0,
+            meters_glitch: [0; crate::glitch::COUNT],
             delay_b: None,
             delay_b_set: [0; 5],
             send_b: [GUARD; BLOCK],
@@ -1964,9 +1965,11 @@ impl Frame {
             self.shift_bus = [0.0; BLOCK];
             self.meters_shift = 0;
         }
-        // and GLTCH's meter
-        let peaks = self.glitches.iter_mut().map(|g| g.peak());
-        self.meters_glitch = meter_byte(peaks.fold(0.0, f64::max).min(1.0), false);
+        // and the GLTCHes' meters
+        for (m, g) in self.meters_glitch.iter_mut().zip(&mut self.glitches) {
+            let peaks = g.iter_mut().map(|g| g.peak());
+            *m = meter_byte(peaks.fold(0.0, f64::max).min(1.0), false);
+        }
         // 0x100130D7: 2 * T[master] + 1e-6
         self.state.master_target =
             st(MASTER_SCALE as f64 * t[p.master as usize] as f64 + OFFSET as f64);
@@ -2050,14 +2053,24 @@ impl Frame {
             stack_word: None,
         };
         let splits = self.splits();
-        // this fork: GLTCH's step in this block (glitch.rs), and the slot that holds it
-        let glitch_slot = slot_of(&self.devices.mixer.live.slots, FX_GLITCH, 0);
-        let cut = {
+        // this fork: the GLTCHes' settings (the delay's controllers), the slots that hold them
+        // (the first one the lower) and their steps in this block (glitch.rs)
+        let glitch_slots: [Option<usize>; crate::glitch::COUNT] =
+            std::array::from_fn(|i| slot_of(&self.devices.mixer.live.slots, FX_GLITCH, i));
+        for (i, g) in self.glitch.iter_mut().enumerate() {
+            let was = g.settings();
+            let delay = &self.devices.delay;
+            let p = |p: usize| crate::glitch::ctrl(i, p as u8);
+            g.set_settings(&std::array::from_fn(|k| {
+                delay.fork_param(p(k)).unwrap_or(was[k])
+            }));
+        }
+        let cuts: [crate::glitch::Now; crate::glitch::COUNT] = std::array::from_fn(|i| {
             let g = &self.seq.globals;
-            let plays = g.play != 0 && glitch_slot.is_some();
+            let plays = g.play != 0 && glitch_slots[i].is_some();
             let tick = plays.then(|| crate::seq::shuffled(ctx.tick, g.shuffle));
-            self.glitch_clock.block(&self.glitch, tick, g.tempo)
-        };
+            self.glitch_clock[i].block(&self.glitch[i], tick, g.tempo)
+        });
         let bus = &mut self.bus;
         // this fork: the split drum machines' buses (voices.rs), kept across the channels
         let mut split = voices::SplitBuses::new();
@@ -2148,19 +2161,25 @@ impl Frame {
                 .filter(|&(_, fx)| fx != FX_COMP)
                 .map(|(s, fx)| (Some(s), fx))
                 .chain((!split_now).then_some((None, FX_COMP)));
-            // this fork: GLTCH after the slots' inserts, before the compressor: as much as the
-            // channel's knob says, of a 303 what its slot's lamp lets through
-            let glitch = &mut self.glitches[c];
-            let amounts = glitch_slot.and_then(|_| glitch.amounts(self.glitch.send[c]));
+            // this fork: the GLTCHes after the slots' inserts, before the compressor, the first
+            // one first: as much as the channel's knob says, of a 303 what its slot's lamp lets
+            // through
+            let mut glitch = self.glitches.each_mut().map(|g| &mut g[c]);
+            let amounts: [Option<[f64; BLOCK]>; crate::glitch::COUNT] = std::array::from_fn(|i| {
+                let send = self.glitch[i].send[c];
+                glitch_slots[i].and_then(|_| glitch[i].amounts(send))
+            });
             let mut glitch_bus = |bus: &mut Block| {
-                if let (Some(a), Some(s)) = (&amounts, glitch_slot)
-                    && !cut.passes()
-                {
-                    let x = match &gates {
-                        Some(g) => std::array::from_fn(|j| st(bus[j] as f64 * g[s][j])),
-                        None => *bus,
-                    };
-                    glitch.process(0, &cut, a, &x, bus);
+                for (i, glitch) in glitch.iter_mut().enumerate() {
+                    if let (Some(a), Some(s)) = (&amounts[i], glitch_slots[i])
+                        && !cuts[i].passes()
+                    {
+                        let x = match &gates {
+                            Some(g) => std::array::from_fn(|j| st(bus[j] as f64 * g[s][j])),
+                            None => *bus,
+                        };
+                        glitch.process(0, &cuts[i], a, &x, bus);
+                    }
                 }
             };
             for (s, fx) in chain {
@@ -2300,9 +2319,9 @@ impl Frame {
             // this fork: a split drum machine's sides, every set's buses summed, and each slot's
             // send source: the mean of the sides of the sets whose lamp of the slot is on (the
             // sounds with every lamp on: the wet sides')
-            // (and what of each goes through GLTCH)
-            let mut lit = [[0.0; BLOCK]; crate::glitch::LINES];
-            let glitch_lamp = glitch_slot.map_or(0, |s| 1usize << s);
+            // (and what of each goes through each GLTCH)
+            let mut lit = [[[0.0; BLOCK]; crate::glitch::LINES]; crate::glitch::COUNT];
+            let glitch_lamp = glitch_slots.map(|s| s.map_or(0, |s| 1usize << s));
             if split_now {
                 for j in 0..BLOCK {
                     let (wl, wr) = (split.wet_l[j], split.wet_r[j]);
@@ -2310,10 +2329,12 @@ impl Frame {
                     for s in &mut split.sends {
                         s[j] = mean;
                     }
-                    lit[0][j] = wl;
-                    lit[1][j] = wr;
-                    for x in &mut lit[2..] {
-                        x[j] = mean;
+                    for lit in &mut lit {
+                        lit[0][j] = wl;
+                        lit[1][j] = wr;
+                        for x in &mut lit[2..] {
+                            x[j] = mean;
+                        }
                     }
                 }
                 for set in 0..voices::ALL as usize {
@@ -2321,14 +2342,14 @@ impl Frame {
                         continue;
                     }
                     let [pl, pr] = split.parts[set];
-                    let through = set & glitch_lamp != 0;
+                    let through = glitch_lamp.map(|l| set & l != 0);
                     for j in 0..BLOCK {
                         let (a, b) = (pl[j] as f64, pr[j] as f64);
                         split.wet_l[j] = st(split.wet_l[j] as f64 + a);
                         split.wet_r[j] = st(split.wet_r[j] as f64 + b);
-                        if through {
-                            lit[0][j] = st(lit[0][j] as f64 + a);
-                            lit[1][j] = st(lit[1][j] as f64 + b);
+                        for lit in (lit.iter_mut().zip(through)).filter(|x| x.1) {
+                            lit.0[0][j] = st(lit.0[0][j] as f64 + a);
+                            lit.0[1][j] = st(lit.0[1][j] as f64 + b);
                         }
                     }
                     for (s, send) in split.sends.iter_mut().enumerate() {
@@ -2338,27 +2359,28 @@ impl Frame {
                         for j in 0..BLOCK {
                             let m = (pl[j] as f64 + pr[j] as f64) * 0.5;
                             send[j] = st(send[j] as f64 + m);
-                            if through {
-                                lit[2 + s][j] = st(lit[2 + s][j] as f64 + m);
+                            for lit in (lit.iter_mut().zip(through)).filter(|x| x.1) {
+                                lit.0[2 + s][j] = st(lit.0[2 + s][j] as f64 + m);
                             }
                         }
                     }
                 }
             }
-            // this fork: a split drum machine's GLTCH, on its sides and each slot's send: of the
-            // sets whose lamp of its slot is on
-            if split_now
-                && let Some(a) = &amounts
-                && !cut.passes()
-            {
-                let glitch = &mut self.glitches[c];
-                for (line, x) in lit.iter().enumerate() {
+            // this fork: a split drum machine's GLTCHes, on its sides and each slot's send: of the
+            // sets whose lamp of its slot is on (each hears the sets as they are, not as the
+            // other one cut them)
+            for i in (0..crate::glitch::COUNT).filter(|_| split_now) {
+                let (Some(a), false) = (&amounts[i], cuts[i].passes()) else {
+                    continue;
+                };
+                let glitch = &mut self.glitches[i][c];
+                for (line, x) in lit[i].iter().enumerate() {
                     let all = match line {
                         0 => &mut split.wet_l,
                         1 => &mut split.wet_r,
                         n => &mut split.sends[n - 2],
                     };
-                    glitch.process(line, &cut, a, x, all);
+                    glitch.process(line, &cuts[i], a, x, all);
                 }
             }
             // this fork: a split drum machine's compressor on its summed sides (the sends were
@@ -3382,7 +3404,7 @@ impl Engine {
         // and GLTCH's steps
         self.frame.glitch_clock = Default::default();
         self.frame.glitches = Default::default();
-        self.frame.meters_glitch = 0;
+        self.frame.meters_glitch = [0; crate::glitch::COUNT];
         // and the second delay's line
         if let Some(d) = &mut self.frame.delay_b {
             d.silence();

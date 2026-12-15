@@ -121,6 +121,12 @@ const SHIFT: &[(&str, &str)] = &[
     ("spread", "SPREAD"),
     ("on", "ON"),
 ];
+const GLITCH: &[(&str, &str)] = &[
+    ("on", "ON"),
+    ("mode", "R-S"),
+    ("long", "32"),
+    ("gate", "GATE"),
+];
 /// A channel's EQ and COMP face, after its sends.
 const CHANNEL: [(&str, &str); 3] = [("eq_lo", "EQ LO"), ("eq_mid", "EQ MID"), ("eq_hi", "EQ HI")];
 const COMP: [(&str, &str); 4] = [
@@ -168,7 +174,7 @@ fn param(id: String, label: &str, comp_id: u8) -> Option<Param> {
     let (sec, name) = id.split_once('.').unwrap_or_default();
     let (min, max) = match name {
         "on" | "wave" | "triplet" | "limit" | "mode" | "tape" | "ott" | "sc_src" | "solo"
-        | "activity" => (0, 1),
+        | "activity" | "long" => (0, 1),
         "steps" => (1, 32),
         "pattern" => (0, 54),
         "kind" => (0, 7),
@@ -187,6 +193,14 @@ fn param(id: String, label: &str, comp_id: u8) -> Option<Param> {
         min,
         max,
     })
+}
+
+/// An effect's name as its face has it (`glitch` GLTCH).
+pub fn label_of(kind: &str) -> String {
+    match kind {
+        "glitch" => "GLTCH".into(),
+        _ => kind.to_uppercase(),
+    }
 }
 
 /// The effect in slot `s` as the panel's controls name it: its kind, and whether it is the
@@ -228,7 +242,7 @@ pub fn params(row: usize, slots: &[u8; 4], comp_id: u8) -> Vec<Param> {
                     _ => format!("{channel}.{kind}"),
                 };
                 let n = if second { " 2" } else { "" };
-                l.push(param(id, &format!("{}{n}", kind.to_uppercase())));
+                l.push(param(id, &format!("{}{n}", label_of(kind))));
             }
             l.extend(CHANNEL.map(|(n, label)| param(format!("{channel}.{n}"), label)));
             let comp = format!("ccomp{}", row + 1);
@@ -262,6 +276,7 @@ pub fn params(row: usize, slots: &[u8; 4], comp_id: u8) -> Vec<Param> {
                 "pha" => PHA,
                 "rvrb" => RVRB,
                 "shift" => SHIFT,
+                "glitch" => GLITCH,
                 _ => &[],
             };
             l.extend(names.iter().map(|(n, d)| param(format!("{sec}.{n}"), d)));

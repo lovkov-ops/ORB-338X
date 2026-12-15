@@ -334,7 +334,7 @@ pub struct App {
     /// The drum machines' sounds' mixes as the song had them last (a change is an edit).
     pub(crate) voice_mix_seen: [orb_engine::frame::voices::VoiceMix; 2],
     /// What the pointer does on GLTCH's face (glitch_ui.rs).
-    pub(crate) glitch_hand: crate::glitch_ui::Hand,
+    pub(crate) glitch_hand: [crate::glitch_ui::Hand; orb_engine::glitch::COUNT],
     /// Whether a mod file has a `Demo.rbs`, for the file last asked (the Mods menu's item).
     pub(crate) demo_cache: Option<(PathBuf, bool)>,
     /// The splash picture of the kit last shown in the 808's mod window (`App::mod_view`).
@@ -1139,10 +1139,14 @@ impl App {
                     self.undo.edited = true;
                 }
             }
-            // GLTCH (its changes are the panel's events, so edits already)
-            link.sync_glitch(self.panel.glitch());
+            // the GLTCHes' steps (their changes are the panel's events, so edits already)
+            for (i, s) in self.panel.glitch_steps.iter().enumerate() {
+                link.sync_glitch(i, &s.cells);
+            }
             let before = link.recorded_revision();
             link.sync(&mut self.panel);
+            // a 32 key a song turned off shows the first page
+            self.panel.follow_glitch();
             // a bank the song went to is not a press (notes.rs)
             if let Some(n) = &mut self.notes {
                 n.bank_seen = self.panel.rows[n.row].bank;
@@ -1352,7 +1356,7 @@ impl App {
             // GLTCH's steps, SIZE knob and its label (this fork, glitch_ui.rs)
             "glitchsteps" => self.glitch_steps(ui, view, c, rect, now),
             "glitchsize" => self.glitch_size_knob(ui, view, c, rect),
-            "glitchlabel" => self.glitch_label(ui, rect),
+            "glitchlabel" => self.glitch_label(ui, c, rect),
             "lfomode" => self.lfo_mode_control(ui, c, rect),
             // the 303's step LEDs (this fork): a click chooses the edit step
             "stepled" => {
@@ -2001,7 +2005,7 @@ fn part_size(name: &str) -> (f32, f32) {
         // this fork: the four effects slots, 90 px each
         "bg_delay" | "bg_delay_b" | "bg_dist" | "bg_dist_b" | "bg_pcf" | "bg_pcf_b" | "bg_comp"
         | "bg_comp_b" | "bg_cho" | "bg_cho_b" | "bg_fla" | "bg_fla_b" | "bg_pha" | "bg_pha_b"
-        | "bg_rvrb" | "bg_rvrb_b" | "bg_shift" | "bg_glitch" => (82.0, 90.0),
+        | "bg_rvrb" | "bg_rvrb_b" | "bg_shift" | "bg_glitch" | "bg_glitch_b" => (82.0, 90.0),
         _ => panic!("no size for background {name}"),
     }
 }

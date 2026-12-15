@@ -2467,7 +2467,7 @@ impl App {
             return "MASTER".into();
         };
         let kind = crate::model::FX_KINDS.get(fx as usize);
-        let name = kind.map_or(String::new(), |k| k.to_uppercase());
+        let name = kind.map_or(String::new(), |k| crate::automation::label_of(k));
         // of two of one effect, the lower slot's is the second
         let second = self.panel.slots[..row - 4].contains(&fx);
         if second { format!("{name} 2") } else { name }

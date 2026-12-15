@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use orb_engine::frame::voices::VoiceMix;
 use orb_engine::frame::{Engine, LoadRefused, MixerParams};
-use orb_engine::glitch::Glitch;
+use orb_engine::glitch::{Cell, Glitch};
 use orb_engine::samples::{STARTUP_ID, SampleSet};
 use orb_engine::seq::{Event as TrackEvent, POOL_NODES};
 use orb_engine::song::{Device, Song};
@@ -242,6 +242,23 @@ pub fn controls() -> HashMap<String, (Device, u8)> {
     }
     for (r, d) in ROW_DEVICES.into_iter().enumerate() {
         add(format!("pattern{}.on", r + 1), d, 0);
+    }
+    // this fork: the GLTCHes' switches and knobs, and the channels' knobs of them, the delay's
+    // controllers (orb_engine::glitch)
+    for i in 0..orb_engine::glitch::COUNT {
+        use crate::glitch_ui::{id, send_id};
+        use orb_engine::glitch::{GATE, LONG, ON, SEND, STUTTER, ctrl};
+        for (name, p) in [
+            ("on", ON),
+            ("mode", STUTTER),
+            ("long", LONG),
+            ("gate", GATE),
+        ] {
+            add(id(i, name), Device::Delay, ctrl(i, p));
+        }
+        for c in 0..4 {
+            add(send_id(i, c), Device::Delay, ctrl(i, SEND + c as u8));
+        }
     }
     m
 }
@@ -616,14 +633,13 @@ fn new_song_knobs(
             Device::Pcf => (d.pcf.live(), c as usize),
             Device::Compressor => (d.comp.live(), c as usize),
         };
-        // this fork's controllers (the 303's sub) are not in the block
-        let dev_ref = match dev {
-            Device::Tb303_1 | Device::Tb303_2 => Some(&d.channels[dev as usize - 1]),
+        // this fork's controllers (the 303's sub, the GLTCHes') are not in the block
+        let fork = match dev {
+            Device::Tb303_1 | Device::Tb303_2 => d.channels[dev as usize - 1].fork_param(c),
+            Device::Delay => d.delay.fork_param(c),
             _ => None,
         };
-        dev_ref
-            .and_then(|x| x.fork_param(c))
-            .or_else(|| block.get(i).copied())
+        fork.or_else(|| block.get(i).copied())
     };
     let mut knobs = HashMap::new();
     for c in crate::layout::controls() {
@@ -714,8 +730,8 @@ pub struct Link {
     player: Player,
     /// The drum machines' sounds' pans and effects switches the newest song has (this fork).
     voice_mix: [VoiceMix; 2],
-    /// GLTCH's settings the newest song has ([`Link::sync_glitch`]).
-    glitch: Glitch,
+    /// The GLTCHes' steps the newest song has ([`Link::sync_glitch`]).
+    glitch: [[Cell; orb_engine::glitch::STEPS]; orb_engine::glitch::COUNT],
     controls: HashMap<String, (Device, u8)>,
     /// The value each knob has in a new empty song ([`Link::knob_default`]).
     knob_defaults: HashMap<String, u8>,
@@ -781,13 +797,20 @@ pub struct SavedBlocks {
     /// By device id, indexed as the device's live block (index 0, the mixer, is empty).
     pub blocks: [LiveBlock; 9],
     pub mixer: MixerParams,
-    /// This fork: the 303s' sub-oscillator levels (`Snapshot::saved_sub`).
+    /// This fork: the 303s' sub-oscillator levels (`Snapshot::saved_sub`), the GLTCHes'
+    /// settings (`Snapshot::saved_glitch`).
     pub sub: [u8; 2],
+    pub glitch: [[u8; orb_engine::glitch::PARAMS as usize]; orb_engine::glitch::COUNT],
 }
 
 impl SavedBlocks {
     /// Controller `c` of device `d` (not the mixer), by controller number.
     pub fn param(&self, d: Device, c: u8) -> Option<u8> {
+        if d == Device::Delay
+            && let Some((g, p)) = orb_engine::glitch::of_ctrl(c)
+        {
+            return Some(self.glitch[g][p as usize]);
+        }
         if c == orb_engine::tb303::SUB {
             return match d {
                 Device::Tb303_1 => Some(self.sub[0]),
@@ -848,7 +871,7 @@ impl Link {
             shown_gr: None,
             mixer: Default::default(),
             voice_mix: [VoiceMix::default(); 2],
-            glitch: Glitch::default(),
+            glitch: Default::default(),
         };
         (link, audio)
     }
@@ -861,13 +884,6 @@ impl Link {
         let (sec, name) = id.split_once('.')?;
         if crate::model::FLIP_FACES.contains(&sec) && name.starts_with("pan") {
             return Some(orb_engine::frame::voices::PAN_CENTER);
-        }
-        // GLTCH's GATE and the channels' knobs of it (this fork), no controllers either
-        if id == "glitch.gate" {
-            return Some(Glitch::default().gate);
-        }
-        if sec.starts_with("mixer") && name == "glitch" {
-            return Some(0);
         }
         self.knob_defaults.get(id).copied()
     }
@@ -992,7 +1008,12 @@ impl Link {
         }
         self.shown = [None; 4];
         for (id, &(d, c)) in &self.controls {
-            panel.adopt(id, payloads[d as usize][c as usize] as i32);
+            // (this fork's controllers are not in the block: rbsx.rs gives them)
+            if let Some(&v) = payloads[d as usize].get(c as usize)
+                && !(d == Device::Delay && orb_engine::glitch::of_ctrl(c).is_some())
+            {
+                panel.adopt(id, v as i32);
+            }
         }
         let m = &payloads[Device::Mixer as usize];
         panel.adopt("master.fader", m[0] as i32);
@@ -1059,7 +1080,7 @@ impl Link {
         self.send_end();
         // the new song's sounds' pans and effects switches are neutral (this fork)
         self.voice_mix = [VoiceMix::default(); 2];
-        self.glitch = Glitch::default();
+        self.glitch = Default::default();
         self.recorded_at = None;
         self.saved = None;
         // Every Load queued here becomes current at once (the Stop before it), so each raises
@@ -1599,14 +1620,23 @@ impl Link {
         }
     }
 
-    /// GLTCH's settings and steps (this fork), to the newest song when they differ from what it
-    /// has (a new song has the default ones).
-    pub fn sync_glitch(&mut self, g: Glitch) {
-        if self.glitch != g {
-            self.glitch = g;
-            self.backlog.push_back(Command::Glitch(g));
+    /// GLTCH `i`'s steps (this fork; its settings are controls), to the newest song when they
+    /// differ from what it has (a new song has none).
+    pub fn sync_glitch(&mut self, i: usize, cells: &[Cell; orb_engine::glitch::STEPS]) {
+        if self.glitch[i] != *cells {
+            self.glitch[i] = *cells;
+            self.backlog.push_back(Command::GlitchSteps(i, *cells));
             self.flush();
         }
+    }
+
+    /// GLTCH `i`'s settings and steps as a song keeps them (its `.rbsx` part), to the newest
+    /// song: the settings' values, live and the pattern-mode copy, and its steps. Their song-mode
+    /// events go with [`Link::send_fork_track`].
+    pub fn send_glitch(&mut self, i: usize, g: Glitch) {
+        self.glitch[i] = g.cells;
+        self.backlog.push_back(Command::Glitch(i, g));
+        self.flush();
     }
 
     /// This fork's arranger: the bars of row `row`'s track, each the pattern it plays (0..=31)
@@ -1953,9 +1983,10 @@ impl Link {
         panel
             .meters
             .insert("shift.meter".into(), meter_state(s.meters_shift));
-        panel
-            .meters
-            .insert("glitch.meter".into(), meter_state(s.meters_glitch));
+        for (i, &v) in s.meters_glitch.iter().enumerate() {
+            let id = crate::glitch_ui::id(i, "meter");
+            panel.meters.insert(id, meter_state(v));
+        }
         let step = |d: Device, i: usize| {
             live(d, i)
                 .filter(|&b| s.playing && b < 16)
@@ -2001,6 +2032,7 @@ impl Link {
             blocks: s.saved,
             mixer: s.saved_mixer,
             sub: s.saved_sub,
+            glitch: s.saved_glitch,
         });
         for (id, &(d, c)) in &self.controls {
             let i = if d == Device::Tr909 {
@@ -2008,10 +2040,12 @@ impl Link {
             } else {
                 c as usize
             };
-            // this fork: the 303's sub is not in the live block
+            // this fork: the 303's sub and the GLTCHes' settings are not in the live block
+            let glitch = orb_engine::glitch::of_ctrl(c).filter(|_| d == Device::Delay);
             let v = match (d, c) {
                 (Device::Tb303_1, orb_engine::tb303::SUB) => Some(s.sub[0]),
                 (Device::Tb303_2, orb_engine::tb303::SUB) => Some(s.sub[1]),
+                _ if let Some((g, p)) = glitch => Some(s.glitch[g][p as usize]),
                 _ => live(d, i),
             };
             if let Some(v) = v {

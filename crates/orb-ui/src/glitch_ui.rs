@@ -1,5 +1,6 @@
-//! This fork: GLTCH's face (`orb_engine::glitch`, the user's drawing): its steps, a bar of
-//! them at a time in two rows of eight, the pages' keys and the SIZE knob.
+//! This fork: GLTCH's face (`orb_engine::glitch`, the user's drawing), the first one's and the
+//! second one's (two slots hold one each): its steps, a bar of them at a time in two rows of
+//! eight, the pages' keys and the SIZE knob.
 //!
 //! A click on an empty place makes a step as long as its size (SIZE's), a click on a step
 //! chooses it: it blinks yellow and SIZE sets its size. A drag makes it longer or shorter, over
@@ -9,12 +10,29 @@
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, Ui};
-use orb_engine::glitch::{Cell, FIRST_SIZE, Glitch, PAGE, RANDOM, STEPS};
+use orb_engine::glitch::{COUNT, Cell, FIRST_SIZE, Glitch, PAGE, RANDOM, STEPS};
 
 use crate::app::{App, View, paint_part, paint_part_rotated, primary_press};
 use crate::behavior;
 use crate::layout::Ctl;
 use crate::model::Panel;
+
+/// The sections of the first GLTCH and of the second one.
+pub const SECTIONS: [&str; COUNT] = ["glitch", "glitch_b"];
+
+/// Which GLTCH section `sec` is.
+pub fn instance(sec: &str) -> Option<usize> {
+    SECTIONS.iter().position(|&s| s == sec)
+}
+
+/// GLTCH `i`'s control `name`, and channel `c`'s knob of it.
+pub fn id(i: usize, name: &str) -> String {
+    format!("{}.{name}", SECTIONS[i])
+}
+
+pub fn send_id(i: usize, c: usize) -> String {
+    format!("mixer{}.{}", c + 1, SECTIONS[i])
+}
 
 /// The steps' colors by size (the drawing's); the random one red.
 const COLORS: [Color32; 13] = {
@@ -73,121 +91,132 @@ impl Default for Steps {
 }
 
 impl Panel {
-    /// GLTCH's settings and steps as the panel has them.
-    pub fn glitch(&self) -> Glitch {
+    /// GLTCH `i`'s settings and steps as the panel has them.
+    pub fn glitch(&self, i: usize) -> Glitch {
         let knob = |id: &str| behavior::knob_send(self.knob(id)).clamp(0, 127) as u8;
         Glitch {
-            on: self.toggle_on("glitch.on"),
-            stutter: self.switch_position("glitch.mode") != 0,
-            long: self.toggle_on("glitch.long"),
-            gate: knob("glitch.gate"),
-            send: std::array::from_fn(|c| knob(&format!("mixer{}.glitch", c + 1))),
-            cells: self.glitch_steps.cells,
+            on: self.toggle_on(&id(i, "on")),
+            stutter: self.switch_position(&id(i, "mode")) != 0,
+            long: self.toggle_on(&id(i, "long")),
+            gate: knob(&id(i, "gate")),
+            send: std::array::from_fn(|c| knob(&send_id(i, c))),
+            cells: self.glitch_steps[i].cells,
         }
     }
 
-    /// The panel as `g` (a song's settings: rbsx.rs), without an event.
-    pub fn put_glitch(&mut self, g: &Glitch) {
-        self.put_toggle("glitch.on", g.on);
-        self.put_toggle("glitch.long", g.long);
-        self.put_switch("glitch.mode", g.stutter.into());
-        let sends = (0..4).map(|c| (format!("mixer{}.glitch", c + 1), g.send[c]));
-        for (id, v) in sends.chain([("glitch.gate".to_string(), g.gate)]) {
+    /// The panel's GLTCH `i` as `g` (a song's settings: rbsx.rs), without an event.
+    pub fn put_glitch(&mut self, i: usize, g: &Glitch) {
+        self.put_toggle(&id(i, "on"), g.on);
+        self.put_toggle(&id(i, "long"), g.long);
+        self.put_switch(&id(i, "mode"), g.stutter.into());
+        let sends = (0..4).map(|c| (send_id(i, c), g.send[c]));
+        for (id, v) in sends.chain([(id(i, "gate"), g.gate)]) {
             // a knob already at the value keeps its position (the middle is 500, not 504)
             if behavior::knob_send(self.knob(&id)) != i32::from(v) {
                 self.put_knob(&id, behavior::knob_from_engine(v.into()));
             }
         }
-        self.glitch_steps = Steps {
+        self.glitch_steps[i] = Steps {
             cells: g.cells,
             ..Default::default()
         };
     }
 
-    /// The steps as an Undo brings them back.
-    pub(crate) fn restore_glitch(&mut self, cells: &[Cell; STEPS]) {
-        self.edit_glitch(|g| g.cells = *cells);
-        let s = &mut self.glitch_steps;
+    /// GLTCH `i`'s steps as an Undo brings them back.
+    pub(crate) fn restore_glitch(&mut self, i: usize, cells: &[Cell; STEPS]) {
+        self.edit_glitch(i, |g| g.cells = *cells);
+        let s = &mut self.glitch_steps[i];
         s.chosen = s.chosen.filter(|&at| cells[at].len > 0);
         if let Some(at) = s.chosen {
             (s.want, s.size) = (cells[at].len, cells[at].size);
         }
-        if !self.toggle_on("glitch.long") {
-            self.glitch_steps.page = 0;
+        if !self.toggle_on(&id(i, "long")) {
+            self.glitch_steps[i].page = 0;
         }
     }
 
-    /// Changes the steps, an edit of the song when they differ after it.
-    fn edit_glitch(&mut self, f: impl FnOnce(&mut Glitch)) {
-        let mut g = self.glitch();
+    /// Changes GLTCH `i`'s steps, an edit of the song when they differ after it.
+    fn edit_glitch(&mut self, i: usize, f: impl FnOnce(&mut Glitch)) {
+        let mut g = self.glitch(i);
         f(&mut g);
-        if g.cells != self.glitch_steps.cells {
-            self.glitch_steps.cells = g.cells;
-            self.set_event("glitch.steps", 0);
+        if g.cells != self.glitch_steps[i].cells {
+            self.glitch_steps[i].cells = g.cells;
+            self.set_event(&id(i, "steps"), 0);
         }
     }
 
-    /// Chooses the step at `at`: SIZE is its size.
-    pub fn choose_glitch(&mut self, at: usize) {
-        let c = self.glitch_steps.cells[at];
-        let s = &mut self.glitch_steps;
+    /// Chooses GLTCH `i`'s step at `at`: SIZE is its size.
+    pub fn choose_glitch(&mut self, i: usize, at: usize) {
+        let s = &mut self.glitch_steps[i];
+        let c = s.cells[at];
         (s.chosen, s.want, s.size) = (Some(at), c.len, c.size);
     }
 
-    /// A new step at `at`, of SIZE's size (or the nearest shorter one there is room for),
-    /// chosen.
-    pub fn add_glitch(&mut self, at: usize) -> bool {
-        let size = self.glitch_steps.size;
+    /// A new step of GLTCH `i` at `at`, of SIZE's size (or the nearest shorter one there is
+    /// room for), chosen.
+    pub fn add_glitch(&mut self, i: usize, at: usize) -> bool {
+        let size = self.glitch_steps[i].size;
         let mut added = false;
-        self.edit_glitch(|g| added = g.add(at, size));
+        self.edit_glitch(i, |g| added = g.add(at, size));
         if added {
-            self.choose_glitch(at);
+            self.choose_glitch(i, at);
             // its length is its size's until a drag gives it one
-            self.glitch_steps.want = 1;
+            self.glitch_steps[i].want = 1;
         }
         added
     }
 
-    pub fn remove_glitch(&mut self, at: usize) {
-        self.edit_glitch(|g| g.remove(at));
-        self.glitch_steps.chosen = None;
+    pub fn remove_glitch(&mut self, i: usize, at: usize) {
+        self.edit_glitch(i, |g| g.remove(at));
+        self.glitch_steps[i].chosen = None;
     }
 
-    /// The step at `at` as long as `len`, its size and its room permitting.
-    pub fn resize_glitch(&mut self, at: usize, len: u8) {
-        self.edit_glitch(|g| g.resize(at, len));
-        self.glitch_steps.want = self.glitch_steps.cells[at].len;
+    /// GLTCH `i`'s step at `at` as long as `len`, its size and its room permitting.
+    pub fn resize_glitch(&mut self, i: usize, at: usize, len: u8) {
+        self.edit_glitch(i, |g| g.resize(at, len));
+        self.glitch_steps[i].want = self.glitch_steps[i].cells[at].len;
     }
 
-    /// SIZE's: the chosen step's size, or the next new one's.
-    pub fn set_glitch_size(&mut self, size: u8) {
+    /// GLTCH `i`'s SIZE: the chosen step's size, or the next new one's.
+    pub fn set_glitch_size(&mut self, i: usize, size: u8) {
         let size = size.min(RANDOM);
-        let Some(at) = self.glitch_steps.chosen else {
-            self.glitch_steps.size = size;
+        let Some(at) = self.glitch_steps[i].chosen else {
+            self.glitch_steps[i].size = size;
             return;
         };
-        let want = self.glitch_steps.want;
-        self.edit_glitch(|g| g.set_size(at, size, want));
-        self.glitch_steps.size = self.glitch_steps.cells[at].size;
+        let want = self.glitch_steps[i].want;
+        self.edit_glitch(i, |g| g.set_size(at, size, want));
+        self.glitch_steps[i].size = self.glitch_steps[i].cells[at].size;
     }
 
-    /// Whether the page key `name` (`prev`, `next`) has a page to go to.
-    pub fn glitch_page_key(&self, name: &str) -> bool {
+    /// Whether GLTCH `i`'s page key `name` (`prev`, `next`) has a page to go to.
+    pub fn glitch_page_key(&self, i: usize, name: &str) -> bool {
         let to = usize::from(name == "next");
-        self.toggle_on("glitch.long") && self.glitch_steps.page != to
+        self.toggle_on(&id(i, "long")) && self.glitch_steps[i].page != to
     }
 
-    /// A press on the 32 key or on a page's key.
-    pub(crate) fn press_glitch(&mut self, name: &str) {
+    /// A press on GLTCH `i`'s 32 key or on a page's key.
+    pub(crate) fn press_glitch(&mut self, i: usize, name: &str) {
         if name == "long" {
-            self.flip("glitch.long");
-            self.glitch_steps.page = 0;
-        } else if self.glitch_page_key(name) {
-            self.glitch_steps.page = usize::from(name == "next");
+            self.flip(&id(i, "long"));
+            self.glitch_steps[i].page = 0;
+        } else if self.glitch_page_key(i, name) {
+            self.glitch_steps[i].page = usize::from(name == "next");
         } else {
             return;
         }
-        self.glitch_steps.chosen = None;
+        self.glitch_steps[i].chosen = None;
+    }
+
+    /// The 32 key moved by a song (its automation): the first page when it is off.
+    pub(crate) fn follow_glitch(&mut self) {
+        for i in 0..COUNT {
+            let s = &self.glitch_steps[i];
+            if s.page != 0 && !self.toggle_on(&id(i, "long")) {
+                let s = &mut self.glitch_steps[i];
+                (s.page, s.chosen) = (0, None);
+            }
+        }
     }
 }
 
@@ -267,29 +296,30 @@ impl App {
 
     /// The steps' screen.
     pub(crate) fn glitch_steps(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect, now: f64) {
+        let i = instance(&c.section).unwrap_or(0);
         // a press anywhere but on the face lets the chosen step go
-        if self.panel.glitch_steps.chosen.is_some()
+        if self.panel.glitch_steps[i].chosen.is_some()
             && let Some(p) = ui.input(primary_press)
         {
             let p = view.to_panel(p);
             let face = Rect::from_min_size(Pos2::new(c.x - 4.0, c.y - 21.5), [82.0, 90.0].into());
             if !face.contains(p) {
-                self.panel.glitch_steps.chosen = None;
+                self.panel.glitch_steps[i].chosen = None;
             }
         }
         let r = self.glitch_hit(ui, c, rect);
-        let page = self.panel.glitch_steps.page;
+        let page = self.panel.glitch_steps[i].page;
         let under = |p: Pos2| place(view.to_panel(p) - Pos2::new(c.x, c.y), page);
         let pointer = ui.input(|i| i.pointer.latest_pos());
         let down = r.is_pointer_button_down_on();
         if pressed_now(ui, &r)
-            && self.glitch_hand.drag.is_none()
+            && self.glitch_hand[i].drag.is_none()
             && let Some(p) = ui.input(|i| primary_press(i).or(i.pointer.press_origin()))
         {
             let last = (page + 1) * PAGE - 1;
-            self.press_glitch_step(under(p).min(last));
+            self.press_glitch_step(i, under(p).min(last));
         }
-        if let Some(mut d) = self.glitch_hand.drag {
+        if let Some(mut d) = self.glitch_hand[i].drag {
             self.panel.held = Some(c.id.clone());
             // (the release too: a quick drag's last move comes with it)
             if let Some(p) = pointer {
@@ -297,30 +327,30 @@ impl App {
                 d.moved |= by != 0;
                 if d.moved {
                     let len = (i32::from(d.len) + by).clamp(1, STEPS as i32);
-                    self.panel.resize_glitch(d.at, len as u8);
+                    self.panel.resize_glitch(i, d.at, len as u8);
                 }
             }
-            self.glitch_hand.drag = down.then_some(d);
+            self.glitch_hand[i].drag = down.then_some(d);
             if !down {
-                self.release_glitch_step(&r, d);
+                self.release_glitch_step(i, &r, d);
             }
         }
         // what is under the pointer
-        let g = self.panel.glitch();
+        let g = self.panel.glitch(i);
         let over = r.hover_pos().map(under).filter(|&at| at < g.steps());
         let over = over.and_then(|at| g.step_at(at));
-        self.glitch_hand.hover = over.map(|at| g.cells[at].size);
-        if over.is_some() || self.glitch_hand.drag.is_some() {
+        self.glitch_hand[i].hover = over.map(|at| g.cells[at].size);
+        if over.is_some() || self.glitch_hand[i].drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
         paint_part(ui, &c.part, rect);
-        self.paint_glitch(ui, view, c, &g, now);
+        self.paint_glitch(i, ui, view, c, &g, now);
     }
 
-    /// A press on place `at`: the step there is chosen, or a new one made.
-    fn press_glitch_step(&mut self, at: usize) {
-        let g = self.panel.glitch();
+    /// A press on GLTCH `i`'s place `at`: the step there is chosen, or a new one made.
+    fn press_glitch_step(&mut self, i: usize, at: usize) {
+        let g = self.panel.glitch(i);
         if at >= g.steps() {
             return;
         }
@@ -328,15 +358,15 @@ impl App {
         self.undo.drawing();
         let (start, made) = match g.step_at(at) {
             Some(s) => (s, false),
-            None if self.panel.add_glitch(at) => (at, true),
+            None if self.panel.add_glitch(i, at) => (at, true),
             None => return,
         };
-        let chosen = !made && self.panel.glitch_steps.chosen == Some(start);
+        let chosen = !made && self.panel.glitch_steps[i].chosen == Some(start);
         if !made && !chosen {
-            self.panel.choose_glitch(start);
+            self.panel.choose_glitch(i, start);
         }
-        let len = self.panel.glitch_steps.cells[start].len;
-        self.glitch_hand.drag = Some(Drag {
+        let len = self.panel.glitch_steps[i].cells[start].len;
+        self.glitch_hand[i].drag = Some(Drag {
             at: start,
             from: at,
             len: len.min(g.room(start).max(1)),
@@ -345,29 +375,29 @@ impl App {
             moved: false,
         });
         if made {
-            self.glitch_hand.made = Some(start);
+            self.glitch_hand[i].made = Some(start);
         }
     }
 
     /// The end of a press: a click on the chosen step lets it go, a double click on a step
     /// takes it away (its first click did not make it).
-    fn release_glitch_step(&mut self, r: &Response, d: Drag) {
+    fn release_glitch_step(&mut self, i: usize, r: &Response, d: Drag) {
         if d.made {
             return;
         }
-        let made = self.glitch_hand.made.take() == Some(d.at);
+        let made = self.glitch_hand[i].made.take() == Some(d.at);
         if r.double_clicked() {
             if !made {
                 self.undo.drawing();
-                self.panel.remove_glitch(d.at);
+                self.panel.remove_glitch(i, d.at);
             }
         } else if d.chosen && !d.moved {
-            self.panel.glitch_steps.chosen = None;
+            self.panel.glitch_steps[i].chosen = None;
         }
     }
 
-    fn paint_glitch(&self, ui: &Ui, view: &View, c: &Ctl, g: &Glitch, now: f64) {
-        let page = self.panel.glitch_steps.page;
+    fn paint_glitch(&self, i: usize, ui: &Ui, view: &View, c: &Ctl, g: &Glitch, now: f64) {
+        let page = self.panel.glitch_steps[i].page;
         let p = ui.painter();
         // places `a..b` of a row
         let at = |a: usize, b: usize| {
@@ -382,7 +412,7 @@ impl App {
         }
         let lit = (now / BLINK) as i64 % 2 == 0;
         for (s, cell) in g.cells.iter().enumerate().filter(|(_, c)| c.len > 0) {
-            let chosen = self.panel.glitch_steps.chosen == Some(s);
+            let chosen = self.panel.glitch_steps[i].chosen == Some(s);
             let color = match COLORS.get(cell.size as usize) {
                 _ if chosen && lit => CHOSEN,
                 Some(&color) => color,
@@ -412,7 +442,7 @@ impl App {
                 }
             }
         }
-        if self.panel.glitch_steps.chosen.is_some() {
+        if self.panel.glitch_steps[i].chosen.is_some() {
             let left = BLINK - now.rem_euclid(BLINK);
             let left = Duration::from_secs_f64(left.max(0.01));
             ui.ctx().request_repaint_after(left);
@@ -421,20 +451,21 @@ impl App {
 
     /// The SIZE knob: thirteen places, no arc.
     pub(crate) fn glitch_size_knob(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
+        let i = instance(&c.section).unwrap_or(0);
         let r = self.glitch_hit(ui, c, rect);
         let down = r.is_pointer_button_down_on();
-        self.glitch_hand.knob = r.hovered() || down;
-        if self.glitch_hand.knob {
+        self.glitch_hand[i].knob = r.hovered() || down;
+        if self.glitch_hand[i].knob {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
         let pointer = ui.input(|i| i.pointer.latest_pos());
         if down && let Some(p) = pointer.map(|p| view.to_panel(p)) {
             self.panel.held = Some(c.id.clone());
-            if self.glitch_hand.turn.is_none() {
+            if self.glitch_hand[i].turn.is_none() {
                 self.undo.drawing();
             }
-            let size = self.panel.glitch_steps.size;
-            let t = *self.glitch_hand.turn.get_or_insert_with(|| Turn {
+            let size = self.panel.glitch_steps[i].size;
+            let t = *self.glitch_hand[i].turn.get_or_insert_with(|| Turn {
                 p0: knob_of(size),
                 y0: ui
                     .input(|i| i.pointer.press_origin())
@@ -442,32 +473,32 @@ impl App {
                 fine: ui.input(|i| i.modifiers.shift),
             });
             let v = behavior::knob_drag(t.p0, t.y0, p.y, behavior::knob_span(&c.id), t.fine);
-            self.panel.set_glitch_size(size_of(v));
+            self.panel.set_glitch_size(i, size_of(v));
         } else {
-            self.glitch_hand.turn = None;
+            self.glitch_hand[i].turn = None;
         }
         if r.double_clicked() {
-            self.panel.set_glitch_size(FIRST_SIZE);
+            self.panel.set_glitch_size(i, FIRST_SIZE);
         }
         let k = crate::art::knob_design(&c.part);
         paint_part(ui, &format!("{}_body", k.name), rect);
-        let angle = behavior::knob_angle(knob_of(self.panel.glitch_steps.size)).to_radians();
+        let angle = behavior::knob_angle(knob_of(self.panel.glitch_steps[i].size)).to_radians();
         let pivot = egui::Vec2::new(k.cx / k.w, k.cy / k.h);
         let pointer = format!("{}_pointer", k.name);
         paint_part_rotated(ui, &pointer, rect, Some((angle, pivot)));
     }
 
-    /// The size SIZE's label shows: the step's under the pointer, or the chosen one's, or the
-    /// knob's while the pointer is on it.
-    pub fn glitch_label_size(&self) -> Option<u8> {
-        let s = &self.panel.glitch_steps;
+    /// The size GLTCH `i`'s SIZE label shows: the step's under the pointer, or the chosen
+    /// one's, or the knob's while the pointer is on it.
+    pub fn glitch_label_size(&self, i: usize) -> Option<u8> {
+        let s = &self.panel.glitch_steps[i];
         let chosen = s.chosen.map(|at| s.cells[at].size);
-        let knob = self.glitch_hand.knob.then_some(s.size);
-        knob.or(self.glitch_hand.hover).or(chosen)
+        let knob = self.glitch_hand[i].knob.then_some(s.size);
+        knob.or(self.glitch_hand[i].hover).or(chosen)
     }
 
-    pub(crate) fn glitch_label(&self, ui: &Ui, rect: Rect) {
-        let name = match self.glitch_label_size() {
+    pub(crate) fn glitch_label(&self, ui: &Ui, c: &Ctl, rect: Rect) {
+        let name = match self.glitch_label_size(instance(&c.section).unwrap_or(0)) {
             Some(size) => format!("glitchlbl_{size}"),
             None => "glitchlbl_size".to_string(),
         };
@@ -483,7 +514,7 @@ mod tests {
     #[test]
     fn a_new_panels_glitch_is_a_new_songs() {
         let mut p = Panel::new();
-        assert_eq!(p.glitch(), Glitch::default());
+        assert_eq!(p.glitch(0), Glitch::default());
         let mut g = Glitch {
             on: false,
             stutter: true,
@@ -493,8 +524,8 @@ mod tests {
             ..Default::default()
         };
         g.cells[15] = Cell { len: 3, size: 12 };
-        p.put_glitch(&g);
-        assert_eq!(p.glitch(), g);
+        p.put_glitch(0, &g);
+        assert_eq!(p.glitch(0), g);
         assert!(p.events.is_empty());
     }
 
@@ -538,8 +569,8 @@ mod tests {
     #[test]
     fn sizes_and_lengths() {
         let mut p = Panel::new();
-        assert!(p.add_glitch(0) && !p.add_glitch(0));
-        let cell = |p: &Panel, at: usize| p.glitch_steps.cells[at];
+        assert!(p.add_glitch(0, 0) && !p.add_glitch(0, 0));
+        let cell = |p: &Panel, at: usize| p.glitch_steps[0].cells[at];
         assert_eq!(
             cell(&p, 0),
             Cell {
@@ -547,26 +578,40 @@ mod tests {
                 size: FIRST_SIZE
             }
         );
-        p.set_glitch_size(10);
+        p.set_glitch_size(0, 10);
         assert_eq!(cell(&p, 0).len, min_len(10));
-        p.set_glitch_size(4);
+        p.set_glitch_size(0, 4);
         assert_eq!(cell(&p, 0).len, 1);
-        p.resize_glitch(0, 5);
-        p.set_glitch_size(10);
-        p.set_glitch_size(4);
+        p.resize_glitch(0, 0, 5);
+        p.set_glitch_size(0, 10);
+        p.set_glitch_size(0, 4);
         assert_eq!(cell(&p, 0).len, 5);
         // no longer than to the next step
-        assert!(p.add_glitch(6));
-        p.resize_glitch(0, 16);
+        assert!(p.add_glitch(0, 6));
+        p.resize_glitch(0, 0, 16);
         assert_eq!(cell(&p, 0).len, 6);
         // the pages
-        assert!(!p.glitch_page_key("prev") && !p.glitch_page_key("next"));
+        assert!(!p.glitch_page_key(0, "prev") && !p.glitch_page_key(0, "next"));
         p.press("glitch.long", 0.0);
-        assert!(!p.glitch_page_key("prev") && p.glitch_page_key("next"));
+        assert!(!p.glitch_page_key(0, "prev") && p.glitch_page_key(0, "next"));
         p.press("glitch.next", 0.0);
-        assert!(p.glitch_page_key("prev") && !p.glitch_page_key("next"));
-        assert_eq!((p.glitch_steps.page, p.glitch_steps.chosen), (1, None));
+        assert!(p.glitch_page_key(0, "prev") && !p.glitch_page_key(0, "next"));
+        assert_eq!(
+            (p.glitch_steps[0].page, p.glitch_steps[0].chosen),
+            (1, None)
+        );
         p.press("glitch.long", 0.0);
-        assert_eq!(p.glitch_steps.page, 0);
+        assert_eq!(p.glitch_steps[0].page, 0);
+        // the second one: its own
+        p.press("glitch_b.long", 0.0);
+        assert!(p.glitch_page_key(1, "next") && !p.glitch_page_key(0, "next"));
+        assert!(p.add_glitch(1, 0));
+        assert_eq!(p.glitch(1).cells[0].len, 1);
+        assert_eq!(p.glitch(0).cells[0].len, 6);
+        let set = |id: &str| crate::model::Event::Set {
+            id: id.into(),
+            value: 0,
+        };
+        assert!(p.events.contains(&set("glitch_b.steps")));
     }
 }

@@ -2545,13 +2545,13 @@ fn a_glitch() {
         if slot {
             e.mixer_global(SLOT + 1, FX_GLITCH);
         }
-        e.glitch(g);
+        e.glitch(0, g);
         if play {
             e.play();
         }
         let mut buf = vec![0i16; 2 * 64 * 400];
         e.render(&mut buf, 64 * 400);
-        (buf, e.frame.meters_glitch)
+        (buf, e.frame.meters_glitch[0])
     };
     let steps = [(1, 2, 2)];
     let (song, _) = render(0, true, true, with(&steps, 0));
@@ -2581,4 +2581,92 @@ fn a_glitch() {
     let at = sixteenth(1.4);
     let want = song[at] as f64 * (1.0 - 64.0 / 127.0);
     assert!((half[at] as f64 - want).abs() <= 2.0);
+}
+
+/// (this fork) Two GLTCHes, each its own: the second (the higher slot) cuts as the first would in
+/// its slot, after it; their settings are the delay's controllers, which a message, a song's
+/// value and the song mode set as the delay's own.
+#[test]
+fn two_glitches_and_their_controllers() {
+    use crate::delay::ENABLED;
+    use crate::glitch::{self, Cell, Glitch, ctrl};
+    use crate::song::Device;
+    let steps = |cells: &[(usize, u8, u8)]| {
+        let mut g = Glitch {
+            gate: 40,
+            ..Glitch::default()
+        };
+        g.send[0] = 127;
+        for &(at, len, size) in cells {
+            g.cells[at] = Cell { len, size };
+        }
+        g
+    };
+    let render = |slots: [u8; 2], gs: [Glitch; 2], edit: &dyn Fn(&mut Engine)| {
+        let mut d = Devices::implemented(None);
+        d.channels[0] = Box::new(Lamped(Ramp(0), 0));
+        let mut e = Engine::new(tables(), d);
+        for (s, fx) in slots.into_iter().enumerate() {
+            e.mixer_global(SLOT + s as u8, fx);
+        }
+        for (i, g) in gs.into_iter().enumerate() {
+            e.glitch(i, g);
+        }
+        edit(&mut e);
+        e.play();
+        let mut buf = vec![0i16; 2 * 64 * 400];
+        e.render(&mut buf, 64 * 400);
+        (buf, e.frame.meters_glitch)
+    };
+    let none = |_: &mut Engine| {};
+    let (a, b) = (steps(&[(1, 2, 2)]), steps(&[(3, 1, 0)]));
+    let dry = render([FX_PHA, FX_FLA], [a, b], &none).0;
+    let (one, m) = render([FX_PHA, FX_GLITCH], [a, b], &none);
+    assert!(one != dry && m[0] > 0 && m[1] == 0);
+    // the second one heard alone: as the first in its place
+    let (second, m) = render([FX_GLITCH, FX_GLITCH], [steps(&[]), a], &none);
+    assert!(second == one && m[1] > 0);
+    // both: each one's steps
+    let (both, m) = render([FX_GLITCH, FX_GLITCH], [a, b], &none);
+    let (only_b, _) = render([FX_GLITCH, FX_GLITCH], [steps(&[]), b], &none);
+    assert!(both != one, "1");
+    assert!(both != only_b, "2");
+    assert!(m[0] > 0 && m[1] > 0, "{m:?}");
+    // the controllers: the first one off, or its knob down, it is not heard
+    for p in [glitch::ON, glitch::SEND] {
+        let off = |e: &mut Engine| e.device_param(Device::Delay, ctrl(0, p), 0);
+        assert!(
+            render([FX_GLITCH, FX_GLITCH], [a, b], &off).0 == only_b,
+            "{p}"
+        );
+    }
+    // a song's values are live and the pattern-mode copy; a move is live only, the song mode
+    // keeps what pattern mode had
+    let mut e = Engine::new(tables(), Devices::implemented(None));
+    let gate = ctrl(1, glitch::GATE);
+    e.glitch(1, Glitch { gate: 9, ..a });
+    let delay = |e: &Engine| {
+        (
+            e.frame.devices.delay.fork_param(gate),
+            e.frame.devices.delay.fork_pattern_param(gate),
+        )
+    };
+    assert_eq!(delay(&e), (Some(9), Some(9)));
+    e.device_param(Device::Delay, gate, 200);
+    assert_eq!(delay(&e), (Some(127), Some(9)));
+    e.device_param(Device::Delay, ctrl(0, glitch::LONG), 5);
+    assert_eq!(
+        e.frame.devices.delay.fork_param(ctrl(0, glitch::LONG)),
+        Some(1)
+    );
+    assert_eq!(e.frame.devices.delay.fork_param(ctrl(2, 0)), None);
+    assert_eq!(
+        e.frame.devices.delay.live()[ENABLED],
+        1,
+        "the delay's own stay"
+    );
+    e.set_song_mode(1);
+    e.device_param(Device::Delay, gate, 30);
+    e.set_song_mode(0);
+    assert_eq!(delay(&e), (Some(127), Some(127)));
 }

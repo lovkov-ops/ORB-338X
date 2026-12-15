@@ -107,6 +107,10 @@ pub fn set_engine_tracks(s: &mut rbs::Song, tracks: &[Vec<TrackEvent>; 9]) {
         s.tracks[t].events = events
             .iter()
             .filter(|e| !(is_303_track(t) && e.ctrl == orb_engine::tb303::SUB))
+            // (the GLTCHes' controllers, this fork's: an .rbsx keeps them)
+            .filter(|e| {
+                !(t == Device::Delay as usize && orb_engine::glitch::of_ctrl(e.ctrl).is_some())
+            })
             .filter(|e| !(t == Device::Mixer as usize && orb_engine::frame::is_fork_mixer(e.ctrl)))
             .map(|e| rbs::Event {
                 pos: e.tick as u32 / 24,
@@ -147,6 +151,22 @@ pub fn fork_events(tracks: &[Vec<TrackEvent>; 9], ctrl: u8) -> Vec<(i32, u8)> {
         .filter(|e| e.ctrl == ctrl)
         .map(|e| (e.tick, e.value))
         .collect()
+}
+
+/// This fork: the events of the GLTCHes' controllers in `tracks` (the delay's,
+/// `orb_engine::glitch::ctrl`), a controller's `(tick, value)` when it has any, in controller
+/// order.
+pub fn glitch_events(tracks: &[Vec<TrackEvent>; 9]) -> Vec<(u8, Vec<(i32, u8)>)> {
+    let mut out: Vec<(u8, Vec<(i32, u8)>)> = Vec::new();
+    let events = tracks[Device::Delay as usize].iter();
+    for e in events.filter(|e| orb_engine::glitch::of_ctrl(e.ctrl).is_some()) {
+        match out.iter_mut().find(|x| x.0 == e.ctrl) {
+            Some(x) => x.1.push((e.tick, e.value)),
+            None => out.push((e.ctrl, vec![(e.tick, e.value)])),
+        }
+    }
+    out.sort_by_key(|x| x.0);
+    out
 }
 
 /// This fork: synth `k`'s (0, 1) sub-oscillator events in `tracks`, `(tick, level)`.

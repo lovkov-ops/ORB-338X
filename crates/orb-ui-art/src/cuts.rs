@@ -394,6 +394,8 @@ fn glitch_face(c: &mut Cuts) {
     c.take(&label);
     c.place("glitch.size_label", lx, ly);
     c.background(m, "glitch", "bg_glitch", Bx::new(526.0, 330.0, 82.0, 90.0));
+    // and the second one's
+    second_faces(c, &["glitch"]);
 }
 
 /// The app icon (this fork): the user's drawing (`assets/mockup/icon.svg`, 512 x 512) on a
@@ -2255,11 +2257,17 @@ fn mixer_and_effects(c: &mut Cuts) {
         c.place(&format!("comp.{id}_label"), x, y);
     }
     c.background(mf, "comp", "bg_comp", Bx::new(526.0, 420.0, 82.0, 90.0));
-    // the second effects (this fork: two slots that hold an effect): the same faces, their
-    // controls and their mixer knobs where the first ones' are (the panel moves them to the
-    // slot that holds them)
-    const FX: [&str; 8] = ["rvrb", "delay", "dist", "pcf", "cho", "fla", "pha", "comp"];
-    for fx in FX {
+    second_faces(
+        c,
+        &["rvrb", "delay", "dist", "pcf", "cho", "fla", "pha", "comp"],
+    );
+}
+
+/// The second effects of `fx` (this fork: two slots that hold an effect): the same faces, their
+/// controls and their mixer knobs where the first ones' are (the panel moves them to the slot
+/// that holds them).
+fn second_faces(c: &mut Cuts, effects: &[&str]) {
+    for fx in effects {
         let mut bg = c
             .parts
             .iter()
@@ -2274,11 +2282,11 @@ fn mixer_and_effects(c: &mut Cuts) {
         .iter()
         .filter_map(|(k, &at)| {
             let (sec, name) = k.split_once('.')?;
-            if FX.contains(&sec) {
+            if effects.contains(&sec) {
                 return Some((format!("{sec}_b.{name}"), at));
             }
             let fx = name.strip_suffix("_label").unwrap_or(name);
-            (sec.starts_with("mixer") && FX.contains(&fx)).then(|| {
+            (sec.starts_with("mixer") && effects.contains(&fx)).then(|| {
                 let b = format!("{fx}_b");
                 (format!("{sec}.{}", name.replacen(fx, &b, 1)), at)
             })

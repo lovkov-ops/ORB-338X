@@ -13,6 +13,7 @@
 //! 14 (0x1000F940) the block.
 
 use crate::frame::{BLOCK, Block, BlockContext, GUARD, SendEffect, SongDevice};
+use crate::glitch;
 use crate::process::{DELAY_MASK, ProcessState};
 use crate::seq::TrackMut;
 
@@ -111,6 +112,17 @@ pub struct Delay {
     pub peak: f32,
     /// This fork: the TAPE while it is on ([`crate::tape`]); none, the original's delay.
     pub tape: Option<Box<crate::tape::Tape>>,
+    /// This fork: the GLTCHes' settings, which are this track's controllers
+    /// ([`crate::glitch::ctrl`]), live and their pattern-mode copy.
+    pub glitch: [[u8; GLITCH_PARAMS]; glitch::COUNT],
+    pub glitch_pattern: [[u8; GLITCH_PARAMS]; glitch::COUNT],
+}
+
+const GLITCH_PARAMS: usize = glitch::PARAMS as usize;
+
+/// A new song's GLTCH settings.
+fn glitch_defaults() -> [[u8; GLITCH_PARAMS]; glitch::COUNT] {
+    [glitch::Glitch::default().settings(); glitch::COUNT]
 }
 
 impl Delay {
@@ -129,6 +141,8 @@ impl Delay {
             write: 0,
             peak: 0.0,
             tape: None,
+            glitch: glitch_defaults(),
+            glitch_pattern: glitch_defaults(),
         }
     }
 
@@ -183,8 +197,10 @@ impl SongDevice for Delay {
     fn set_song_mode(&mut self, on: bool) {
         if on {
             self.pattern = self.live;
+            self.glitch_pattern = self.glitch;
         } else {
             self.live = self.pattern;
+            self.glitch = self.glitch_pattern;
         }
     }
 
@@ -204,7 +220,28 @@ impl SongDevice for Delay {
         match ctrl as usize {
             PAN => self.live[PAN] = clamp_pan(value),
             c @ ENABLED..=FEEDBACK => self.live[c] = value,
-            _ => {}
+            // this fork: a GLTCH's setting
+            _ => {
+                if let Some((i, p)) = glitch::of_ctrl(ctrl) {
+                    self.glitch[i][p as usize] = glitch::value_of(p, value);
+                }
+            }
+        }
+    }
+
+    fn fork_param(&self, ctrl: u8) -> Option<u8> {
+        glitch::of_ctrl(ctrl).map(|(i, p)| self.glitch[i][p as usize])
+    }
+
+    fn fork_pattern_param(&self, ctrl: u8) -> Option<u8> {
+        glitch::of_ctrl(ctrl).map(|(i, p)| self.glitch_pattern[i][p as usize])
+    }
+
+    fn fork_set(&mut self, ctrl: u8, value: u8) {
+        if let Some((i, p)) = glitch::of_ctrl(ctrl) {
+            let v = glitch::value_of(p, value);
+            self.glitch[i][p as usize] = v;
+            self.glitch_pattern[i][p as usize] = v;
         }
     }
 

@@ -185,8 +185,15 @@ impl App {
         for mix in &mut song.voice_mix {
             mix.silent = [false; 12];
         }
-        // and whole, whatever GLTCH's steps do to the song
-        song.glitch.on = false;
+        // and whole, whatever the GLTCHes' steps do to the song
+        for g in &mut song.glitch {
+            g.on = false;
+        }
+        let on = |t: &ForkTrack| {
+            t.ctrl == orb_engine::glitch::ctrl(0, 0) || t.ctrl == orb_engine::glitch::ctrl(1, 0)
+        };
+        song.fork_tracks
+            .retain(|t| !(t.device == Device::Delay && on(t)));
         let tables = self
             .audition_tables
             .get_or_insert_with(|| Arc::new(Tables::new()))
@@ -697,7 +704,7 @@ mod tests {
                         e.mixer_global(SLOT + 3, FX_GLITCH);
                         let mut g = g;
                         g.send[c as usize] = knob;
-                        e.glitch(g);
+                        e.glitch(0, g);
                     })
                 };
                 let what = format!("808 {is808}, stutter {stutter}");

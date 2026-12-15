@@ -377,9 +377,9 @@ pub struct Panel {
     /// ([`Panel::voice_mix`]).
     pub drum_solo: [[bool; 12]; 2],
     pub drum_mute: [[bool; 12]; 2],
-    /// GLTCH's steps and what of them shows (this fork, glitch_ui.rs); its switches and knobs
-    /// are with the other controls' ([`Panel::glitch`]).
-    pub glitch_steps: crate::glitch_ui::Steps,
+    /// The GLTCHes' steps and what of them shows (this fork, glitch_ui.rs); their switches and
+    /// knobs are with the other controls' ([`Panel::glitch`]).
+    pub glitch_steps: [crate::glitch_ui::Steps; orb_engine::glitch::COUNT],
     /// The 303s' TUNE values as the engine had them (this fork): kept while the knob stays on
     /// their semitone, so a song saves the value it had, not its semitone's own.
     tune_raw: HashMap<String, i32>,
@@ -422,7 +422,7 @@ pub struct Edits {
     mute: [bool; 4],
     drum_solo: [[bool; 12]; 2],
     drum_mute: [[bool; 12]; 2],
-    glitch: [orb_engine::glitch::Cell; orb_engine::glitch::STEPS],
+    glitch: [[orb_engine::glitch::Cell; orb_engine::glitch::STEPS]; orb_engine::glitch::COUNT],
     vintage: bool,
     enabled: [bool; 4],
     tempo: i32,
@@ -549,8 +549,8 @@ pub fn fx_code(name: &str) -> Option<u8> {
     FX_KINDS.iter().position(|&k| k == name).map(|i| i as u8)
 }
 
-/// The effects one slot at most holds: the pitch shifter and GLTCH.
-pub const ONE_ONLY: [u8; 2] = [orb_engine::frame::FX_SHIFT, orb_engine::frame::FX_GLITCH];
+/// The effects one slot at most holds: the pitch shifter.
+pub const ONE_ONLY: [u8; 1] = [orb_engine::frame::FX_SHIFT];
 
 /// This fork: the effect and its instance (0 the song's, 1 the second: `delay_b`) of a section
 /// or a mixer knob or label name.
@@ -636,7 +636,7 @@ impl Panel {
                         "shuffle" | "delay" | "limit_amt" => 0,
                         // this fork: the channels' sends into the chorus, flanger and phaser
                         "cho" | "fla" | "pha" | "cho_b" | "fla_b" | "pha_b" | "rvrb" | "rvrb_b"
-                        | "shift" | "glitch"
+                        | "shift" | "glitch" | "glitch_b"
                             if c.section.starts_with("mixer") =>
                         {
                             0
@@ -662,6 +662,7 @@ impl Panel {
                         && (c.section.starts_with("pattern") || c.section.starts_with("mixer"))
                         // GLTCH (this fork)
                         || c.id == "glitch.on"
+                        || c.id == "glitch_b.on"
                         // the FLIP faces' FX keys (this fork): every sound's effects on
                         || (FLIP_FACES.contains(&c.section.as_str()) && c.name().starts_with("fx"));
                     p.toggles.insert(c.id, on);
@@ -863,7 +864,7 @@ impl Panel {
             mute: self.mute,
             drum_solo: self.drum_solo,
             drum_mute: self.drum_mute,
-            glitch: self.glitch_steps.cells,
+            glitch: self.glitch_steps.each_ref().map(|s| s.cells),
             vintage: self.vintage,
             enabled: std::array::from_fn(|r| self.rows[r].enabled),
             tempo: self.transport.tempo,
@@ -910,7 +911,9 @@ impl Panel {
         for id in diff(&self.knobs, &e.knobs) {
             self.set_knob(&id, e.knobs[&id]);
         }
-        self.restore_glitch(&e.glitch);
+        for (i, cells) in e.glitch.iter().enumerate() {
+            self.restore_glitch(i, cells);
+        }
         // the inserts' channels as they were (the knobs may have chosen them in another order)
         if self.pcf_id != e.pcf_id {
             self.pcf_id = e.pcf_id;
@@ -1108,7 +1111,9 @@ impl Panel {
                 .then_some(2))
             // the reverb in the delay's, the pitch shifter and GLTCH in the PCF's
             .or((fx == orb_engine::frame::FX_RVRB).then_some(0))
-            .or(ONE_ONLY.contains(&fx).then_some(2));
+            .or([orb_engine::frame::FX_SHIFT, orb_engine::frame::FX_GLITCH]
+                .contains(&fx)
+                .then_some(2));
         match (home, self.slot_of(fx, inst)) {
             (Some(home), Some(now)) => step * (now as f32 - home as f32),
             _ => 0.0,
@@ -1636,7 +1641,10 @@ impl Panel {
             // the master's LIMIT key (this fork, in place of the COMP key)
             "master" if name == "limit" => self.flip(id),
             // GLTCH's 32 and its pages' keys (this fork)
-            "glitch" if matches!(name, "long" | "prev" | "next") => self.press_glitch(name),
+            "glitch" | "glitch_b" if matches!(name, "long" | "prev" | "next") => {
+                let i = crate::glitch_ui::instance(sec).unwrap_or(0);
+                self.press_glitch(i, name)
+            }
             // a DIST's kind lamp (this fork): the DIST takes that kind
             "dist" | "dist_b" if dist_kind_lamp(id).is_some() => {
                 let k = dist_kind_lamp(id).map_or(0, |x| x.1);
@@ -2314,7 +2322,12 @@ impl Panel {
                 }
             }
             // GLTCH's pages' keys (this fork), dark with no page to go to
-            "trigger" if sec == "glitch" && !self.glitch_page_key(name) => on_off(false),
+            "trigger"
+                if crate::glitch_ui::instance(sec)
+                    .is_some_and(|i| !self.glitch_page_key(i, name)) =>
+            {
+                on_off(false)
+            }
             "trigger" | "wind" | "repeat" => push(),
             "led" => on_off(self.led_on(c, now)),
             // the COMP's RATIO and THRES labels (this fork): BAL and MIX while its OTT is on
@@ -3153,8 +3166,9 @@ mod tests {
             .filter(|c| matches!(c.kind.as_str(), "switch" | "hswitch" | "vswitch"))
             .collect();
         // (this fork: the second delay's 3/16 and the second PCF's mode, + 2; the chorus's, the
-        // flanger's and the phaser's MODE, first and second, + 6; the reverb's, + 2; GLTCH's)
-        assert_eq!(switches.len(), 21);
+        // flanger's and the phaser's MODE, first and second, + 6; the reverb's, + 2; the two
+        // GLTCHes', + 2)
+        assert_eq!(switches.len(), 22);
         for c in &switches {
             if c.id == "transport.mode" {
                 // the mode switch shows its place, not a controller value

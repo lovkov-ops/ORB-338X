@@ -188,7 +188,11 @@ pub fn apply_fork(engine: &mut Engine, song: &Song) {
             engine.sub(d, song.sub[k], &song.sub_events[k]);
         }
     }
-    // this fork: the master's limiter as the app keeps it
+    // this fork: the GLTCHes' settings and steps (their tracks' events next)
+    for (i, &g) in song.glitch.iter().enumerate() {
+        engine.glitch(i, g);
+    }
+    // this fork: the master's limiter as the app keeps it, and the other such controllers
     for t in &song.fork_tracks {
         engine.fork_track(t.device, t.ctrl, t.value, &t.events);
     }
@@ -209,8 +213,6 @@ pub fn apply_fork(engine: &mut Engine, song: &Song) {
             engine.step_fx(d, (i / 16) as u8, (i % 16) as u8, v);
         }
     }
-    // and GLTCH's settings
-    engine.glitch(song.glitch);
 }
 
 /// The 44-byte header rbhost and the app write before the samples (16-bit stereo 44100 Hz PCM).
