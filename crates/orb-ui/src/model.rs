@@ -642,6 +642,8 @@ impl Panel {
                             0
                         }
                         _ if mixer_insert(&c.id).is_some() => 0,
+                        // GLTCH's CHANCE (this fork): every step plays
+                        "chance" => KNOB_MAX,
                         _ => 500,
                     };
                     p.knobs.insert(c.id, v);
@@ -1088,6 +1090,8 @@ impl Panel {
         let changed = old < 0 || behavior::knob_send(old) != behavior::knob_send(p);
         if changed {
             self.set_event(id, behavior::knob_send(p));
+            // GLTCH's GATE or CHANCE: the chosen step's too (this fork)
+            self.follow_glitch_knob(id);
         }
     }
 
@@ -1425,6 +1429,13 @@ impl Panel {
                 && !matches!(c.name(), "activity" | "solo" | "meter") =>
             {
                 true
+            }
+            // GLTCH's GATE (a Stutter's) or CHANCE (a Repeater's) by the switch (this fork)
+            sec if let Some(i) = crate::glitch_ui::instance(sec)
+                && matches!(c.name(), "gate" | "chance") =>
+            {
+                let stutter = self.switch_position(&crate::glitch_ui::id(i, "mode")) != 0;
+                self.out_of_slots(sec, c.name()) || stutter != (c.name() == "gate")
             }
             // an effect no slot holds (this fork), its face and its mixer knobs
             sec => self.out_of_slots(sec, c.name()),

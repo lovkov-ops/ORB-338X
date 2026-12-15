@@ -831,8 +831,9 @@ fn effects(b: &mut Builder) {
 
 /// GLTCH's face (this fork, the user's drawing; cuts.rs puts its controls where the drawing has
 /// them), in the PCF's slot here: the steps' screen (the app draws the steps), the Repeater /
-/// Stutter switch, the 32 key and the pages' keys, the SIZE knob, whose label shows a step's
-/// size, and the GATE knob.
+/// Stutter switch, the 32 key and the pages' keys, the SIZE knob (its dots R's or S's), whose
+/// label shows a step's size, and the GATE knob (a Stutter's) and the CHANCE knob (a
+/// Repeater's) in one place, whose label shows which the switch shows.
 fn glitch(b: &mut Builder, sec: &str) {
     b.section(sec, &format!("bg_{sec}"), 526.0, 330.0);
     b.part("on", "toggle", "power_14x14_on", 4.0, 4.0);
@@ -843,9 +844,12 @@ fn glitch(b: &mut Builder, sec: &str) {
     b.part("long", "toggle", "glitch32_off", 44.0, 43.0);
     b.part("prev", "trigger", "glitchprev_off", 56.0, 43.0);
     b.part("next", "trigger", "glitchnext_off", 68.0, 43.0);
-    b.knob_of("glitchsize", "size", KNOB_SIZE, 10.0, 59.0, 2.0 / 12.0);
+    b.part("dots", "glitchlabel", "glitchdots_r", 10.0, 59.0);
+    b.knob_of("glitchsize", "size", KNOB_SIZE, 10.0, 59.0, 3.0 / 12.0);
     b.part("size_label", "glitchlabel", "glitchlbl_size", 9.0, 81.0);
     b.knob("gate", KNOB_FX, 51.0, 59.0, 0.5);
+    b.knob("chance", KNOB_FX, 51.0, 59.0, 1.0);
+    b.part("gate_label", "glitchlabel", "glitchlbl_gate", 50.0, 81.0);
 }
 
 /// The pitch shifter's face (this fork, the user's drawing; cuts.rs puts its controls where the

@@ -2528,13 +2528,16 @@ fn a_303s_step_lamps_keep_its_sound_from_a_slot() {
 fn a_glitch() {
     use crate::glitch::{Cell, Glitch};
     let with = |cells: &[(usize, u8, u8)], send: u8| {
-        let mut g = Glitch {
-            gate: 40,
-            ..Glitch::default()
-        };
+        let mut g = Glitch::default();
         g.send[0] = send;
         for &(at, len, size) in cells {
-            g.cells[at] = Cell { len, size };
+            g.cells[at] = Cell {
+                len,
+                size,
+                stutter: true,
+                gate: 40,
+                ..Cell::default()
+            };
         }
         g
     };
@@ -2553,7 +2556,7 @@ fn a_glitch() {
         e.render(&mut buf, 64 * 400);
         (buf, e.frame.meters_glitch[0])
     };
-    let steps = [(1, 2, 2)];
+    let steps = [(1, 2, 3)];
     let (song, _) = render(0, true, true, with(&steps, 0));
     let same = |x: (Vec<i16>, u8)| x.0 == song;
     assert!(same(render(0, true, true, with(&[], 127))));
@@ -2592,13 +2595,16 @@ fn two_glitches_and_their_controllers() {
     use crate::glitch::{self, Cell, Glitch, ctrl};
     use crate::song::Device;
     let steps = |cells: &[(usize, u8, u8)]| {
-        let mut g = Glitch {
-            gate: 40,
-            ..Glitch::default()
-        };
+        let mut g = Glitch::default();
         g.send[0] = 127;
         for &(at, len, size) in cells {
-            g.cells[at] = Cell { len, size };
+            g.cells[at] = Cell {
+                len,
+                size,
+                stutter: true,
+                gate: 40,
+                ..Cell::default()
+            };
         }
         g
     };
@@ -2619,7 +2625,7 @@ fn two_glitches_and_their_controllers() {
         (buf, e.frame.meters_glitch)
     };
     let none = |_: &mut Engine| {};
-    let (a, b) = (steps(&[(1, 2, 2)]), steps(&[(3, 1, 0)]));
+    let (a, b) = (steps(&[(1, 2, 3)]), steps(&[(3, 1, 0)]));
     let dry = render([FX_PHA, FX_FLA], [a, b], &none).0;
     let (one, m) = render([FX_PHA, FX_GLITCH], [a, b], &none);
     assert!(one != dry && m[0] > 0 && m[1] == 0);
@@ -2643,8 +2649,14 @@ fn two_glitches_and_their_controllers() {
     // a song's values are live and the pattern-mode copy; a move is live only, the song mode
     // keeps what pattern mode had
     let mut e = Engine::new(tables(), Devices::implemented(None));
-    let gate = ctrl(1, glitch::GATE);
-    e.glitch(1, Glitch { gate: 9, ..a });
+    let gate = ctrl(1, glitch::SEND);
+    e.glitch(
+        1,
+        Glitch {
+            send: [9, 0, 0, 0],
+            ..a
+        },
+    );
     let delay = |e: &Engine| {
         (
             e.frame.devices.delay.fork_param(gate),

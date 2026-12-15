@@ -694,12 +694,14 @@ mod tests {
                         m.pan[11] = 0;
                     }
                     let own = with_lamp(0, 3, own);
-                    let mut g = Glitch {
+                    let mut g = Glitch::default();
+                    g.cells[0] = Cell {
+                        len: 3,
+                        size: 1,
                         stutter,
                         gate: 20,
-                        ..Glitch::default()
+                        ..Cell::default()
                     };
-                    g.cells[0] = Cell { len: 3, size: 1 };
                     hits_through(is808, inst, m, &[(0, own), (2, own)], |e, c| {
                         e.mixer_global(SLOT + 3, FX_GLITCH);
                         let mut g = g;

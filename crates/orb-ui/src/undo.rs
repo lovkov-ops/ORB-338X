@@ -80,12 +80,17 @@ const DRAWN: &str = "arranger.points";
 const NOTES: &str = "notes";
 /// The step a drag of the arranger's marked cells edits.
 const CELLS: &str = "arranger.cells";
-/// The steps a drag on GLTCH's steps or a turn of its SIZE knob edits.
-const GLITCH: [&str; 4] = [
+/// The steps a drag on GLTCH's steps or a turn of its SIZE, GATE or CHANCE knob edits (the
+/// last two edit the chosen step too).
+const GLITCH: [&str; 8] = [
     "glitch.steps",
     "glitch.size",
+    "glitch.gate",
+    "glitch.chance",
     "glitch_b.steps",
     "glitch_b.size",
+    "glitch_b.gate",
+    "glitch_b.chance",
 ];
 
 impl History {

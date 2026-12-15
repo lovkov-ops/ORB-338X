@@ -1452,7 +1452,15 @@ impl App {
                             Some(p) if c.name() == "wave" => (p.x >= rect.center().x) as u8,
                             _ => 1 - self.panel.switch_position(&c.id),
                         };
-                        self.panel.set_switch(&c.id, v);
+                        // GLTCH's R-S (this fork): a step's kind, no controller
+                        if let Some(i) = crate::glitch_ui::instance(&c.section)
+                            && c.name() == "mode"
+                        {
+                            self.undo.drawing();
+                            self.panel.set_glitch_mode(i, v != 0);
+                        } else {
+                            self.panel.set_switch(&c.id, v);
+                        }
                     }
                     _ => {}
                 }

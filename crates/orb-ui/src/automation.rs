@@ -121,12 +121,8 @@ const SHIFT: &[(&str, &str)] = &[
     ("spread", "SPREAD"),
     ("on", "ON"),
 ];
-const GLITCH: &[(&str, &str)] = &[
-    ("on", "ON"),
-    ("mode", "R-S"),
-    ("long", "32"),
-    ("gate", "GATE"),
-];
+/// (GATE and CHANCE are each step's, no row.)
+const GLITCH: &[(&str, &str)] = &[("on", "ON"), ("long", "32")];
 /// A channel's EQ and COMP face, after its sends.
 const CHANNEL: [(&str, &str); 3] = [("eq_lo", "EQ LO"), ("eq_mid", "EQ MID"), ("eq_hi", "EQ HI")];
 const COMP: [(&str, &str); 4] = [

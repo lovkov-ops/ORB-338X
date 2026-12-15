@@ -5,12 +5,17 @@
 //! A click on an empty place makes a step as long as its size (SIZE's), a click on a step
 //! chooses it: it blinks yellow and SIZE sets its size. A drag makes it longer or shorter, over
 //! the row's end too; a double click takes it away. SIZE's label shows the size of the step
-//! under the pointer, or of the chosen one.
+//! under the pointer, or of the chosen one. The R-S switch is the chosen step's kind (or the
+//! next new one's): a Stutter's step is striped, and the knob beside SIZE is GATE (a Stutter's)
+//! or CHANCE (a Repeater's) as the switch is.
 
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, Ui};
-use orb_engine::glitch::{COUNT, Cell, FIRST_SIZE, Glitch, PAGE, RANDOM, STEPS};
+use orb_engine::glitch::{
+    COUNT, Cell, FIRST_CHANCE, FIRST_GATE, FIRST_SIZE, Glitch, PAGE, RANDOM, STEPS, STUTTER_SIZES,
+    stutter_size,
+};
 
 use crate::app::{App, View, paint_part, paint_part_rotated, primary_press};
 use crate::behavior;
@@ -96,9 +101,7 @@ impl Panel {
         let knob = |id: &str| behavior::knob_send(self.knob(id)).clamp(0, 127) as u8;
         Glitch {
             on: self.toggle_on(&id(i, "on")),
-            stutter: self.switch_position(&id(i, "mode")) != 0,
             long: self.toggle_on(&id(i, "long")),
-            gate: knob(&id(i, "gate")),
             send: std::array::from_fn(|c| knob(&send_id(i, c))),
             cells: self.glitch_steps[i].cells,
         }
@@ -108,9 +111,10 @@ impl Panel {
     pub fn put_glitch(&mut self, i: usize, g: &Glitch) {
         self.put_toggle(&id(i, "on"), g.on);
         self.put_toggle(&id(i, "long"), g.long);
-        self.put_switch(&id(i, "mode"), g.stutter.into());
         let sends = (0..4).map(|c| (send_id(i, c), g.send[c]));
-        for (id, v) in sends.chain([(id(i, "gate"), g.gate)]) {
+        // GATE and CHANCE: a new step's
+        let knobs = [(id(i, "gate"), FIRST_GATE), (id(i, "chance"), FIRST_CHANCE)];
+        for (id, v) in sends.chain(knobs) {
             // a knob already at the value keeps its position (the middle is 500, not 504)
             if behavior::knob_send(self.knob(&id)) != i32::from(v) {
                 self.put_knob(&id, behavior::knob_from_engine(v.into()));
@@ -129,6 +133,7 @@ impl Panel {
         s.chosen = s.chosen.filter(|&at| cells[at].len > 0);
         if let Some(at) = s.chosen {
             (s.want, s.size) = (cells[at].len, cells[at].size);
+            self.put_step_knobs(i, &cells[at]);
         }
         if !self.toggle_on(&id(i, "long")) {
             self.glitch_steps[i].page = 0;
@@ -145,19 +150,85 @@ impl Panel {
         }
     }
 
-    /// Chooses GLTCH `i`'s step at `at`: SIZE is its size.
+    /// Chooses GLTCH `i`'s step at `at`: SIZE is its size, the R-S switch its kind, GATE and
+    /// CHANCE its.
     pub fn choose_glitch(&mut self, i: usize, at: usize) {
         let s = &mut self.glitch_steps[i];
         let c = s.cells[at];
         (s.chosen, s.want, s.size) = (Some(at), c.len, c.size);
+        self.put_switch(&id(i, "mode"), c.stutter.into());
+        self.put_step_knobs(i, &c);
+    }
+
+    /// GLTCH `i`'s GATE and CHANCE knobs at step `c`'s, without an event.
+    fn put_step_knobs(&mut self, i: usize, c: &Cell) {
+        for (name, v) in [("gate", c.gate), ("chance", c.chance)] {
+            let id = id(i, name);
+            if behavior::knob_send(self.knob(&id)) != i32::from(v) {
+                self.put_knob(&id, behavior::knob_from_engine(v.into()));
+            }
+        }
+    }
+
+    /// A GLTCH's GATE or CHANCE knob `id` moved: the chosen step's GATE or CHANCE too (with
+    /// none chosen the knob is the next new step's).
+    pub(crate) fn follow_glitch_knob(&mut self, knob: &str) {
+        let Some((i, gate)) = (0..COUNT).find_map(|i| {
+            let gate = knob == id(i, "gate");
+            (gate || knob == id(i, "chance")).then_some((i, gate))
+        }) else {
+            return;
+        };
+        let Some(at) = self.glitch_steps[i].chosen else {
+            return;
+        };
+        let v = behavior::knob_send(self.knob(knob)).clamp(0, 127) as u8;
+        self.edit_glitch(i, |g| {
+            let c = &mut g.cells[at];
+            if gate { c.gate = v } else { c.chance = v }
+        });
+    }
+
+    /// GLTCH `i`'s GATE and CHANCE knobs' values, a new step's.
+    fn step_knobs(&self, i: usize) -> (u8, u8) {
+        let knob = |name: &str| behavior::knob_send(self.knob(&id(i, name))).clamp(0, 127) as u8;
+        (knob("gate"), knob("chance"))
+    }
+
+    /// Whether GLTCH `i`'s R-S switch is at S: the chosen step is a Stutter's, or the next new
+    /// one will be.
+    pub fn glitch_stutter(&self, i: usize) -> bool {
+        self.switch_position(&id(i, "mode")) != 0
+    }
+
+    /// GLTCH `i`'s R-S switch: the chosen step's kind, or the next new one's (on S, SIZE at
+    /// the nearest size a Stutter's step has).
+    pub fn set_glitch_mode(&mut self, i: usize, stutter: bool) {
+        self.put_switch(&id(i, "mode"), stutter.into());
+        let s = &mut self.glitch_steps[i];
+        if stutter {
+            s.size = stutter_size(s.size);
+        }
+        if let Some(at) = s.chosen {
+            self.edit_glitch(i, |g| g.set_stutter(at, stutter));
+            let s = &mut self.glitch_steps[i];
+            s.size = s.cells[at].size;
+        }
     }
 
     /// A new step of GLTCH `i` at `at`, of SIZE's size (or the nearest shorter one there is
-    /// room for), chosen.
+    /// room for), the R-S switch's kind and the GATE and CHANCE knobs' values, chosen.
     pub fn add_glitch(&mut self, i: usize, at: usize) -> bool {
         let size = self.glitch_steps[i].size;
+        let stutter = self.glitch_stutter(i);
+        let (gate, chance) = self.step_knobs(i);
         let mut added = false;
-        self.edit_glitch(i, |g| added = g.add(at, size));
+        self.edit_glitch(i, |g| {
+            added = g.add(at, size, stutter);
+            if added {
+                (g.cells[at].gate, g.cells[at].chance) = (gate, chance);
+            }
+        });
         if added {
             self.choose_glitch(i, at);
             // its length is its size's until a drag gives it one
@@ -177,9 +248,14 @@ impl Panel {
         self.glitch_steps[i].want = self.glitch_steps[i].cells[at].len;
     }
 
-    /// GLTCH `i`'s SIZE: the chosen step's size, or the next new one's.
+    /// GLTCH `i`'s SIZE: the chosen step's size, or the next new one's (on S, one a Stutter's
+    /// step has).
     pub fn set_glitch_size(&mut self, i: usize, size: u8) {
-        let size = size.min(RANDOM);
+        let size = if self.glitch_stutter(i) {
+            stutter_size(size)
+        } else {
+            size.min(RANDOM)
+        };
         let Some(at) = self.glitch_steps[i].chosen else {
             self.glitch_steps[i].size = size;
             return;
@@ -261,14 +337,32 @@ fn place(p: egui::Vec2, page: usize) -> usize {
     page * PAGE + row * ROW + col
 }
 
-/// The knob's place for a size, and back.
-fn knob_of(size: u8) -> i32 {
-    behavior::KNOB_MAX * i32::from(size) / i32::from(RANDOM)
+/// The knob's place for a size, and back: thirteen places, or on S (`stutter`) eight, those of
+/// [`STUTTER_SIZES`].
+fn knob_of(size: u8, stutter: bool) -> i32 {
+    let (place, last) = if stutter {
+        let size = stutter_size(size);
+        let place = STUTTER_SIZES.iter().position(|&s| s == size).unwrap_or(0);
+        (place as i32, STUTTER_SIZES.len() as i32 - 1)
+    } else {
+        (i32::from(size.min(RANDOM)), i32::from(RANDOM))
+    };
+    behavior::KNOB_MAX * place / last
 }
 
-fn size_of(p: i32) -> u8 {
+fn size_of(p: i32, stutter: bool) -> u8 {
     let max = behavior::KNOB_MAX;
-    ((p * i32::from(RANDOM) + max / 2) / max).clamp(0, RANDOM.into()) as u8
+    let last = if stutter {
+        STUTTER_SIZES.len() as i32 - 1
+    } else {
+        i32::from(RANDOM)
+    };
+    let place = ((p * last + max / 2) / max).clamp(0, last) as usize;
+    if stutter {
+        STUTTER_SIZES[place]
+    } else {
+        place as u8
+    }
 }
 
 /// The part of a step on a page: the places (0..16, its end not in it) in each row, and whether
@@ -423,6 +517,19 @@ impl App {
                 let stroke = Stroke::new(0.6 * view.scale, color);
                 let fill = SCREEN.lerp_to_gamma(color, 0.5);
                 p.rect(r, round, fill, stroke, egui::StrokeKind::Inside);
+                // a Stutter's step: thin stripes across it
+                if cell.stutter {
+                    let line = Stroke::new(0.5 * view.scale, color);
+                    let n = ((r.width() / (2.0 * view.scale)) as usize).max(1);
+                    let inner = r.shrink(1.0 * view.scale);
+                    for k in 1..n {
+                        let x = r.min.x + k as f32 * r.width() / n as f32;
+                        p.line_segment(
+                            [Pos2::new(x, inner.min.y), Pos2::new(x, inner.max.y)],
+                            line,
+                        );
+                    }
+                }
                 // it comes from the row before, it goes on in the next
                 let marks = [
                     (from, r.min.x + 2.0 * view.scale),
@@ -449,7 +556,7 @@ impl App {
         }
     }
 
-    /// The SIZE knob: thirteen places, no arc.
+    /// The SIZE knob: thirteen places, or eight on S, no arc.
     pub(crate) fn glitch_size_knob(&mut self, ui: &mut Ui, view: &View, c: &Ctl, rect: Rect) {
         let i = instance(&c.section).unwrap_or(0);
         let r = self.glitch_hit(ui, c, rect);
@@ -465,15 +572,16 @@ impl App {
                 self.undo.drawing();
             }
             let size = self.panel.glitch_steps[i].size;
+            let stutter = self.panel.glitch_stutter(i);
             let t = *self.glitch_hand[i].turn.get_or_insert_with(|| Turn {
-                p0: knob_of(size),
+                p0: knob_of(size, stutter),
                 y0: ui
                     .input(|i| i.pointer.press_origin())
                     .map_or(p.y, |p| view.to_panel(p).y),
                 fine: ui.input(|i| i.modifiers.shift),
             });
             let v = behavior::knob_drag(t.p0, t.y0, p.y, behavior::knob_span(&c.id), t.fine);
-            self.panel.set_glitch_size(i, size_of(v));
+            self.panel.set_glitch_size(i, size_of(v, stutter));
         } else {
             self.glitch_hand[i].turn = None;
         }
@@ -482,7 +590,9 @@ impl App {
         }
         let k = crate::art::knob_design(&c.part);
         paint_part(ui, &format!("{}_body", k.name), rect);
-        let angle = behavior::knob_angle(knob_of(self.panel.glitch_steps[i].size)).to_radians();
+        let size = self.panel.glitch_steps[i].size;
+        let place = knob_of(size, self.panel.glitch_stutter(i));
+        let angle = behavior::knob_angle(place).to_radians();
         let pivot = egui::Vec2::new(k.cx / k.w, k.cy / k.h);
         let pointer = format!("{}_pointer", k.name);
         paint_part_rotated(ui, &pointer, rect, Some((angle, pivot)));
@@ -497,8 +607,18 @@ impl App {
         knob.or(self.glitch_hand[i].hover).or(chosen)
     }
 
+    /// SIZE's label, or the knob's in GATE's place: GATE or CHANCE as the switch is.
     pub(crate) fn glitch_label(&self, ui: &Ui, c: &Ctl, rect: Rect) {
-        let name = match self.glitch_label_size(instance(&c.section).unwrap_or(0)) {
+        let i = instance(&c.section).unwrap_or(0);
+        let stutter = self.panel.glitch_stutter(i);
+        let name = match self.glitch_label_size(i) {
+            // the SIZE knob's dots: its thirteen places, or the eight on S
+            _ if c.name() == "dots" => {
+                ["glitchdots_r", "glitchdots_s"][usize::from(stutter)].into()
+            }
+            _ if c.name() == "gate_label" => {
+                ["glitchlbl_chance", "glitchlbl_gate"][usize::from(stutter)].to_string()
+            }
             Some(size) => format!("glitchlbl_{size}"),
             None => "glitchlbl_size".to_string(),
         };
@@ -517,13 +637,17 @@ mod tests {
         assert_eq!(p.glitch(0), Glitch::default());
         let mut g = Glitch {
             on: false,
-            stutter: true,
             long: true,
-            gate: 127,
             send: [1, 64, 126, 127],
             ..Default::default()
         };
-        g.cells[15] = Cell { len: 3, size: 12 };
+        g.cells[15] = Cell {
+            len: 3,
+            size: 12,
+            stutter: true,
+            chance: 30,
+            gate: 127,
+        };
         p.put_glitch(0, &g);
         assert_eq!(p.glitch(0), g);
         assert!(p.events.is_empty());
@@ -546,9 +670,38 @@ mod tests {
     #[test]
     fn the_size_knobs_places() {
         for s in 0..=RANDOM {
-            assert_eq!(size_of(knob_of(s)), s);
+            assert_eq!(size_of(knob_of(s, false), false), s);
+            assert_eq!(size_of(knob_of(s, true), true), stutter_size(s));
         }
-        assert_eq!((size_of(0), size_of(behavior::KNOB_MAX)), (0, RANDOM));
+        assert_eq!(
+            (size_of(0, false), size_of(behavior::KNOB_MAX, false)),
+            (0, RANDOM)
+        );
+        // on S eight places, the ends 1/64 and RND
+        assert_eq!(
+            (size_of(0, true), size_of(behavior::KNOB_MAX, true)),
+            (1, RANDOM)
+        );
+        let places: Vec<i32> = STUTTER_SIZES.iter().map(|&s| knob_of(s, true)).collect();
+        assert_eq!(places, [0, 142, 285, 428, 571, 714, 857, 1000]);
+    }
+
+    #[test]
+    fn s_keeps_a_stutters_sizes() {
+        let mut p = Panel::new();
+        p.set_glitch_size(0, 0);
+        p.set_glitch_mode(0, true);
+        assert_eq!(p.glitch_steps[0].size, 1, "1/128 on S is 1/64");
+        p.set_glitch_size(0, 10);
+        assert_eq!(p.glitch_steps[0].size, 7, "no 1/2T on S");
+        p.set_glitch_mode(0, false);
+        p.set_glitch_size(0, 11);
+        assert!(p.add_glitch(0, 0));
+        assert_eq!(p.glitch_steps[0].cells[0].size, 11);
+        // the chosen step to S: 1/8, as SIZE
+        p.set_glitch_mode(0, true);
+        let c = p.glitch_steps[0].cells[0];
+        assert!(c.stutter && c.size == 7 && p.glitch_steps[0].size == 7);
     }
 
     #[test]
@@ -565,6 +718,38 @@ mod tests {
         assert!(pieces(0, 4, 1, 32).is_empty());
     }
 
+    /// The R-S switch: the chosen step's kind, or the next new one's; GATE shows at S, CHANCE
+    /// at R.
+    #[test]
+    fn each_step_its_kind() {
+        let mut p = Panel::new();
+        let knob = |p: &Panel, name: &str| {
+            let c = crate::layout::controls().into_iter();
+            let c = c.into_iter().find(|c| c.id == id(0, name)).unwrap();
+            !p.hidden(&c)
+        };
+        p.put_slot(2, orb_engine::frame::FX_GLITCH);
+        assert!(!p.glitch_stutter(0) && knob(&p, "chance") && !knob(&p, "gate"));
+        assert!(p.add_glitch(0, 0));
+        p.set_glitch_mode(0, true);
+        assert!(p.glitch_steps[0].cells[0].stutter, "the chosen one");
+        assert!(knob(&p, "gate") && !knob(&p, "chance"));
+        // no step chosen: the next new one's
+        p.glitch_steps[0].chosen = None;
+        p.events.clear();
+        p.set_glitch_mode(0, false);
+        assert!(p.events.is_empty() && p.glitch_steps[0].cells[0].stutter);
+        assert!(p.add_glitch(0, 4) && !p.glitch_steps[0].cells[4].stutter);
+        p.glitch_steps[0].chosen = None;
+        p.set_glitch_mode(0, true);
+        assert!(p.add_glitch(0, 8) && p.glitch_steps[0].cells[8].stutter);
+        // choosing a step shows its kind
+        p.choose_glitch(0, 4);
+        assert!(!p.glitch_stutter(0));
+        p.choose_glitch(0, 0);
+        assert!(p.glitch_stutter(0));
+    }
+
     /// The chosen step's length follows its size until it was given one.
     #[test]
     fn sizes_and_lengths() {
@@ -575,7 +760,8 @@ mod tests {
             cell(&p, 0),
             Cell {
                 len: 1,
-                size: FIRST_SIZE
+                size: FIRST_SIZE,
+                ..Cell::default()
             }
         );
         p.set_glitch_size(0, 10);

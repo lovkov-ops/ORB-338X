@@ -159,8 +159,8 @@ mod tests {
         // the back key, + 64; each drum sound's MUTE and SOLO lamps, + 44; the COMP faces'
         // sidechain knob and label, + 8, and the 303s' lamp, + 2; the pitch shifter's face, 10
         // controls, + 10, its sends and their labels, + 8; GLTCH's face, 11, its knobs and
-        // their labels, + 8, and the second GLTCH's, + 19)
-        assert_eq!(c.len(), 979);
+        // their labels, + 8, and the second GLTCH's, + 19; their CHANCE knobs and its label, + 4)
+        assert_eq!(c.len(), 985);
         assert!(c.iter().all(|c| c.w > 0.0 && c.h > 0.0));
         let play = c.iter().find(|c| c.id == "transport.play").unwrap();
         // the mockup's play key (this fork, orb-ui-art's cuts.rs)

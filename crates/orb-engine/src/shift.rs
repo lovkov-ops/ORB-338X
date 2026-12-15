@@ -31,9 +31,9 @@ pub const TUNE2: usize = 3;
 pub const VOL2: usize = 4;
 pub const SPREAD: usize = 5;
 pub const PARAMS: usize = 6;
-/// The controllers at first: on, the voices detuned 0.35 semitones up and down, both at 75%,
-/// spread 75%.
-pub const DEFAULTS: [u8; PARAMS] = [1, 69, 96, 59, 96, 96];
+/// The controllers at first: on, the voices detuned 14 cents up and down, both at 75%, spread
+/// 75%.
+pub const DEFAULTS: [u8; PARAMS] = [1, 66, 96, 62, 96, 96];
 
 /// A TUNE knob's middle (no shift).
 pub const MIDDLE: u8 = 64;

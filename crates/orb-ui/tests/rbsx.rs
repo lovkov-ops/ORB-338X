@@ -757,7 +757,7 @@ fn an_rbsx_keeps_the_303s_sidechain() {
 #[test]
 fn an_rbsx_keeps_the_glitch() {
     use orb_engine::frame::FX_GLITCH;
-    use orb_engine::glitch::{Cell, GATE, Glitch, ctrl};
+    use orb_engine::glitch::{Cell, Glitch, SEND, ctrl};
     use orb_engine::song::Device;
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::new();
@@ -768,22 +768,36 @@ fn an_rbsx_keeps_the_glitch() {
     h.app.panel.put_slot(3, FX_GLITCH);
     let mut g = Glitch {
         on: false,
-        stutter: true,
         long: true,
-        gate: 90,
         send: [127, 0, 3, 64],
         ..Default::default()
     };
-    g.cells[4] = Cell { len: 2, size: 5 };
-    g.cells[20] = Cell { len: 12, size: 12 };
+    g.cells[4] = Cell {
+        len: 2,
+        size: 5,
+        stutter: true,
+        gate: 90,
+        ..Cell::default()
+    };
+    g.cells[20] = Cell {
+        len: 12,
+        size: 12,
+        chance: 40,
+        ..Cell::default()
+    };
     let mut g2 = Glitch {
-        gate: 30,
         send: [0, 0, 127, 0],
         ..Default::default()
     };
-    g2.cells[0] = Cell { len: 1, size: 1 };
-    // as a song gives them, and the second one's GATE moves in song mode
-    let gate = ctrl(1, GATE);
+    g2.cells[0] = Cell {
+        len: 1,
+        size: 1,
+        stutter: true,
+        gate: 30,
+        ..Cell::default()
+    };
+    // as a song gives them, and channel 3's knob of the second one moves in song mode
+    let gate = ctrl(1, SEND + 2);
     let track = [(0, 30), (768, 100)];
     for (i, g) in [g, g2].into_iter().enumerate() {
         h.app.panel.put_glitch(i, &g);
@@ -793,7 +807,7 @@ fn an_rbsx_keeps_the_glitch() {
         .link
         .as_mut()
         .unwrap()
-        .send_fork_track(Device::Delay, gate, 30, &track);
+        .send_fork_track(Device::Delay, gate, 127, &track);
     h.calls(2);
     h.calls(2);
     let kept = h.app.gen_state();

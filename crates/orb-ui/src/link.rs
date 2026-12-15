@@ -243,17 +243,12 @@ pub fn controls() -> HashMap<String, (Device, u8)> {
     for (r, d) in ROW_DEVICES.into_iter().enumerate() {
         add(format!("pattern{}.on", r + 1), d, 0);
     }
-    // this fork: the GLTCHes' switches and knobs, and the channels' knobs of them, the delay's
-    // controllers (orb_engine::glitch)
+    // this fork: the GLTCHes' switches, and the channels' knobs of them, the delay's
+    // controllers (orb_engine::glitch; GATE and CHANCE are each step's, glitch_ui.rs)
     for i in 0..orb_engine::glitch::COUNT {
         use crate::glitch_ui::{id, send_id};
-        use orb_engine::glitch::{GATE, LONG, ON, SEND, STUTTER, ctrl};
-        for (name, p) in [
-            ("on", ON),
-            ("mode", STUTTER),
-            ("long", LONG),
-            ("gate", GATE),
-        ] {
+        use orb_engine::glitch::{LONG, ON, SEND, ctrl};
+        for (name, p) in [("on", ON), ("long", LONG)] {
             add(id(i, name), Device::Delay, ctrl(i, p));
         }
         for c in 0..4 {
@@ -1625,7 +1620,8 @@ impl Link {
     pub fn sync_glitch(&mut self, i: usize, cells: &[Cell; orb_engine::glitch::STEPS]) {
         if self.glitch[i] != *cells {
             self.glitch[i] = *cells;
-            self.backlog.push_back(Command::GlitchSteps(i, *cells));
+            self.backlog
+                .push_back(Command::GlitchSteps(i, Box::new(*cells)));
             self.flush();
         }
     }
@@ -1635,7 +1631,7 @@ impl Link {
     /// events go with [`Link::send_fork_track`].
     pub fn send_glitch(&mut self, i: usize, g: Glitch) {
         self.glitch[i] = g.cells;
-        self.backlog.push_back(Command::Glitch(i, g));
+        self.backlog.push_back(Command::Glitch(i, Box::new(g)));
         self.flush();
     }
 

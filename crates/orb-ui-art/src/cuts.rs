@@ -281,7 +281,7 @@ fn shift_face(c: &mut Cuts) {
 
 /// The sizes of GLTCH's steps as its SIZE label shows them, the labels' parts `glitchlbl_0`..
 pub const GLITCH_SIZES: [&str; 13] = [
-    "1/128", "1/64", "1/32", "1/32T", "1/16", "1/16T", "1/8", "1/8T", "1/4", "1/4T", "1/2", "1/2T",
+    "1/128", "1/64", "1/32T", "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/4", "1/2T", "1/2",
     "RND",
 ];
 
@@ -372,6 +372,29 @@ fn glitch_face(c: &mut Cuts) {
     let cap = grp(m, "0.9.8");
     let pointer = grp(m, "0.9.9");
     let (x, y) = center(&cap);
+    // SIZE's dots: the drawing's thirteen (R), and on S eight where the knob stops (the
+    // drawing `fx glitch stutter.svg` has them), each the color of its size's steps
+    let dots: Vec<String> = (0..8).map(|d| format!("0.9.{d}")).collect();
+    let dots = grps(m, &dots.iter().map(String::as_str).collect::<Vec<_>>());
+    let (bx, by) = (x - 11.0, y - 11.0);
+    c.parts
+        .push(part("glitchdots_r", bx, by, 22.0, 22.0, &body(&dots)));
+    let colors = [
+        "#4c7fe6", "#4dd9e5", "#4dd9e5", "#4ce666", "#4ce666", "#c0e01f", "#c0e01f", "#ff3b2f",
+    ];
+    let s: String = colors
+        .iter()
+        .enumerate()
+        .map(|(k, color)| {
+            let a = (-135.0 + 270.0 * k as f32 / 7.0).to_radians();
+            let (cx, cy) = (x + 10.1 * a.sin(), y - 10.1 * a.cos());
+            let (cx, cy) = (crate::svg::n(cx), crate::svg::n(cy));
+            format!(r#"<circle cx="{cx}" cy="{cy}" r="0.7" fill="{color}"/>"#)
+        })
+        .collect();
+    c.parts.push(part("glitchdots_s", bx, by, 22.0, 22.0, &s));
+    c.take(&dots);
+    c.place("glitch.dots", bx, by);
     knob(c, "knob_size", &cap, &pointer, (x, y, 22.0, 22.0));
     c.take(&cap);
     c.take(&pointer);
@@ -380,6 +403,8 @@ fn glitch_face(c: &mut Cuts) {
     let (gx, gy) = center(&grp(m, "0.11.1"));
     c.take(&v);
     c.place("glitch.gate", gx - 11.0, gy - 11.0);
+    // CHANCE in GATE's place (the R switch shows it, S GATE)
+    c.place("glitch.chance", gx - 11.0, gy - 11.0);
     // the SIZE label and the sizes in its place
     let label = grp(m, "0.4");
     let (w, h) = (24.0, 5.0);
@@ -393,6 +418,17 @@ fn glitch_face(c: &mut Cuts) {
     }
     c.take(&label);
     c.place("glitch.size_label", lx, ly);
+    // the GATE label, and CHANCE in its place
+    let label = grp(m, "0.10");
+    let (lx, ly) = (gx - w / 2.0, bbox(&label).cy() - h / 2.0);
+    c.parts
+        .push(part("glitchlbl_gate", lx, ly, w, h, &body(&label)));
+    c.parts
+        .push(Part::new("glitchlbl_chance".to_string(), w, h, |s| {
+            crate::font::label(s, w / 2.0, h / 2.0, 3.0, "#e9edf2", "CHANCE");
+        }));
+    c.take(&label);
+    c.place("glitch.gate_label", lx, ly);
     c.background(m, "glitch", "bg_glitch", Bx::new(526.0, 330.0, 82.0, 90.0));
     // and the second one's
     second_faces(c, &["glitch"]);

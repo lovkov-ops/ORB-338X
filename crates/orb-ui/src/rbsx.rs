@@ -25,7 +25,7 @@ use crate::lfo;
 use crate::random::{MOVES, PARAMS};
 use crate::scale::{KEYS, SCALES, ScaleKeys};
 use orb_engine::frame::voices::{self, VoiceMix};
-use orb_engine::glitch::{COUNT as GLITCHES, Cell, Glitch, SIZES};
+use orb_engine::glitch::{COUNT as GLITCHES, Cell, FIRST_CHANCE, FIRST_GATE, Glitch, SIZES};
 use orb_engine::seq::top_value;
 use orb_engine::song::Device;
 use orb_engine::{step_fx, step_own};
@@ -349,35 +349,45 @@ pub fn encode(state: &GenState) -> Vec<u8> {
     body
 }
 
-/// The panel's id of a GLTCH controller of the delay's (`glitch.gate`, `mixer2.glitch_b`).
+/// The panel's id of a GLTCH controller of the delay's (`glitch.on`, `mixer2.glitch_b`); none
+/// for 1 and 3, GATE and CHANCE before each step had its own (a song's events of them go).
 fn glitch_ctrl_id(ctrl: u8) -> Option<String> {
     use crate::glitch_ui::{id, send_id};
-    use orb_engine::glitch::{GATE, LONG, ON, SEND};
+    use orb_engine::glitch::{LONG, ON, SEND};
     let (i, p) = orb_engine::glitch::of_ctrl(ctrl)?;
     Some(match p {
         ON => id(i, "on"),
         LONG => id(i, "long"),
-        GATE => id(i, "gate"),
         _ if p >= SEND => send_id(i, (p - SEND) as usize),
-        _ => id(i, "stutter"),
+        _ => return None,
     })
 }
 
-/// GLTCH `i`'s lines: its switches and knobs, then its steps, `sixteenth:length:size,...`.
+/// GLTCH `i`'s lines: its switches and knobs, then its steps, `sixteenth:length:size,...`, a
+/// Stutter's with `:S` after its size, then its CHANCE (`:C90`) and GATE (`:G40`) when they are
+/// not a new step's.
 fn glitch_lines(i: usize, g: &Glitch) -> Vec<String> {
     use crate::glitch_ui::{id, send_id};
     let cells = g.cells.iter().enumerate().filter(|(_, c)| c.len > 0);
     let cells: Vec<String> = cells
         .map(|(at, c)| {
             let size = SIZES.get(c.size as usize).map_or("", |s| s.0);
-            format!("{at}:{}:{size}", c.len)
+            let mut e = format!("{at}:{}:{size}", c.len);
+            if c.stutter {
+                e.push_str(":S");
+            }
+            if c.chance != FIRST_CHANCE {
+                e.push_str(&format!(":C{}", c.chance));
+            }
+            if c.gate != FIRST_GATE {
+                e.push_str(&format!(":G{}", c.gate));
+            }
+            e
         })
         .collect();
     let mut lines = vec![
         format!("{}={}", id(i, "on"), g.on as u8),
-        format!("{}={}", id(i, "stutter"), g.stutter as u8),
         format!("{}={}", id(i, "long"), g.long as u8),
-        format!("{}={}", id(i, "gate"), g.gate),
     ];
     lines.extend((0..4).map(|c| format!("{}={}", send_id(i, c), g.send[c])));
     lines.push(format!("{}={}", id(i, "steps"), cells.join(",")));
@@ -391,22 +401,43 @@ fn glitch_of<'a>(i: usize, get: impl Fn(&str) -> Option<&'a str>) -> Glitch {
     let flag = |key: &str, new: bool| get(key).map_or(new, |v| v == "1");
     let knob = |key: &str, new: u8| get(key).and_then(|v| v.parse().ok()).unwrap_or(new);
     g.on = flag(&id(i, "on"), g.on);
-    g.stutter = flag(&id(i, "stutter"), g.stutter);
+    // (a song of the first GLTCH: one switch for all its steps; of the second: one CHANCE and
+    // one GATE for all)
+    let all = flag(&id(i, "stutter"), false);
+    let chance = knob(&id(i, "chance"), FIRST_CHANCE);
+    let gate = knob(&id(i, "gate"), FIRST_GATE);
     g.long = flag(&id(i, "long"), g.long);
-    g.gate = knob(&id(i, "gate"), g.gate);
     for c in 0..4 {
         g.send[c] = knob(&send_id(i, c), g.send[c]);
     }
     for e in get(&id(i, "steps")).unwrap_or("").split(',') {
         let f: Vec<&str> = e.split(':').map(str::trim).collect();
-        if let [at, len, size] = f[..]
-            && let Some(cell) = at.parse().ok().and_then(|at: usize| g.cells.get_mut(at))
+        let [at, len, size, ref rest @ ..] = f[..] else {
+            continue;
+        };
+        let mut c = Cell {
+            stutter: all,
+            chance,
+            gate,
+            ..Cell::default()
+        };
+        for r in rest {
+            let n = |v: &str| v.parse().ok();
+            match r.split_at_checked(1) {
+                Some(("S", "")) => c.stutter = true,
+                Some(("C", v)) => c.chance = n(v).unwrap_or(c.chance),
+                Some(("G", v)) => c.gate = n(v).unwrap_or(c.gate),
+                _ => {}
+            }
+        }
+        if let Some(cell) = at.parse().ok().and_then(|at: usize| g.cells.get_mut(at))
             && let Ok(len) = len.parse()
             && let Some(size) = SIZES.iter().position(|s| s.0 == size)
         {
             *cell = Cell {
                 len,
                 size: size as u8,
+                ..c
             };
         }
     }
@@ -1170,16 +1201,29 @@ mod tests {
         st.voice_mix[0].lamps[2] = 0b0101;
         st.voice_mix[1].pan[1] = 127;
         st.kits[1] = Some("PBE2".into());
-        st.glitch[0].stutter = true;
         st.glitch[0].long = true;
-        st.glitch[0].gate = 100;
         st.glitch[0].send = [0, 127, 5, 0];
-        st.glitch[0].cells[0] = Cell { len: 4, size: 8 };
-        st.glitch[0].cells[14] = Cell { len: 6, size: 12 };
+        st.glitch[0].cells[0] = Cell {
+            len: 4,
+            size: 7,
+            stutter: true,
+            gate: 100,
+            ..Cell::default()
+        };
+        st.glitch[0].cells[14] = Cell {
+            len: 6,
+            size: 12,
+            chance: 90,
+            ..Cell::default()
+        };
         st.glitch[1].on = false;
-        st.glitch[1].cells[3] = Cell { len: 2, size: 0 };
+        st.glitch[1].cells[3] = Cell {
+            len: 2,
+            size: 0,
+            ..Cell::default()
+        };
         st.glitch_track = vec![
-            (orb_engine::glitch::ctrl(0, 3), vec![(0, 100), (384, 7)]),
+            (orb_engine::glitch::ctrl(0, 4), vec![(0, 100), (384, 7)]),
             (orb_engine::glitch::ctrl(1, 0), vec![(0, 0), (768, 1)]),
             (orb_engine::glitch::ctrl(1, 6), vec![(96, 127)]),
         ];
@@ -1251,14 +1295,30 @@ mod tests {
         assert!(text.contains("tr808.solo=0,1,0,0,0,0,0,0,0,0,0\ntr808.mute=0,0,0,"));
         assert!(text.contains("mixer4.solo=0\nmixer4.mute=1\n"));
         // (this fork) GLTCH; nothing of it in a song without it
-        assert!(text.contains("glitch.on=1\nglitch.stutter=1\nglitch.long=1\nglitch.gate=100\n"));
-        assert!(text.contains("mixer2.glitch=127\n"));
-        assert!(text.contains("glitch.steps=0:4:1/4,14:6:RND\n"));
+        assert!(text.contains("glitch.on=1\nglitch.long=1\nmixer1.glitch=0\nmixer2.glitch=127\n"));
+        // each step's CHANCE and GATE when not a new step's
+        assert!(text.contains("glitch.steps=0:4:1/8:S:G100,14:6:RND:C90\n"));
+        // a Stutter's step of a size it cannot have: the nearest it can
+        let long = text.replace("0:4:1/8:S", "0:4:1/4:S");
+        assert_eq!(decode(long.as_bytes()).unwrap().glitch[0].cells[0].size, 7);
+        // a song of the first GLTCH: one switch for all its steps; of the second, one CHANCE
+        // and one GATE for all (their events go)
+        let old = text
+            .replace(
+                "glitch.long=1",
+                "glitch.stutter=1\nglitch.chance=50\nglitch.gate=30\nglitch.long=1",
+            )
+            .replace("0:4:1/8:S:G100,14:6:RND:C90", "0:4:1/8,14:6:RND")
+            .replace("mixer1.glitch.track", "glitch.gate.track");
+        let old = decode(old.as_bytes()).unwrap();
+        let (a, b) = (old.glitch[0].cells[0], old.glitch[0].cells[14]);
+        assert!(a.stutter && b.stutter && (a.chance, a.gate, b.chance, b.gate) == (50, 30, 50, 30));
+        assert_eq!(old.glitch_track.len(), 2);
         // (this fork) the second one, and the settings' events
-        assert!(text.contains("glitch_b.on=0\nglitch_b.stutter=0\n"));
+        assert!(text.contains("glitch_b.on=0\nglitch_b.long=0\n"));
         assert!(text.contains("mixer3.glitch_b=0\n"));
         assert!(text.contains("glitch_b.steps=3:2:1/128\n"));
-        assert!(text.contains("glitch.gate.track=0:100,384:7\n"));
+        assert!(text.contains("mixer1.glitch.track=0:100,384:7\n"));
         assert!(text.contains("glitch_b.on.track=0:0,768:1\nmixer3.glitch_b.track=96:127\n"));
         // a switch's events are 0 or 1
         let on = text.replace("glitch_b.on.track=0:0,768:1", "glitch_b.on.track=0:0,768:9");
