@@ -350,14 +350,14 @@ pub fn encode(state: &GenState) -> Vec<u8> {
 }
 
 /// The panel's id of a GLTCH controller of the delay's (`glitch.on`, `mixer2.glitch_b`); none
-/// for 1 and 3, GATE and CHANCE before each step had its own (a song's events of them go).
+/// for 1 to 3, CHANCE, 32 and GATE before the steps had their own and the bars went by the steps
+/// (a song's events of them go).
 fn glitch_ctrl_id(ctrl: u8) -> Option<String> {
     use crate::glitch_ui::{id, send_id};
-    use orb_engine::glitch::{LONG, ON, SEND};
+    use orb_engine::glitch::{ON, SEND};
     let (i, p) = orb_engine::glitch::of_ctrl(ctrl)?;
     Some(match p {
         ON => id(i, "on"),
-        LONG => id(i, "long"),
         _ if p >= SEND => send_id(i, (p - SEND) as usize),
         _ => return None,
     })
@@ -385,10 +385,7 @@ fn glitch_lines(i: usize, g: &Glitch) -> Vec<String> {
             e
         })
         .collect();
-    let mut lines = vec![
-        format!("{}={}", id(i, "on"), g.on as u8),
-        format!("{}={}", id(i, "long"), g.long as u8),
-    ];
+    let mut lines = vec![format!("{}={}", id(i, "on"), g.on as u8)];
     lines.extend((0..4).map(|c| format!("{}={}", send_id(i, c), g.send[c])));
     lines.push(format!("{}={}", id(i, "steps"), cells.join(",")));
     lines
@@ -406,7 +403,8 @@ fn glitch_of<'a>(i: usize, get: impl Fn(&str) -> Option<&'a str>) -> Glitch {
     let all = flag(&id(i, "stutter"), false);
     let chance = knob(&id(i, "chance"), FIRST_CHANCE);
     let gate = knob(&id(i, "gate"), FIRST_GATE);
-    g.long = flag(&id(i, "long"), g.long);
+    // (of the second, 32 off: the second bar's steps were not heard)
+    let one_bar = get(&id(i, "long")) == Some("0");
     for c in 0..4 {
         g.send[c] = knob(&send_id(i, c), g.send[c]);
     }
@@ -440,6 +438,9 @@ fn glitch_of<'a>(i: usize, get: impl Fn(&str) -> Option<&'a str>) -> Glitch {
                 ..c
             };
         }
+    }
+    if one_bar {
+        g.cells[orb_engine::glitch::PAGE..].fill(Cell::default());
     }
     g.valid()
 }
@@ -1201,7 +1202,6 @@ mod tests {
         st.voice_mix[0].lamps[2] = 0b0101;
         st.voice_mix[1].pan[1] = 127;
         st.kits[1] = Some("PBE2".into());
-        st.glitch[0].long = true;
         st.glitch[0].send = [0, 127, 5, 0];
         st.glitch[0].cells[0] = Cell {
             len: 4,
@@ -1214,6 +1214,10 @@ mod tests {
             len: 6,
             size: 12,
             chance: 90,
+            ..Cell::default()
+        };
+        st.glitch[0].cells[50] = Cell {
+            len: 2,
             ..Cell::default()
         };
         st.glitch[1].on = false;
@@ -1295,9 +1299,9 @@ mod tests {
         assert!(text.contains("tr808.solo=0,1,0,0,0,0,0,0,0,0,0\ntr808.mute=0,0,0,"));
         assert!(text.contains("mixer4.solo=0\nmixer4.mute=1\n"));
         // (this fork) GLTCH; nothing of it in a song without it
-        assert!(text.contains("glitch.on=1\nglitch.long=1\nmixer1.glitch=0\nmixer2.glitch=127\n"));
-        // each step's CHANCE and GATE when not a new step's
-        assert!(text.contains("glitch.steps=0:4:1/8:S:G100,14:6:RND:C90\n"));
+        assert!(text.contains("glitch.on=1\nmixer1.glitch=0\nmixer2.glitch=127\n"));
+        // each step's CHANCE and GATE when not a new step's; the fourth bar's
+        assert!(text.contains("glitch.steps=0:4:1/8:S:G100,14:6:RND:C90,50:2:1/128\n"));
         // a Stutter's step of a size it cannot have: the nearest it can
         let long = text.replace("0:4:1/8:S", "0:4:1/4:S");
         assert_eq!(decode(long.as_bytes()).unwrap().glitch[0].cells[0].size, 7);
@@ -1305,17 +1309,22 @@ mod tests {
         // and one GATE for all (their events go)
         let old = text
             .replace(
-                "glitch.long=1",
-                "glitch.stutter=1\nglitch.chance=50\nglitch.gate=30\nglitch.long=1",
+                "glitch.on=1\n",
+                "glitch.on=1\nglitch.stutter=1\nglitch.chance=50\nglitch.gate=30\nglitch.long=1\n",
             )
-            .replace("0:4:1/8:S:G100,14:6:RND:C90", "0:4:1/8,14:6:RND")
+            .replace("0:4:1/8:S:G100,14:6:RND:C90,", "0:4:1/8,14:6:RND,")
             .replace("mixer1.glitch.track", "glitch.gate.track");
-        let old = decode(old.as_bytes()).unwrap();
-        let (a, b) = (old.glitch[0].cells[0], old.glitch[0].cells[14]);
+        let decoded = decode(old.as_bytes()).unwrap();
+        let (a, b) = (decoded.glitch[0].cells[0], decoded.glitch[0].cells[14]);
         assert!(a.stutter && b.stutter && (a.chance, a.gate, b.chance, b.gate) == (50, 30, 50, 30));
-        assert_eq!(old.glitch_track.len(), 2);
+        assert_eq!(decoded.glitch_track.len(), 2);
+        assert_eq!(decoded.glitch[0].cells[50].len, 2);
+        // with its 32 off the second bar's steps were not heard: none
+        let short = old.replace("glitch.long=1", "glitch.long=0");
+        let g = decode(short.as_bytes()).unwrap().glitch[0];
+        assert_eq!((g.cells[0].len, g.cells[50].len), (4, 0));
         // (this fork) the second one, and the settings' events
-        assert!(text.contains("glitch_b.on=0\nglitch_b.long=0\n"));
+        assert!(text.contains("glitch_b.on=0\nmixer1.glitch_b=0\n"));
         assert!(text.contains("mixer3.glitch_b=0\n"));
         assert!(text.contains("glitch_b.steps=3:2:1/128\n"));
         assert!(text.contains("mixer1.glitch.track=0:100,384:7\n"));

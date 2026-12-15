@@ -452,6 +452,8 @@ pub struct Snapshot {
     pub meters_shift: u8,
     /// And the GLTCHes' ([`orb_engine::frame::Frame::meters_glitch`]).
     pub meters_glitch: [u8; orb_engine::glitch::COUNT],
+    /// And the sixteenth their steps are at ([`orb_engine::frame::Frame::glitch_at`]).
+    pub glitch_at: [Option<u8>; orb_engine::glitch::COUNT],
     /// The pattern each channel device plays (303 #1, 303 #2, 808, 909).
     pub patterns: [Option<u8>; 4],
     /// This fork: the 303s' sub-oscillator levels, live and as a save keeps them (the
@@ -1012,6 +1014,7 @@ impl Audio {
         s.meters_rvrb = f.meters_rvrb;
         s.meters_shift = f.meters_shift;
         s.meters_glitch = f.meters_glitch;
+        s.glitch_at = f.glitch_at;
         for (p, d) in s.patterns.iter_mut().zip(&f.devices.channels) {
             *p = d.playing_pattern();
         }

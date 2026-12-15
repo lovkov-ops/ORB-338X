@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, Ui};
 use orb_engine::glitch::{
-    COUNT, Cell, FIRST_CHANCE, FIRST_GATE, FIRST_SIZE, Glitch, PAGE, RANDOM, STEPS, STUTTER_SIZES,
-    stutter_size,
+    BARS, COUNT, Cell, FIRST_CHANCE, FIRST_GATE, FIRST_SIZE, Glitch, PAGE, RANDOM, STEPS,
+    STUTTER_SIZES, stutter_size,
 };
 
 use crate::app::{App, View, paint_part, paint_part_rotated, primary_press};
@@ -57,6 +57,10 @@ const COLORS: [Color32; 13] = {
 const SCREEN: Color32 = Color32::from_rgb(26, 14, 14);
 const EMPTY: Color32 = Color32::from_rgb(58, 35, 23);
 const CHOSEN: Color32 = Color32::from_rgb(255, 240, 70);
+/// The locator on a step: black, half opaque.
+const LOCATOR: Color32 = Color32::from_black_alpha(128);
+/// The locator on an empty place: white, a quarter opaque.
+const LOCATOR_EMPTY: Color32 = Color32::from_rgba_premultiplied(64, 64, 64, 64);
 
 /// The places on the screen: the first one's corner, their size and distance, a row.
 const CELL_X: f32 = 1.5;
@@ -72,8 +76,12 @@ const BLINK: f64 = 0.3;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Steps {
     pub cells: [Cell; STEPS],
-    /// The page shown (0 or 1).
+    /// The page shown, a bar (0..4): the one that plays, or the one edited.
     pub page: usize,
+    /// A bar's key pressed: its bar stays shown, edited, until the key is pressed again.
+    pub edit: bool,
+    /// The sixteenth the steps are at while the song plays (the locator).
+    pub at: Option<usize>,
     /// The step chosen: where it starts.
     pub chosen: Option<usize>,
     /// The length the chosen step was given: a longer size makes it longer only as long as it
@@ -88,6 +96,8 @@ impl Default for Steps {
         Steps {
             cells: [Cell::default(); STEPS],
             page: 0,
+            edit: false,
+            at: None,
             chosen: None,
             want: 1,
             size: FIRST_SIZE,
@@ -101,7 +111,6 @@ impl Panel {
         let knob = |id: &str| behavior::knob_send(self.knob(id)).clamp(0, 127) as u8;
         Glitch {
             on: self.toggle_on(&id(i, "on")),
-            long: self.toggle_on(&id(i, "long")),
             send: std::array::from_fn(|c| knob(&send_id(i, c))),
             cells: self.glitch_steps[i].cells,
         }
@@ -110,7 +119,6 @@ impl Panel {
     /// The panel's GLTCH `i` as `g` (a song's settings: rbsx.rs), without an event.
     pub fn put_glitch(&mut self, i: usize, g: &Glitch) {
         self.put_toggle(&id(i, "on"), g.on);
-        self.put_toggle(&id(i, "long"), g.long);
         let sends = (0..4).map(|c| (send_id(i, c), g.send[c]));
         // GATE and CHANCE: a new step's
         let knobs = [(id(i, "gate"), FIRST_GATE), (id(i, "chance"), FIRST_CHANCE)];
@@ -134,9 +142,6 @@ impl Panel {
         if let Some(at) = s.chosen {
             (s.want, s.size) = (cells[at].len, cells[at].size);
             self.put_step_knobs(i, &cells[at]);
-        }
-        if !self.toggle_on(&id(i, "long")) {
-            self.glitch_steps[i].page = 0;
         }
     }
 
@@ -265,33 +270,43 @@ impl Panel {
         self.glitch_steps[i].size = self.glitch_steps[i].cells[at].size;
     }
 
-    /// Whether GLTCH `i`'s page key `name` (`prev`, `next`) has a page to go to.
-    pub fn glitch_page_key(&self, i: usize, name: &str) -> bool {
-        let to = usize::from(name == "next");
-        self.toggle_on(&id(i, "long")) && self.glitch_steps[i].page != to
-    }
-
-    /// A press on GLTCH `i`'s 32 key or on a page's key.
+    /// A press on GLTCH `i`'s bar key `name` (`bar1`..`bar4`): that bar shown and edited; the
+    /// edited one's again: the bar that plays shown again.
     pub(crate) fn press_glitch(&mut self, i: usize, name: &str) {
-        if name == "long" {
-            self.flip(&id(i, "long"));
-            self.glitch_steps[i].page = 0;
-        } else if self.glitch_page_key(i, name) {
-            self.glitch_steps[i].page = usize::from(name == "next");
-        } else {
+        let Some(bar) = bar_key(name) else {
             return;
+        };
+        let s = &mut self.glitch_steps[i];
+        if s.edit && s.page == bar {
+            s.edit = false;
+            s.chosen = None;
+            self.follow_glitch(i);
+        } else {
+            if s.page != bar {
+                s.chosen = None;
+            }
+            (s.page, s.edit) = (bar, true);
         }
-        self.glitch_steps[i].chosen = None;
     }
 
-    /// The 32 key moved by a song (its automation): the first page when it is off.
-    pub(crate) fn follow_glitch(&mut self) {
-        for i in 0..COUNT {
-            let s = &self.glitch_steps[i];
-            if s.page != 0 && !self.toggle_on(&id(i, "long")) {
-                let s = &mut self.glitch_steps[i];
-                (s.page, s.chosen) = (0, None);
-            }
+    /// GLTCH `i`'s bar that plays shown, unless one is edited (the first while stopped).
+    pub(crate) fn follow_glitch(&mut self, i: usize) {
+        let s = &mut self.glitch_steps[i];
+        if !s.edit {
+            s.page = s.at.map_or(0, |at| at / PAGE);
+        }
+    }
+
+    /// How GLTCH `i`'s bar key `name` looks: `edit` (orange) for the bar edited, `play` (its
+    /// number orange) for the bar that plays (while one is edited too; stopped and none edited,
+    /// the first), else `off`.
+    pub fn glitch_bar_look(&self, i: usize, name: &str) -> &'static str {
+        let s = &self.glitch_steps[i];
+        let plays = s.at.map(|at| at / PAGE).or((!s.edit).then_some(s.page));
+        match bar_key(name) {
+            Some(bar) if bar == s.page && s.edit => "edit",
+            Some(bar) if Some(bar) == plays => "play",
+            _ => "off",
         }
     }
 }
@@ -307,6 +322,13 @@ pub struct Hand {
     /// SIZE is under the pointer or turns.
     knob: bool,
     turn: Option<Turn>,
+}
+
+impl Hand {
+    /// A step is dragged.
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
 }
 
 /// A press on a step.
@@ -328,6 +350,12 @@ struct Turn {
     p0: i32,
     y0: f32,
     fine: bool,
+}
+
+/// The bar of a bar key's name (`bar1`: 0).
+pub fn bar_key(name: &str) -> Option<usize> {
+    let n: usize = name.strip_prefix("bar")?.parse().ok()?;
+    (1..=BARS).contains(&n).then(|| n - 1)
 }
 
 /// The place under `p` (from the screen's corner), past a row's end the next row's.
@@ -431,7 +459,7 @@ impl App {
         }
         // what is under the pointer
         let g = self.panel.glitch(i);
-        let over = r.hover_pos().map(under).filter(|&at| at < g.steps());
+        let over = r.hover_pos().map(under).filter(|&at| at < STEPS);
         let over = over.and_then(|at| g.step_at(at));
         self.glitch_hand[i].hover = over.map(|at| g.cells[at].size);
         if over.is_some() || self.glitch_hand[i].drag.is_some() {
@@ -445,7 +473,8 @@ impl App {
     /// A press on GLTCH `i`'s place `at`: the step there is chosen, or a new one made.
     fn press_glitch_step(&mut self, i: usize, at: usize) {
         let g = self.panel.glitch(i);
-        if at >= g.steps() {
+        // (any bar: a step past the last one with a step makes them more)
+        if at >= STEPS {
             return;
         }
         // each press is a step of Undo
@@ -512,7 +541,7 @@ impl App {
                 Some(&color) => color,
                 None => continue,
             };
-            for (a, b, from, on) in pieces(s, cell.len as usize, page, g.steps()) {
+            for (a, b, from, on) in pieces(s, cell.len as usize, page, STEPS) {
                 let r = at(a, b);
                 let stroke = Stroke::new(0.6 * view.scale, color);
                 let fill = SCREEN.lerp_to_gamma(color, 0.5);
@@ -548,6 +577,19 @@ impl App {
                     }
                 }
             }
+        }
+        // the locator: the sixteenth that plays, a step's darker by half, an empty place's
+        // lighter (the drawing's, stronger)
+        if let Some(s) = self.panel.glitch_steps[i].at
+            && s / PAGE == page
+        {
+            let r = at(s % PAGE, s % PAGE + 1).shrink(0.6 * view.scale);
+            let color = if g.step_at(s).is_some() {
+                LOCATOR
+            } else {
+                LOCATOR_EMPTY
+            };
+            p.rect_filled(r, round, color);
         }
         if self.panel.glitch_steps[i].chosen.is_some() {
             let left = BLINK - now.rem_euclid(BLINK);
@@ -637,7 +679,6 @@ mod tests {
         assert_eq!(p.glitch(0), Glitch::default());
         let mut g = Glitch {
             on: false,
-            long: true,
             send: [1, 64, 126, 127],
             ..Default::default()
         };
@@ -776,21 +817,47 @@ mod tests {
         assert!(p.add_glitch(0, 6));
         p.resize_glitch(0, 0, 16);
         assert_eq!(cell(&p, 0).len, 6);
-        // the pages
-        assert!(!p.glitch_page_key(0, "prev") && !p.glitch_page_key(0, "next"));
-        p.press("glitch.long", 0.0);
-        assert!(!p.glitch_page_key(0, "prev") && p.glitch_page_key(0, "next"));
-        p.press("glitch.next", 0.0);
-        assert!(p.glitch_page_key(0, "prev") && !p.glitch_page_key(0, "next"));
+        // the bars: the one that plays shown (the first while stopped), its number orange
+        let looks = |p: &Panel| {
+            (1..=4)
+                .map(|n| p.glitch_bar_look(0, &format!("bar{n}")))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(looks(&p), ["play", "off", "off", "off"]);
+        p.glitch_steps[0].at = Some(21);
+        p.follow_glitch(0);
+        assert_eq!(looks(&p), ["off", "play", "off", "off"]);
+        // a key: its bar shown and edited, the key orange; the bar that plays still lit
+        assert_eq!(p.glitch(0).steps(), 16);
+        p.press("glitch.bar3", 0.0);
+        assert_eq!(looks(&p), ["off", "play", "edit", "off"]);
+        p.glitch_steps[0].at = Some(40);
+        assert_eq!(looks(&p), ["off", "off", "edit", "off"]);
+        p.glitch_steps[0].at = None;
+        assert_eq!(looks(&p), ["off", "off", "edit", "off"]);
+        p.glitch_steps[0].at = Some(21);
+        p.follow_glitch(0);
         assert_eq!(
             (p.glitch_steps[0].page, p.glitch_steps[0].chosen),
-            (1, None)
+            (2, None)
         );
-        p.press("glitch.long", 0.0);
-        assert_eq!(p.glitch_steps[0].page, 0);
+        // another key: that bar edited; the edited one's again: the bar that plays
+        p.press("glitch.bar4", 0.0);
+        assert_eq!(looks(&p), ["off", "play", "off", "edit"]);
+        p.press("glitch.bar4", 0.0);
+        assert_eq!(looks(&p), ["off", "play", "off", "off"]);
+        p.press("glitch.bar3", 0.0);
+        // a step there makes them three
+        assert!(p.add_glitch(0, 34));
+        assert_eq!(p.glitch(0).steps(), 48);
+        p.remove_glitch(0, 34);
+        assert_eq!(p.glitch(0).steps(), 16);
+        assert_eq!(
+            (bar_key("bar4"), bar_key("bar5"), bar_key("long")),
+            (Some(3), None, None)
+        );
         // the second one: its own
-        p.press("glitch_b.long", 0.0);
-        assert!(p.glitch_page_key(1, "next") && !p.glitch_page_key(0, "next"));
+        assert_eq!(p.glitch_bar_look(1, "bar1"), "play");
         assert!(p.add_glitch(1, 0));
         assert_eq!(p.glitch(1).cells[0].len, 1);
         assert_eq!(p.glitch(0).cells[0].len, 6);

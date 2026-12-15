@@ -768,7 +768,6 @@ fn an_rbsx_keeps_the_glitch() {
     h.app.panel.put_slot(3, FX_GLITCH);
     let mut g = Glitch {
         on: false,
-        long: true,
         send: [127, 0, 3, 64],
         ..Default::default()
     };
@@ -783,6 +782,11 @@ fn an_rbsx_keeps_the_glitch() {
         len: 12,
         size: 12,
         chance: 40,
+        ..Cell::default()
+    };
+    g.cells[60] = Cell {
+        len: 4,
+        size: 3,
         ..Cell::default()
     };
     let mut g2 = Glitch {

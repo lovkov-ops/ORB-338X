@@ -1651,8 +1651,8 @@ impl Panel {
             },
             // the master's LIMIT key (this fork, in place of the COMP key)
             "master" if name == "limit" => self.flip(id),
-            // GLTCH's 32 and its pages' keys (this fork)
-            "glitch" | "glitch_b" if matches!(name, "long" | "prev" | "next") => {
+            // GLTCH's bars' keys (this fork)
+            "glitch" | "glitch_b" if crate::glitch_ui::bar_key(name).is_some() => {
                 let i = crate::glitch_ui::instance(sec).unwrap_or(0);
                 self.press_glitch(i, name)
             }
@@ -2332,12 +2332,11 @@ impl Panel {
                     push()
                 }
             }
-            // GLTCH's pages' keys (this fork), dark with no page to go to
-            "trigger"
-                if crate::glitch_ui::instance(sec)
-                    .is_some_and(|i| !self.glitch_page_key(i, name)) =>
-            {
-                on_off(false)
+            // GLTCH's bars' keys (this fork): the bar that plays (its number orange) or the
+            // one edited (orange)
+            "trigger" if crate::glitch_ui::bar_key(name).is_some() => {
+                let i = crate::glitch_ui::instance(sec).unwrap_or(0);
+                format!("{fam}{}", self.glitch_bar_look(i, name))
             }
             "trigger" | "wind" | "repeat" => push(),
             "led" => on_off(self.led_on(c, now)),

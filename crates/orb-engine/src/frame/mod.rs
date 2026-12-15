@@ -1518,6 +1518,9 @@ pub struct Frame {
     glitch_clock: [crate::glitch::Clock; crate::glitch::COUNT],
     glitches: [[crate::glitch::Channel; 4]; crate::glitch::COUNT],
     pub meters_glitch: [u8; crate::glitch::COUNT],
+    /// This fork: the sixteenth each GLTCH's steps are at while the song plays (the panel's
+    /// locator).
+    pub glitch_at: [Option<u8>; crate::glitch::COUNT],
     /// This fork: the second delay (two slots hold the delay), with its own line, and the
     /// controllers it was last given; its send bus, and each channel's send gain into it.
     delay_b: Option<Box<crate::delay::Delay>>,
@@ -1618,6 +1621,7 @@ impl Frame {
             glitch_clock: Default::default(),
             glitches: Default::default(),
             meters_glitch: [0; crate::glitch::COUNT],
+            glitch_at: [None; crate::glitch::COUNT],
             delay_b: None,
             delay_b_set: [0; 5],
             send_b: [GUARD; BLOCK],
@@ -2071,6 +2075,7 @@ impl Frame {
             let tick = plays.then(|| crate::seq::shuffled(ctx.tick, g.shuffle));
             self.glitch_clock[i].block(&self.glitch[i], tick, g.tempo)
         });
+        self.glitch_at = std::array::from_fn(|i| self.glitch_clock[i].at().map(|s| s as u8));
         let bus = &mut self.bus;
         // this fork: the split drum machines' buses (voices.rs), kept across the channels
         let mut split = voices::SplitBuses::new();
@@ -3405,6 +3410,7 @@ impl Engine {
         self.frame.glitch_clock = Default::default();
         self.frame.glitches = Default::default();
         self.frame.meters_glitch = [0; crate::glitch::COUNT];
+        self.frame.glitch_at = [None; crate::glitch::COUNT];
         // and the second delay's line
         if let Some(d) = &mut self.frame.delay_b {
             d.silence();

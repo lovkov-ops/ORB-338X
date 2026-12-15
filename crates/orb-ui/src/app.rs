@@ -1145,8 +1145,12 @@ impl App {
             }
             let before = link.recorded_revision();
             link.sync(&mut self.panel);
-            // a 32 key a song turned off shows the first page
-            self.panel.follow_glitch();
+            // the GLTCHes show the bar that plays, unless one is edited or a step dragged
+            for i in 0..orb_engine::glitch::COUNT {
+                if !self.glitch_hand[i].dragging() {
+                    self.panel.follow_glitch(i);
+                }
+            }
             // a bank the song went to is not a press (notes.rs)
             if let Some(n) = &mut self.notes {
                 n.bank_seen = self.panel.rows[n.row].bank;

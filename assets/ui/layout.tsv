@@ -961,9 +961,10 @@ glitch.meter	glitch	meter	meter_10x16_4	595	332.25	10	16
 glitch.menu	glitch	fxmenu	hit_fx_title	549	332	36	15
 glitch.steps	glitch	glitchsteps	glitch_screen	530	351.5	74	20
 glitch.mode	glitch	hswitch	switch_rs_0	534	374.5	18	9
-glitch.long	glitch	toggle	glitch32_off	570	373	10	12
-glitch.prev	glitch	trigger	glitchprev_off	582	373	10	12
-glitch.next	glitch	trigger	glitchnext_off	594	373	10	12
+glitch.bar1	glitch	trigger	glitchbar1_off	558	373	10	12
+glitch.bar2	glitch	trigger	glitchbar2_off	570	373	10	12
+glitch.bar3	glitch	trigger	glitchbar3_off	582	373	10	12
+glitch.bar4	glitch	trigger	glitchbar4_off	594	373	10	12
 glitch.dots	glitch	glitchlabel	glitchdots_r	536	389	22	22
 glitch.size	glitch	glitchsize	knob_size	536	389	22	22
 glitch.size_label	glitch	glitchlabel	glitchlbl_size	535	410.95	24	5
@@ -975,9 +976,10 @@ glitch_b.meter	glitch_b	meter	meter_10x16_4	595	332.25	10	16
 glitch_b.menu	glitch_b	fxmenu	hit_fx_title	549	332	36	15
 glitch_b.steps	glitch_b	glitchsteps	glitch_screen	530	351.5	74	20
 glitch_b.mode	glitch_b	hswitch	switch_rs_0	534	374.5	18	9
-glitch_b.long	glitch_b	toggle	glitch32_off	570	373	10	12
-glitch_b.prev	glitch_b	trigger	glitchprev_off	582	373	10	12
-glitch_b.next	glitch_b	trigger	glitchnext_off	594	373	10	12
+glitch_b.bar1	glitch_b	trigger	glitchbar1_off	558	373	10	12
+glitch_b.bar2	glitch_b	trigger	glitchbar2_off	570	373	10	12
+glitch_b.bar3	glitch_b	trigger	glitchbar3_off	582	373	10	12
+glitch_b.bar4	glitch_b	trigger	glitchbar4_off	594	373	10	12
 glitch_b.dots	glitch_b	glitchlabel	glitchdots_r	536	389	22	22
 glitch_b.size	glitch_b	glitchsize	knob_size	536	389	22	22
 glitch_b.size_label	glitch_b	glitchlabel	glitchlbl_size	535	410.95	24	5

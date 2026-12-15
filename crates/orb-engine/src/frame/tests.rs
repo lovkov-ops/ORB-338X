@@ -2666,9 +2666,9 @@ fn two_glitches_and_their_controllers() {
     assert_eq!(delay(&e), (Some(9), Some(9)));
     e.device_param(Device::Delay, gate, 200);
     assert_eq!(delay(&e), (Some(127), Some(9)));
-    e.device_param(Device::Delay, ctrl(0, glitch::LONG), 5);
+    e.device_param(Device::Delay, ctrl(0, glitch::ON), 5);
     assert_eq!(
-        e.frame.devices.delay.fork_param(ctrl(0, glitch::LONG)),
+        e.frame.devices.delay.fork_param(ctrl(0, glitch::ON)),
         Some(1)
     );
     assert_eq!(e.frame.devices.delay.fork_param(ctrl(2, 0)), None);

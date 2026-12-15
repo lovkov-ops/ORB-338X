@@ -63,10 +63,10 @@ extra features for the two bass synths. Everything the original does, it does to
   shuffle. The Edit menu and a right click on the lit pattern button have them too. A 303's
   pattern pastes into either 303.
 - **An effects rack of four slots:** each slot's menu puts any of RVRB, DELAY, DIST, PCF, CHO,
-  FLA, PHA, SHIFT, GLTCH and COMP in it (two of the same at most, one SHIFT and one GLTCH), and
+  FLA, PHA, SHIFT, GLTCH and COMP in it (two of the same at most, one SHIFT), and
   each mixer channel's knobs follow the slots. New in it: a reverb, a chorus, a flanger and a
-  phaser; a pitch shifter (SHIFT); a glitch effect (GLTCH) with 16 or 32 steps of its own that
-  repeat or gate the sound in time with the song; seven more DIST kinds (OD, FUZZ,
+  phaser; a pitch shifter (SHIFT); a glitch effect (GLTCH) with up to four bars of steps of its
+  own that repeat or gate the sound in time with the song; seven more DIST kinds (OD, FUZZ,
   RECT, BIT, WF, SIN, AMP) picked by its lamps; TAPE on the delay (wow, flutter and darker
   repeats) and OTT on the COMP (a multiband compressor that lifts the quiet parts too).
 - **The mixer and the master:** an EQ (HI, MID, LO) on every channel, and a LIMIT key with its

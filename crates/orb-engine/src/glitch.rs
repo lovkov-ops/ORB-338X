@@ -1,6 +1,7 @@
 //! This fork (not the original): GLTCH, an effect of a slot (two slots can hold one each) that
-//! cuts the channels' sound in time with the tempo. It has steps of its own ([`Glitch::cells`]), 16
-//! (a bar) or 32 (two), as long as 1 to 16 sixteenths, each with a size ([`SIZES`]).
+//! cuts the channels' sound in time with the tempo. It has steps of its own ([`Glitch::cells`]) in
+//! up to four bars, as long as 1 to 16 sixteenths, each with a size ([`SIZES`]); it goes round the
+//! bars up to the last one a step is in ([`Glitch::steps`]).
 //!
 //! Each step is a Repeater's or a Stutter's ([`Cell::stutter`]). While a Repeater's step plays,
 //! the step's first `size` of the sound plays over and over, if the step's CHANCE lets it play;
@@ -18,9 +19,10 @@
 
 use crate::frame::{BLOCK, Block};
 
-/// The sixteenths of two bars, and of one (what the panel shows at once).
-pub const STEPS: usize = 32;
+/// The sixteenths of four bars, and of one (what the panel shows at once), and the bars.
+pub const STEPS: usize = 64;
 pub const PAGE: usize = 16;
+pub const BARS: usize = STEPS / PAGE;
 /// The longest step (sixteenths).
 pub const LONGEST: u8 = 16;
 
@@ -79,10 +81,9 @@ pub fn fitting(size: u8, room: u8) -> u8 {
 
 /// The GLTCHes a song has at most (two slots).
 pub const COUNT: usize = 2;
-/// A GLTCH's controllers: ON, 32, and each channel's knob (`SEND + c`); 1 and 3 (CHANCE and
-/// GATE before each step had its own) are no more.
+/// A GLTCH's controllers: ON and each channel's knob (`SEND + c`); 1 to 3 (CHANCE, 32 and GATE
+/// before each step had its own CHANCE and GATE and the bars went by the steps) are no more.
 pub const ON: u8 = 0;
-pub const LONG: u8 = 2;
 pub const SEND: u8 = 4;
 pub const PARAMS: u8 = 8;
 /// The delay's first controller of them (its own are 0..=4).
@@ -101,7 +102,7 @@ pub fn of_ctrl(ctrl: u8) -> Option<(usize, u8)> {
 
 /// A controller's value as a setting has it: the switches 0 or 1, the knobs 0..=127.
 pub fn value_of(p: u8, value: u8) -> u8 {
-    if p == ON || p == LONG {
+    if p == ON {
         (value != 0).into()
     } else {
         value.min(127)
@@ -137,13 +138,11 @@ impl Default for Cell {
     }
 }
 
-/// GLTCH's settings. The steps do not overlap, end by the 32nd sixteenth and are as long as
+/// GLTCH's settings. The steps do not overlap, end by the 64th sixteenth and are as long as
 /// their size at least ([`Glitch::valid`]); the edits keep that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glitch {
     pub on: bool,
-    /// 32 sixteenths (else 16: the second page's steps stay, not heard).
-    pub long: bool,
     /// Each channel's knob, 0..=127 (all of it goes through).
     pub send: [u8; 4],
     /// The steps, at the sixteenth they start at.
@@ -154,7 +153,6 @@ impl Default for Glitch {
     fn default() -> Self {
         Glitch {
             on: true,
-            long: false,
             send: [0; 4],
             cells: [Cell::default(); STEPS],
         }
@@ -162,9 +160,12 @@ impl Default for Glitch {
 }
 
 impl Glitch {
-    /// The sixteenths it goes round.
+    /// The sixteenths it goes round: all of the bars up to the last one a step is in (one with
+    /// none).
     pub fn steps(&self) -> usize {
-        if self.long { STEPS } else { PAGE }
+        let cells = self.cells.iter().enumerate().filter(|(_, c)| c.len > 0);
+        let end = cells.map(|(s, c)| s + c.len as usize).max().unwrap_or(0);
+        (end.div_ceil(PAGE).max(1) * PAGE).min(STEPS)
     }
 
     /// The step over sixteenth `at`: where it starts.
@@ -176,13 +177,9 @@ impl Glitch {
     }
 
     /// The sixteenths free from `start` (or taken by the step there), at most [`LONGEST`], to
-    /// the next step or the end.
+    /// the next step or the fourth bar's end.
     pub fn room(&self, start: usize) -> u8 {
-        let end = if start < self.steps() {
-            self.steps()
-        } else {
-            STEPS
-        };
+        let end = STEPS;
         let next = (start + 1..end)
             .find(|&s| self.cells[s].len > 0)
             .unwrap_or(end);
@@ -192,7 +189,7 @@ impl Glitch {
     /// A new step at free sixteenth `at`, of `size` or the nearest shorter one that fits, a
     /// Stutter's or a Repeater's.
     pub fn add(&mut self, at: usize, size: u8, stutter: bool) -> bool {
-        if at >= self.steps() || self.step_at(at).is_some() {
+        if at >= STEPS || self.step_at(at).is_some() {
             return false;
         }
         let size = fitting(kind_size(size, stutter), self.room(at));
@@ -264,14 +261,13 @@ impl Glitch {
     /// The settings by controller ([`ON`]..[`PARAMS`]).
     pub fn settings(&self) -> [u8; PARAMS as usize] {
         let s = &self.send;
-        let (on, long) = (self.on.into(), self.long.into());
-        [on, 0, long, 0, s[0], s[1], s[2], s[3]]
+        [self.on.into(), 0, 0, 0, s[0], s[1], s[2], s[3]]
     }
 
     /// The settings of [`Glitch::settings`]' values.
     pub fn set_settings(&mut self, v: &[u8; PARAMS as usize]) {
         let v: [u8; PARAMS as usize] = std::array::from_fn(|p| value_of(p as u8, v[p]));
-        (self.on, self.long) = (v[ON as usize] != 0, v[LONG as usize] != 0);
+        self.on = v[ON as usize] != 0;
         self.send.copy_from_slice(&v[4..]);
     }
 }
@@ -508,9 +504,14 @@ impl Clock {
         })
     }
 
-    /// The sixteenth the panel is at, for a light; the step that plays.
+    /// The step that plays: where it starts.
     pub fn playing(&self) -> Option<usize> {
         self.voice.map(|v| v.start)
+    }
+
+    /// The sixteenth the last block was at, while the song plays (the panel's locator).
+    pub fn at(&self) -> Option<usize> {
+        self.last
     }
 }
 
@@ -647,7 +648,7 @@ mod tests {
         g.resize(4, 2);
         assert_eq!(g.cells[4].len, 4, "no shorter than 1/4");
         g.resize(4, 40);
-        assert_eq!(g.cells[4].len, 12, "to the end of 16 steps");
+        assert_eq!(g.cells[4].len, 16, "16 at the most");
         g.resize(4, 4);
         assert!(g.add(8, 3, false));
         g.resize(4, 9);
@@ -659,17 +660,19 @@ mod tests {
         assert_eq!(g.cells[8], cell(1, 3));
         g.set_size(4, 11, 4);
         assert_eq!((g.cells[4].len, g.cells[4].size), (4, 9));
-        // 32 steps: over into the second bar
-        g.long = true;
+        // over into the second bar, and to the fourth's end
         g.resize(8, 16);
         assert_eq!((g.cells[8].len, g.step_at(23)), (16, Some(8)));
         assert_eq!(g.step_at(24), None);
+        assert!(g.add(60, 11, false) && g.cells[60] == cell(4, 9));
+        assert!(!g.add(64, 0, false));
+        g.remove(60);
         // what does not fit is put right
         g.cells[10] = cell(3, 1);
-        g.cells[31] = cell(9, 200);
+        g.cells[63] = cell(9, 200);
         let v = g.valid();
         assert_eq!(v.cells[10].len, 0);
-        assert_eq!(v.cells[31], cell(1, 12));
+        assert_eq!(v.cells[63], cell(1, 12));
     }
 
     #[test]
@@ -811,25 +814,33 @@ mod tests {
     }
 
     #[test]
-    fn the_steps_go_round_in_one_bar_or_two() {
-        let starts = |long: bool| {
-            let mut g = with(0, 1, 0);
-            g.long = long;
-            g.cells[17] = cell(1, 0);
+    fn the_steps_go_round_the_bars_up_to_the_last_one_with_a_step() {
+        let starts = |cells: &[(usize, u8)]| {
+            let mut g = Glitch::default();
+            for &(at, len) in cells {
+                g.cells[at] = cell(len, 0);
+            }
             let mut clock = Clock::default();
             let mut seen = Vec::new();
-            for s in 0..64 {
+            for s in 0..96 {
                 for _ in 0..3 {
                     clock.block(&g, Some((s * TICKS) as i32), TEMPO);
                 }
-                if clock.playing().is_some() {
+                assert_eq!(clock.at(), Some(s % g.steps()), "the locator");
+                if clock.playing().is_some_and(|p| p == s % g.steps()) {
                     seen.push(s);
                 }
             }
-            seen
+            (g.steps(), seen)
         };
-        assert_eq!(starts(false), [0, 16, 32, 48]);
-        assert_eq!(starts(true), [0, 17, 32, 49]);
+        assert_eq!(starts(&[]), (16, vec![]));
+        assert_eq!(starts(&[(0, 1)]).1, [0, 16, 32, 48, 64, 80]);
+        assert_eq!(starts(&[(0, 1), (17, 1)]).1, [0, 17, 32, 49, 64, 81]);
+        // a step in the third bar: three; one that goes on into it, too
+        assert_eq!(starts(&[(0, 1), (40, 1)]), (48, vec![0, 40, 48, 88]));
+        assert_eq!(starts(&[(30, 4)]).0, 48);
+        assert_eq!(starts(&[(60, 4)]).0, 64);
+        assert_eq!(starts(&[(12, 4)]).0, 16);
         // a step over the whole bar starts again at each
         let g = with(0, 16, 0);
         let mut clock = Clock::default();

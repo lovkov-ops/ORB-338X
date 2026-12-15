@@ -7362,7 +7362,8 @@ fn a_303s_step_has_effects_lamps() {
 
 /// (this fork) GLTCH: a click on an empty place makes a step, a drag makes it
 /// longer (over the row's end too), SIZE sets its size and its label shows it, a double click
-/// takes it away, the 32 key gives a second page; each is a step of Undo, and the engine has it.
+/// takes it away, the bars' keys show the other bars; each is a step of Undo, and the engine has
+/// it.
 #[test]
 fn the_glitchs_steps_by_mouse() {
     use orb_engine::frame::FX_GLITCH;
@@ -7469,16 +7470,13 @@ fn the_glitchs_steps_by_mouse() {
     h.frame(vec![]);
     assert_eq!(cell(&h, 6).len, 4);
 
-    // 32: the second page's steps start at 16; a drag goes on over the page's end
-    h.click_at(at("glitch.next"));
-    assert_eq!(h.app.panel.glitch_steps[0].page, 0);
-    h.click_at(at("glitch.long"));
+    // the second bar's steps start at 16; a drag goes on over the bar's end
     h.wait();
     h.click_at(place(15));
     h.wait();
     h.sweep(&[place(15), place(15) + Vec2::new(18.0, 0.0)]);
     assert_eq!(cell(&h, 15).len, 3);
-    h.click_at(at("glitch.next"));
+    h.click_at(at("glitch.bar2"));
     assert_eq!(h.app.panel.glitch_steps[0].page, 1);
     h.wait();
     h.click_at(place(1));
@@ -7499,7 +7497,7 @@ fn the_glitchs_steps_by_mouse() {
     h.app.panel.set_knob("glitch.gate", 1000);
     h.app.panel.set_knob("mixer2.glitch", 1000);
     let g = engine(&mut h);
-    assert!(g.on && g.cells[20].stutter && g.long);
+    assert!(g.on && g.cells[20].stutter && g.steps() == 32);
     assert_eq!(
         (g.cells[20].gate, g.cells[20].chance, g.cells[15].gate),
         (127, 127, 64)
@@ -7514,9 +7512,18 @@ fn the_glitchs_steps_by_mouse() {
     assert_eq!(engine(&mut h).cells[15].chance, 0);
     h.click_at(at("glitch.on"));
     assert!(!engine(&mut h).on);
-    // 16 again: the first page
-    h.click_at(at("glitch.long"));
+    // a step in the fourth bar: it goes round four
+    h.click_at(at("glitch.bar4"));
+    assert_eq!(h.app.panel.glitch_steps[0].page, 3);
+    h.wait();
+    h.click_at(place(2));
+    assert_eq!(cell(&h, 50).len, 1);
+    assert_eq!(engine(&mut h).steps(), 64);
+    // its key again: the bar that plays (stopped, the first)
+    h.click_at(at("glitch.bar4"));
+    h.frame(vec![]);
     assert_eq!(h.app.panel.glitch_steps[0].page, 0);
+    assert!(!h.app.panel.glitch_steps[0].edit);
     assert!(h.app.doc.modified);
 }
 
@@ -7526,7 +7533,7 @@ fn the_glitchs_steps_by_mouse() {
 #[test]
 fn two_glitches_and_their_automation() {
     use orb_engine::frame::FX_GLITCH;
-    use orb_engine::glitch::{Cell, LONG, ON, SEND, ctrl};
+    use orb_engine::glitch::{Cell, ON, SEND, ctrl};
     use orb_ui::automation::{Point, Shape};
     let mut h = Harness::new_song();
     h.app.panel.put_slot(2, FX_GLITCH);
@@ -7554,11 +7561,10 @@ fn two_glitches_and_their_automation() {
     };
     for (row, i) in [(6, 0), (7, 1)] {
         let l = labels(&h, row);
-        for (name, p) in [("ON", ON), ("32", LONG)] {
-            assert!(l.contains(&(name.into(), ctrl(i, p))), "row {row}: {l:?}");
-        }
+        assert!(l.contains(&("ON".into(), ctrl(i, ON))), "row {row}: {l:?}");
         assert!(
-            !l.iter().any(|(n, _)| n == "GATE" || n == "CHANCE"),
+            !l.iter()
+                .any(|(n, _)| ["GATE", "CHANCE", "32"].contains(&n.as_str())),
             "{l:?}"
         );
     }
@@ -7601,4 +7607,47 @@ fn two_glitches_and_their_automation() {
     assert_eq!(h.app.panel.value("mixer1.glitch"), Some(100));
     let g = h.audio.current_mut().frame.glitch;
     assert_eq!((g[1].send[2], g[0].send[0]), (9, 100));
+}
+
+/// (this fork) GLTCH's locator: while the song plays the panel has the sixteenth its steps are
+/// at, in the bars up to the last one with a step; stopped, none.
+#[test]
+fn the_glitchs_locator_follows_the_song() {
+    use orb_engine::frame::FX_GLITCH;
+    let mut h = Harness::new();
+    h.app.panel.put_slot(2, FX_GLITCH);
+    assert!(h.app.panel.add_glitch(0, 0) && h.app.panel.add_glitch(0, 40));
+    h.frame(vec![]);
+    h.click_mode(0);
+    h.click("transport.play");
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pages = std::collections::BTreeSet::new();
+    for _ in 0..400 {
+        h.calls(4);
+        h.frame(vec![]);
+        assert!(h.snap().playing);
+        if let Some(at) = h.app.panel.glitch_steps[0].at {
+            seen.insert(at);
+            pages.insert(h.app.panel.glitch_steps[0].page);
+            assert_eq!(h.app.panel.glitch_steps[0].page, at / 16);
+        }
+    }
+    assert!(seen.len() > 8 && seen.iter().all(|&s| s < 48), "{seen:?}");
+    // the bars that play shown, one by one; the third's key: it stays
+    assert_eq!(pages.len(), 3, "{pages:?}");
+    h.click("glitch.bar3");
+    for _ in 0..100 {
+        h.calls(4);
+        h.frame(vec![]);
+        assert_eq!(h.app.panel.glitch_steps[0].page, 2);
+    }
+    let key = layout::controls()
+        .into_iter()
+        .find(|c| c.id == "glitch.bar3")
+        .unwrap();
+    assert_eq!(h.app.panel.part_name(&key, false, 0.0), "glitchbar3_edit");
+    h.click("transport.stop");
+    h.calls(4);
+    h.frame(vec![]);
+    assert_eq!(h.app.panel.glitch_steps[0].at, None);
 }

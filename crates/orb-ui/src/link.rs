@@ -247,10 +247,8 @@ pub fn controls() -> HashMap<String, (Device, u8)> {
     // controllers (orb_engine::glitch; GATE and CHANCE are each step's, glitch_ui.rs)
     for i in 0..orb_engine::glitch::COUNT {
         use crate::glitch_ui::{id, send_id};
-        use orb_engine::glitch::{LONG, ON, SEND, ctrl};
-        for (name, p) in [("on", ON), ("long", LONG)] {
-            add(id(i, name), Device::Delay, ctrl(i, p));
-        }
+        use orb_engine::glitch::{ON, SEND, ctrl};
+        add(id(i, "on"), Device::Delay, ctrl(i, ON));
         for c in 0..4 {
             add(send_id(i, c), Device::Delay, ctrl(i, SEND + c as u8));
         }
@@ -866,7 +864,7 @@ impl Link {
             shown_gr: None,
             mixer: Default::default(),
             voice_mix: [VoiceMix::default(); 2],
-            glitch: Default::default(),
+            glitch: [[Cell::default(); orb_engine::glitch::STEPS]; orb_engine::glitch::COUNT],
         };
         (link, audio)
     }
@@ -1075,7 +1073,7 @@ impl Link {
         self.send_end();
         // the new song's sounds' pans and effects switches are neutral (this fork)
         self.voice_mix = [VoiceMix::default(); 2];
-        self.glitch = Default::default();
+        self.glitch = [[Cell::default(); orb_engine::glitch::STEPS]; orb_engine::glitch::COUNT];
         self.recorded_at = None;
         self.saved = None;
         // Every Load queued here becomes current at once (the Stop before it), so each raises
@@ -1982,6 +1980,7 @@ impl Link {
         for (i, &v) in s.meters_glitch.iter().enumerate() {
             let id = crate::glitch_ui::id(i, "meter");
             panel.meters.insert(id, meter_state(v));
+            panel.glitch_steps[i].at = s.glitch_at[i].filter(|_| s.playing).map(usize::from);
         }
         let step = |d: Device, i: usize| {
             live(d, i)

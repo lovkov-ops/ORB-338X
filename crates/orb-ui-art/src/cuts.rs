@@ -287,9 +287,9 @@ pub const GLITCH_SIZES: [&str; 13] = [
 
 /// GLTCH's face (this fork): the user's drawing (`assets/mockup/fx_glitch.svg`) in the PCF's
 /// slot. Its header as the pitch shifter's; the screen without its steps, which the app draws;
-/// the Repeater / Stutter switch (drawn on S); the 32 key (drawn lit) and the pages' keys (the
-/// left one drawn with nothing to go to); the SIZE knob, its dots the background's, its label a
-/// part for each size; the GATE knob.
+/// the Repeater / Stutter switch (drawn on S); the bars' keys 1 to 4 (the four-bar drawing's);
+/// the SIZE knob, its dots R's or S's, its label a part for each size; the GATE knob and CHANCE
+/// in its place.
 fn glitch_face(c: &mut Cuts) {
     let m = Mockup::fx_glitch();
     let v = grp(m, "0.16");
@@ -327,46 +327,40 @@ fn glitch_face(c: &mut Cuts) {
     }
     c.take(&grp(m, "0.5"));
     c.place("glitch.mode", b.x0, b.y0);
-    // the keys: the base, then the cap and its sign, 1 px lower while pressed
-    let (gray, green) = ("#9aa7b8", "#53d86a");
-    for (g, name, id) in [
-        ("0.6", "glitch32", "long"),
-        ("0.8", "glitchprev", "prev"),
-        ("0.7", "glitchnext", "next"),
-    ] {
-        let v = grp(m, g);
+    // the old drawing's 32 and pages' keys are gone; the bars' keys 1 to 4 are the four-bar
+    // drawing's (`assets/mockup/fx_glitch_bars.svg`): the base, the cap and its number; the
+    // number orange on the bar that plays, the key orange (its number dark) on the one edited
+    for g in ["0.6", "0.7", "0.8"] {
+        c.take(&grp(m, g));
+    }
+    let bars = Mockup::fx_glitch_bars();
+    let (gray, orange, dark) = ("#9aa7b8", "#f08a24", "#1b1c1e");
+    let (gray_base, gray_cap) = ("#2a323d", "#4b5767");
+    let (orange_base, orange_cap) = ("#a85d14", "#f08a24");
+    for (g, bar) in [("0.7", 1), ("0.6", 2), ("0.9", 3), ("0.8", 4)] {
+        let v = grp(bars, g);
         let b = bbox(&v);
-        let base = body(&grp(m, &format!("{g}.0")));
-        let cap = body(&grp(m, &format!("{g}.1")));
-        let sign = |color: &str, opacity: f32| -> String {
-            grp(m, &format!("{g}.2"))
-                .iter()
-                .map(|s| tint(s, color, opacity))
-                .collect()
+        let paint = |part: &str, color: &str| -> String {
+            let shapes = grp(bars, &format!("{g}.{part}"));
+            shapes.iter().map(|s| tint(s, color, 1.0)).collect()
         };
-        let states = if id == "long" {
-            vec![("off", sign(gray, 1.0), 0.0), ("on", sign(green, 1.0), 0.0)]
-        } else {
-            vec![
-                ("off", sign(gray, 0.25), 0.0),
-                ("rest", sign(gray, 1.0), 0.0),
-                ("pressed", sign(gray, 1.0), 1.0),
-            ]
-        };
-        for (state, sign, dy) in states {
-            let dy = crate::svg::n(dy);
-            let svg = format!(r#"{base}<g transform="translate(0 {dy})">{cap}{sign}</g>"#);
-            c.parts.push(part(
-                &format!("{name}_{state}"),
-                b.x0,
-                b.y0,
-                b.w(),
-                b.h(),
-                &svg,
-            ));
+        // (the drawing has 3 edited: each key's colors are given)
+        let looks = [
+            ("off", gray_base, gray_cap, gray),
+            ("play", gray_base, gray_cap, orange),
+            ("edit", orange_base, orange_cap, dark),
+        ];
+        for (state, base, cap, sign) in looks {
+            let svg = format!(
+                "{}{}{}",
+                paint("0", base),
+                paint("1", cap),
+                paint("2", sign)
+            );
+            let name = format!("glitchbar{bar}_{state}");
+            c.parts.push(part(&name, b.x0, b.y0, b.w(), b.h(), &svg));
         }
-        c.take(&v);
-        c.place(&format!("glitch.{id}"), b.x0, b.y0);
+        c.place(&format!("glitch.bar{bar}"), b.x0, b.y0);
     }
     // the knobs
     let cap = grp(m, "0.9.8");
