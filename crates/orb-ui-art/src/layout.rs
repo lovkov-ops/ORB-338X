@@ -194,6 +194,7 @@ const KNOB_FX: usize = 6;
 /// [`KNOB_LFO`]).
 const KNOB_SMALL: usize = 7;
 const KNOB_SIZE: usize = 8;
+const KNOB_RANGE: usize = 9;
 /// The instruments' column (the original's and the mockup's 90: 4 px between it and the
 /// pattern sections, the focus bar in them).
 const INSTR_X: f32 = 90.0;
@@ -832,8 +833,8 @@ fn effects(b: &mut Builder) {
 /// GLTCH's face (this fork, the user's drawing; cuts.rs puts its controls where the drawing has
 /// them), in the PCF's slot here: the steps' screen (the app draws the steps), the Repeater /
 /// Stutter switch, the bars' keys 1 to 4, the SIZE knob (its dots R's or S's), whose
-/// label shows a step's size, and the GATE knob (a Stutter's) and the CHANCE knob (a
-/// Repeater's) in one place, whose label shows which the switch shows.
+/// label shows a step's size, the small GATE knob (a Stutter's) and the RANGE switch (a
+/// Repeater's) in one place, whose label shows which the switch shows, and CHANCE.
 fn glitch(b: &mut Builder, sec: &str) {
     b.section(sec, &format!("bg_{sec}"), 526.0, 330.0);
     b.part("on", "toggle", "power_14x14_on", 4.0, 4.0);
@@ -850,12 +851,20 @@ fn glitch(b: &mut Builder, sec: &str) {
             43.0,
         );
     }
-    b.part("dots", "glitchlabel", "glitchdots_r", 10.0, 59.0);
-    b.knob_of("glitchsize", "size", KNOB_SIZE, 10.0, 59.0, 3.0 / 12.0);
-    b.part("size_label", "glitchlabel", "glitchlbl_size", 9.0, 81.0);
-    b.knob("gate", KNOB_FX, 51.0, 59.0, 0.5);
-    b.knob("chance", KNOB_FX, 51.0, 59.0, 1.0);
-    b.part("gate_label", "glitchlabel", "glitchlbl_gate", 50.0, 81.0);
+    b.part("dots", "glitchlabel", "glitchdots_r", 5.0, 59.0);
+    b.knob_of("glitchsize", "size", KNOB_SIZE, 5.0, 59.0, 3.0 / 12.0);
+    b.part("size_label", "glitchlabel", "glitchlbl_size", 4.0, 81.0);
+    b.knob("gate", KNOB_SMALL, 34.0, 63.0, 0.5);
+    b.knob_of("glitchrange", "range", KNOB_RANGE, 32.0, 61.0, 1.0);
+    b.knob("chance", KNOB_FX, 56.0, 59.0, 1.0);
+    b.part("gate_label", "glitchlabel", "glitchlbl_gate", 26.0, 81.0);
+    b.part(
+        "chance_label",
+        "glitchlabel",
+        "glitchlbl_chance",
+        55.0,
+        81.0,
+    );
 }
 
 /// The pitch shifter's face (this fork, the user's drawing; cuts.rs puts its controls where the

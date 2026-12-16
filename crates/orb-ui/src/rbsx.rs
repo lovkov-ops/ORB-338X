@@ -25,7 +25,9 @@ use crate::lfo;
 use crate::random::{MOVES, PARAMS};
 use crate::scale::{KEYS, SCALES, ScaleKeys};
 use orb_engine::frame::voices::{self, VoiceMix};
-use orb_engine::glitch::{COUNT as GLITCHES, Cell, FIRST_CHANCE, FIRST_GATE, Glitch, SIZES};
+use orb_engine::glitch::{
+    COUNT as GLITCHES, Cell, FIRST_CHANCE, FIRST_GATE, FIRST_RANGE, Glitch, SIZES,
+};
 use orb_engine::seq::top_value;
 use orb_engine::song::Device;
 use orb_engine::{step_fx, step_own};
@@ -364,8 +366,8 @@ fn glitch_ctrl_id(ctrl: u8) -> Option<String> {
 }
 
 /// GLTCH `i`'s lines: its switches and knobs, then its steps, `sixteenth:length:size,...`, a
-/// Stutter's with `:S` after its size, then its CHANCE (`:C90`) and GATE (`:G40`) when they are
-/// not a new step's.
+/// Stutter's with `:S` after its size, then its CHANCE (`:C90`), GATE (`:G40`) and RANGE (`:R5`)
+/// when they are not a new step's.
 fn glitch_lines(i: usize, g: &Glitch) -> Vec<String> {
     use crate::glitch_ui::{id, send_id};
     let cells = g.cells.iter().enumerate().filter(|(_, c)| c.len > 0);
@@ -381,6 +383,9 @@ fn glitch_lines(i: usize, g: &Glitch) -> Vec<String> {
             }
             if c.gate != FIRST_GATE {
                 e.push_str(&format!(":G{}", c.gate));
+            }
+            if c.range != FIRST_RANGE {
+                e.push_str(&format!(":R{}", c.range));
             }
             e
         })
@@ -419,14 +424,24 @@ fn glitch_of<'a>(i: usize, get: impl Fn(&str) -> Option<&'a str>) -> Glitch {
             gate,
             ..Cell::default()
         };
+        let mut own_chance = false;
         for r in rest {
             let n = |v: &str| v.parse().ok();
             match r.split_at_checked(1) {
                 Some(("S", "")) => c.stutter = true,
-                Some(("C", v)) => c.chance = n(v).unwrap_or(c.chance),
+                Some(("C", v)) => {
+                    c.chance = n(v).unwrap_or(c.chance);
+                    own_chance = true;
+                }
                 Some(("G", v)) => c.gate = n(v).unwrap_or(c.gate),
+                Some(("R", v)) => c.range = n(v).unwrap_or(c.range),
                 _ => {}
             }
+        }
+        // (a Stutter's step had no CHANCE before this fork gave it one: one CHANCE for all the
+        // steps was a Repeater's)
+        if c.stutter && !own_chance {
+            c.chance = FIRST_CHANCE;
         }
         if let Some(cell) = at.parse().ok().and_then(|at: usize| g.cells.get_mut(at))
             && let Ok(len) = len.parse()
@@ -1214,6 +1229,7 @@ mod tests {
             len: 6,
             size: 12,
             chance: 90,
+            range: 5,
             ..Cell::default()
         };
         st.glitch[0].cells[50] = Cell {
@@ -1300,8 +1316,8 @@ mod tests {
         assert!(text.contains("mixer4.solo=0\nmixer4.mute=1\n"));
         // (this fork) GLTCH; nothing of it in a song without it
         assert!(text.contains("glitch.on=1\nmixer1.glitch=0\nmixer2.glitch=127\n"));
-        // each step's CHANCE and GATE when not a new step's; the fourth bar's
-        assert!(text.contains("glitch.steps=0:4:1/8:S:G100,14:6:RND:C90,50:2:1/128\n"));
+        // each step's CHANCE, GATE and RANGE when not a new step's; the fourth bar's
+        assert!(text.contains("glitch.steps=0:4:1/8:S:G100,14:6:RND:C90:R5,50:2:1/128\n"));
         // a Stutter's step of a size it cannot have: the nearest it can
         let long = text.replace("0:4:1/8:S", "0:4:1/4:S");
         assert_eq!(decode(long.as_bytes()).unwrap().glitch[0].cells[0].size, 7);
@@ -1312,11 +1328,20 @@ mod tests {
                 "glitch.on=1\n",
                 "glitch.on=1\nglitch.stutter=1\nglitch.chance=50\nglitch.gate=30\nglitch.long=1\n",
             )
-            .replace("0:4:1/8:S:G100,14:6:RND:C90,", "0:4:1/8,14:6:RND,")
+            .replace("0:4:1/8:S:G100,14:6:RND:C90:R5,", "0:4:1/8,14:6:RND,")
             .replace("mixer1.glitch.track", "glitch.gate.track");
         let decoded = decode(old.as_bytes()).unwrap();
         let (a, b) = (decoded.glitch[0].cells[0], decoded.glitch[0].cells[14]);
-        assert!(a.stutter && b.stutter && (a.chance, a.gate, b.chance, b.gate) == (50, 30, 50, 30));
+        // (a Stutter's step then played always: CHANCE was a Repeater's)
+        assert!(
+            a.stutter && b.stutter && (a.chance, a.gate, b.chance, b.gate) == (127, 30, 127, 30)
+        );
+        // a Stutter's step's own CHANCE stays
+        let own = text.replace("0:4:1/8:S:G100", "0:4:1/8:S:C20:G100");
+        assert_eq!(
+            decode(own.as_bytes()).unwrap().glitch[0].cells[0].chance,
+            20
+        );
         assert_eq!(decoded.glitch_track.len(), 2);
         assert_eq!(decoded.glitch[0].cells[50].len, 2);
         // with its 32 off the second bar's steps were not heard: none

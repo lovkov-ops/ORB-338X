@@ -55,7 +55,7 @@ pub struct KnobDesign {
     pub arc: [u8; 3],
 }
 
-pub const KNOBS: [KnobDesign; 9] = [
+pub const KNOBS: [KnobDesign; 10] = [
     KnobDesign {
         // (this fork: 10% under the original 30 px)
         name: "knob_303",
@@ -147,6 +147,17 @@ pub const KNOBS: [KnobDesign; 9] = [
         h: 22.0,
         cx: 11.0,
         cy: 11.0,
+        ring_r: 0.0,
+        ring_w: 0.0,
+        arc: [0xff, 0xb0, 0x00],
+    },
+    // GLTCH's RANGE switch (this fork): no arc, its nine places' dots are parts of their own
+    KnobDesign {
+        name: "knob_range",
+        w: 18.0,
+        h: 18.0,
+        cx: 9.0,
+        cy: 9.0,
         ring_r: 0.0,
         ring_w: 0.0,
         arc: [0xff, 0xb0, 0x00],

@@ -35,7 +35,7 @@ pub struct KnobDesign {
     pub outline: &'static str,
 }
 
-pub const KNOBS: [KnobDesign; 9] = [
+pub const KNOBS: [KnobDesign; 10] = [
     KnobDesign {
         // (this fork: 10% under the original 30 px, the same look)
         name: "knob_303",
@@ -205,6 +205,26 @@ pub const KNOBS: [KnobDesign; 9] = [
         arc: pal::AMBER,
         track: "#00000040",
         outline: "",
+    },
+    // GLTCH's RANGE switch (this fork, `fx glitch repeater.svg`): the small knob without the
+    // ring, in a box with room for its nine dots.
+    KnobDesign {
+        name: "knob_range",
+        w: 18.0,
+        h: 18.0,
+        cx: 9.0,
+        cy: 9.0,
+        ring_r: 0.0,
+        ring_w: 0.0,
+        body_r: 5.5,
+        ptr0: 0.9,
+        ptr1: 4.5,
+        ptr_w: 1.0,
+        body: "#2c3542",
+        pointer: pal::INK,
+        arc: pal::AMBER,
+        track: "#00000021",
+        outline: "#0b0d11",
     },
 ];
 

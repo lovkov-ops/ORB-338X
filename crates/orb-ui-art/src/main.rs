@@ -113,6 +113,8 @@ fn main() -> ExitCode {
                 Some("sf") => orb_ui_art::mockup::Mockup::fx_shift(),
                 Some("sg") => orb_ui_art::mockup::Mockup::fx_glitch(),
                 Some("sb") => orb_ui_art::mockup::Mockup::fx_glitch_bars(),
+                Some("gs") => orb_ui_art::mockup::Mockup::fx_glitch_stutter(),
+                Some("gr") => orb_ui_art::mockup::Mockup::fx_glitch_repeater(),
                 _ => orb_ui_art::mockup::Mockup::panel_1(),
             };
             print!("{}", orb_ui_art::mockup::dump(m));

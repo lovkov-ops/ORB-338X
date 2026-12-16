@@ -898,6 +898,17 @@ pub(crate) fn paint_part_rotated(ui: &Ui, name: &str, rect: Rect, rot: Option<(f
     paint_part_with(ui, name, rect, rot, Color32::WHITE);
 }
 
+/// [`paint_part_rotated`] tinted (this fork: GLTCH's dim RANGE).
+pub(crate) fn paint_part_rotated_tinted(
+    ui: &Ui,
+    name: &str,
+    rect: Rect,
+    rot: (f32, Vec2),
+    tint: Color32,
+) {
+    paint_part_with(ui, name, rect, Some(rot), tint);
+}
+
 fn paint_part_with(ui: &Ui, name: &str, rect: Rect, rot: Option<(f32, Vec2)>, tint: Color32) {
     // A part name no art has (a state the panel does not foresee) draws nothing: it must not
     // close the app (task-156). It is reported once per name.
@@ -1360,6 +1371,7 @@ impl App {
             // GLTCH's steps, SIZE knob and its label (this fork, glitch_ui.rs)
             "glitchsteps" => self.glitch_steps(ui, view, c, rect, now),
             "glitchsize" => self.glitch_size_knob(ui, view, c, rect),
+            "glitchrange" => self.glitch_range_knob(ui, view, c, rect),
             "glitchlabel" => self.glitch_label(ui, c, rect),
             "lfomode" => self.lfo_mode_control(ui, c, rect),
             // the 303's step LEDs (this fork): a click chooses the edit step

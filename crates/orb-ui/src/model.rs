@@ -1430,9 +1430,9 @@ impl Panel {
             {
                 true
             }
-            // GLTCH's GATE (a Stutter's) or CHANCE (a Repeater's) by the switch (this fork)
+            // GLTCH's GATE (a Stutter's) or RANGE (a Repeater's) by the switch (this fork)
             sec if let Some(i) = crate::glitch_ui::instance(sec)
-                && matches!(c.name(), "gate" | "chance") =>
+                && matches!(c.name(), "gate" | "range") =>
             {
                 let stutter = self.switch_position(&crate::glitch_ui::id(i, "mode")) != 0;
                 self.out_of_slots(sec, c.name()) || stutter != (c.name() == "gate")
@@ -3156,7 +3156,13 @@ mod tests {
                 // (the fork's LFO knobs are drawn as knobs, from layers)
                 if matches!(
                     c.kind.as_str(),
-                    "knob" | "lfoknob" | "glitchsize" | "fader" | "display" | "area"
+                    "knob"
+                        | "lfoknob"
+                        | "glitchsize"
+                        | "glitchrange"
+                        | "fader"
+                        | "display"
+                        | "area"
                 ) {
                     continue;
                 }

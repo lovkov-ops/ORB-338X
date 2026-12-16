@@ -285,6 +285,20 @@ pub const GLITCH_SIZES: [&str; 13] = [
     "RND",
 ];
 
+/// (this fork) GLTCH's RANGE switch's places as its label shows them (`glitchlbl_r0`..): the
+/// shortest and the longest of [`GLITCH_SIZES`] (`orb_engine::glitch::RANGES`).
+pub const GLITCH_RANGES: [(usize, usize); 9] = [
+    (0, 7),
+    (1, 7),
+    (2, 9),
+    (2, 11),
+    (4, 9),
+    (4, 11),
+    (6, 9),
+    (6, 11),
+    (0, 11),
+];
+
 /// The LFO's tempo sync note: the Randomizer's note, 5 x 8 (the user's `sync on blue.svg`).
 const SYNC_NOTE: &str = "M2.87,5.8C2.87,6.323 2.536,6.869 1.902,7.165C1.151,7.514 0.334,7.352 \
     0.078,6.801C-0.179,6.251 0.222,5.521 0.972,5.171C1.382,4.98 1.812,4.941 2.159,5.035C2.155,\
@@ -398,13 +412,36 @@ fn glitch_face(c: &mut Cuts) {
     knob(c, "knob_size", &cap, &pointer, (x, y, 22.0, 22.0));
     c.take(&cap);
     c.take(&pointer);
-    c.place("glitch.size", x - 11.0, y - 11.0);
-    let v = grp(m, "0.11");
-    let (gx, gy) = center(&grp(m, "0.11.1"));
-    c.take(&v);
-    c.place("glitch.gate", gx - 11.0, gy - 11.0);
-    // CHANCE in GATE's place (the R switch shows it, S GATE)
-    c.place("glitch.chance", gx - 11.0, gy - 11.0);
+    // (this fork) the knobs spread for one between (`fx glitch stutter.svg`, `fx glitch
+    // repeater.svg`): SIZE, then the small GATE (S) or the RANGE switch (R), then CHANCE
+    let (st, rp) = (Mockup::fx_glitch_stutter(), Mockup::fx_glitch_repeater());
+    let (sx, sy) = center(&grp(st, "0.0.12.8"));
+    c.place("glitch.dots", sx - 11.0, sy - 11.0);
+    c.place("glitch.size", sx - 11.0, sy - 11.0);
+    c.take(&grp(m, "0.11"));
+    let (gx, gy) = center(&grp(st, "0.0.2.1"));
+    c.place("glitch.gate", gx - 7.0, gy - 7.0);
+    // RANGE's nine places, the one it is at amber (the others dark): -150 to 150 degrees
+    let (rx, ry) = center(&grp(rp, "0.0.3.0"));
+    let dot = bbox(&grp(rp, "0.0.3.2"));
+    let rr = ((dot.cx() - rx).powi(2) + (dot.cy() - ry).powi(2)).sqrt();
+    for k in 0..9 {
+        let s: String = (0..9)
+            .map(|d| {
+                let a = (-150.0 + 37.5 * d as f32).to_radians();
+                let (cx, cy) = (rx + rr * a.sin(), ry - rr * a.cos());
+                let (cx, cy) = (crate::svg::n(cx), crate::svg::n(cy));
+                let fill = if d == k { "#ffb000" } else { "#00000040" };
+                format!(r#"<circle cx="{cx}" cy="{cy}" r="0.7" fill="{fill}"/>"#)
+            })
+            .collect();
+        let name = format!("glitchrange_{k}");
+        c.parts
+            .push(part(&name, rx - 9.0, ry - 9.0, 18.0, 18.0, &s));
+    }
+    c.place("glitch.range", rx - 9.0, ry - 9.0);
+    let (cx, cy) = center(&grp(st, "0.0.14.1"));
+    c.place("glitch.chance", cx - 11.0, cy - 11.0);
     // the SIZE label and the sizes in its place
     let label = grp(m, "0.4");
     let (w, h) = (24.0, 5.0);
@@ -417,18 +454,46 @@ fn glitch_face(c: &mut Cuts) {
         }));
     }
     c.take(&label);
-    c.place("glitch.size_label", lx, ly);
-    // the GATE label, and CHANCE in its place
-    let label = grp(m, "0.10");
-    let (lx, ly) = (gx - w / 2.0, bbox(&label).cy() - h / 2.0);
+    c.place("glitch.size_label", sx - w / 2.0, ly);
+    // the middle label: GATE, or RANGE and its ranges in its place (wider, for "1/32T-1/2")
+    c.take(&grp(m, "0.10"));
+    let mw = 30.0;
+    let gate = grp(st, "0.0.3");
+    let ly = bbox(&gate).cy() - h / 2.0;
+    let gate_box = (gx - mw / 2.0, ly);
     c.parts
-        .push(part("glitchlbl_gate", lx, ly, w, h, &body(&label)));
-    c.parts
-        .push(Part::new("glitchlbl_chance".to_string(), w, h, |s| {
-            crate::font::label(s, w / 2.0, h / 2.0, 3.0, "#e9edf2", "CHANCE");
-        }));
-    c.take(&label);
-    c.place("glitch.gate_label", lx, ly);
+        .push(part("glitchlbl_gate", gate_box.0, ly, mw, h, &body(&gate)));
+    let range = grp(rp, "0.0.4");
+    let range_y = bbox(&range).cy() - h / 2.0;
+    c.parts.push(part(
+        "glitchlbl_range",
+        rx - mw / 2.0,
+        range_y,
+        mw,
+        h,
+        &body(&range),
+    ));
+    for k in 0..9u8 {
+        let (lo, hi) = GLITCH_RANGES[k as usize];
+        let name = format!("{}-{}", GLITCH_SIZES[lo], GLITCH_SIZES[hi]);
+        c.parts
+            .push(Part::new(format!("glitchlbl_r{k}"), mw, h, |s| {
+                crate::font::label(s, mw / 2.0, h / 2.0, 3.0, "#e9edf2", &name);
+            }));
+    }
+    c.place("glitch.gate_label", gate_box.0, gate_box.1);
+    // CHANCE's label (the drawing's)
+    let chance = grp(st, "0.0.13");
+    let ly = bbox(&chance).cy() - h / 2.0;
+    c.parts.push(part(
+        "glitchlbl_chance",
+        cx - w / 2.0,
+        ly,
+        w,
+        h,
+        &body(&chance),
+    ));
+    c.place("glitch.chance_label", cx - w / 2.0, ly);
     c.background(m, "glitch", "bg_glitch", Bx::new(526.0, 330.0, 82.0, 90.0));
     // and the second one's
     second_faces(c, &["glitch"]);

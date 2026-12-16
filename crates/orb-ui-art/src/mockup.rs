@@ -47,6 +47,11 @@ pub const FX_GLITCH: &str = include_str!("../../../assets/mockup/fx_glitch.svg")
 /// (this fork) The user's GLTCH face of four bars (`SVG FILES/dialogs/fx glitch 64.svg`, moved
 /// as [`FX_GLITCH`]): its bars' keys 1 to 4.
 pub const FX_GLITCH_BARS: &str = include_str!("../../../assets/mockup/fx_glitch_bars.svg");
+/// (this fork) GLTCH's knobs on S and on R, the user's drawings `fx glitch stutter.svg` and
+/// `fx glitch repeater.svg` (82 x 90, moved to the panel's place as [`FX_GLITCH`]): SIZE, the
+/// small GATE or RANGE between, CHANCE.
+pub const FX_GLITCH_STUTTER: &str = include_str!("../../../assets/mockup/fx_glitch_stutter.svg");
+pub const FX_GLITCH_REPEATER: &str = include_str!("../../../assets/mockup/fx_glitch_repeater.svg");
 /// (this fork) The user's COMP face of the 303s' channels with the sidechain (`SVG FILES/comp sc
 /// 303 1.svg`: the lamp at 808, `2`: at 909), placed on channel 1.
 pub const COMP_SC: &str = include_str!("../../../assets/mockup/comp_sc.svg");
@@ -282,6 +287,16 @@ impl Mockup {
     pub fn fx_glitch_bars() -> &'static Mockup {
         static M: std::sync::OnceLock<Mockup> = std::sync::OnceLock::new();
         M.get_or_init(|| Mockup::parse(FX_GLITCH_BARS, "sb"))
+    }
+
+    pub fn fx_glitch_stutter() -> &'static Mockup {
+        static M: std::sync::OnceLock<Mockup> = std::sync::OnceLock::new();
+        M.get_or_init(|| Mockup::parse(FX_GLITCH_STUTTER, "gs"))
+    }
+
+    pub fn fx_glitch_repeater() -> &'static Mockup {
+        static M: std::sync::OnceLock<Mockup> = std::sync::OnceLock::new();
+        M.get_or_init(|| Mockup::parse(FX_GLITCH_REPEATER, "gr"))
     }
 
     pub fn fx_shift() -> &'static Mockup {

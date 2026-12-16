@@ -50,6 +50,28 @@ pub const FIRST_SIZE: u8 = 3;
 /// The sizes a Stutter's step can have (the SIZE knob's places on S): 1/64 to 1/8 and RND.
 pub const STUTTER_SIZES: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, RANDOM];
 
+/// (this fork) The RANGE switch's nine places: the shortest and the longest of [`SIZES`] a
+/// Repeater's random step chooses from (1/128 - 1/8 .. 1/8T - 1/2, the last all of them).
+pub const RANGES: [(u8, u8); 9] = [
+    (0, 7),
+    (1, 7),
+    (2, 9),
+    (2, 11),
+    (4, 9),
+    (4, 11),
+    (6, 9),
+    (6, 11),
+    (0, 11),
+];
+/// A new step's RANGE: all the sizes.
+pub const FIRST_RANGE: u8 = 8;
+
+/// The name of RANGE's place `r` ("1/32T-1/4").
+pub fn range_name(r: u8) -> String {
+    let (lo, hi) = RANGES[usize::from(r.min(FIRST_RANGE))];
+    format!("{}-{}", SIZES[lo as usize].0, SIZES[hi as usize].0)
+}
+
 /// `size` as a Stutter's step can have it: the nearest of [`STUTTER_SIZES`].
 pub fn stutter_size(size: u8) -> u8 {
     match size.min(RANDOM) {
@@ -110,16 +132,19 @@ pub fn value_of(p: u8, value: u8) -> u8 {
 }
 
 /// A step: its length in sixteenths (0: none starts here), its size, whether it is a
-/// Stutter's (else a Repeater's), and its CHANCE (a Repeater's) and GATE (a Stutter's).
+/// Stutter's (else a Repeater's), its CHANCE, its GATE (a Stutter's) and its RANGE (a
+/// Repeater's random one's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {
     pub len: u8,
     pub size: u8,
     pub stutter: bool,
-    /// How sure a Repeater's step is to play, 0..=127 (127 always).
+    /// How sure the step is to play, 0..=127 (127 always).
     pub chance: u8,
     /// How much of each of a Stutter's repeats is heard, 0..=127 (25%..75%, 64 the half).
     pub gate: u8,
+    /// The sizes a Repeater's random step chooses from, a place of [`RANGES`].
+    pub range: u8,
 }
 
 /// A new step's CHANCE (always) and GATE (half).
@@ -134,6 +159,7 @@ impl Default for Cell {
             stutter: false,
             chance: FIRST_CHANCE,
             gate: FIRST_GATE,
+            range: FIRST_RANGE,
         }
     }
 }
@@ -252,6 +278,7 @@ impl Glitch {
             let room = (STEPS - at).min(LONGEST as usize) as u8;
             c.size = fitting(kind_size(c.size, c.stutter), room);
             (c.chance, c.gate) = (c.chance.min(127), c.gate.min(127));
+            c.range = c.range.min(FIRST_RANGE);
             c.len = c.len.max(min_len(c.size)).min(room);
             free = at + c.len as usize;
         }
@@ -467,17 +494,21 @@ impl Clock {
         self.random
     }
 
-    /// The step at `start` as it plays, or `None` when a Repeater's step's CHANCE lets the
-    /// sound pass this time.
+    /// The step at `start` as it plays, or `None` when its CHANCE lets the sound pass this
+    /// time.
     fn voice_of(&mut self, g: &Glitch, start: usize, tempo: u32) -> Option<Voice> {
         let c = g.cells[start];
-        if !c.stutter && c.chance < 127 && self.random() % 127 >= u32::from(c.chance) {
+        if c.chance < 127 && self.random() % 127 >= u32::from(c.chance) {
             return None;
         }
         let size = if c.size >= RANDOM {
-            // one of those that fit the step (of a Stutter's, one of its)
+            // one of those that fit the step (of a Stutter's, one of its; of a Repeater's,
+            // one of its RANGE, or when none of those fits, any)
+            let (lo, hi) = RANGES[usize::from(c.range.min(FIRST_RANGE))];
+            let fits = |s: u8| min_len(s) <= c.len && (!c.stutter || stutter_size(s) == s);
+            let ranged = (0..RANDOM).any(|s| fits(s) && (lo..=hi).contains(&s));
             let fit = (0..RANDOM)
-                .filter(|&s| min_len(s) <= c.len && (!c.stutter || stutter_size(s) == s));
+                .filter(move |&s| fits(s) && (c.stutter || !ranged || (lo..=hi).contains(&s)));
             let n = fit.clone().count() as u32;
             let r = self.random();
             fit.clone().nth((r % n.max(1)) as usize).unwrap_or(0)
@@ -758,12 +789,14 @@ mod tests {
     }
 
     #[test]
-    fn chance_lets_a_repeaters_step_play_or_not() {
+    fn chance_lets_a_step_play_or_not() {
         let same: Vec<f32> = (0..BLOCK * 1400).map(|i| i as f32).collect();
-        // none: the sound as it is; a Stutter's step plays all the same
+        // none: the sound as it is, a Stutter's step's too (this fork: each kind has CHANCE)
         let mut g = step_of(&with(0, 1, 3), 0, 64);
         assert_eq!(run(&g, 1400), same);
         g.cells[0].stutter = true;
+        assert_eq!(run(&g, 1400), same);
+        g.cells[0].chance = 127;
         assert_ne!(run(&g, 1400), same);
         // half: some bars it plays, some not
         let g = step_of(&with(0, 1, 3), 64, 64);
@@ -867,6 +900,38 @@ mod tests {
         }
         // 1/128 to 1/8 and 1/4T
         assert_eq!(seen.len(), 9);
+    }
+
+    /// A Repeater's random step chooses from its RANGE (of those that fit; none: from all).
+    #[test]
+    fn random_sizes_of_the_range() {
+        let len = |s: u8| {
+            let (_, n, d) = SIZES[s as usize];
+            (4.0 * 4.0 * SIXTEENTH * n as f64 / d as f64) as u64
+        };
+        let seen = |len_: u8, range: u8, stutter: bool| {
+            let mut g = with(0, len_, RANDOM);
+            (g.cells[0].range, g.cells[0].stutter) = (range, stutter);
+            let mut clock = Clock::default();
+            let mut seen = std::collections::BTreeSet::new();
+            for bar in 0..600 {
+                let now = clock.block(&g, Some(bar * 768), TEMPO);
+                clock.block(&g, Some(bar * 768 + 400), TEMPO);
+                seen.insert(now.voice.unwrap().len as u64);
+            }
+            seen
+        };
+        // 1/16T - 1/2 in eight sixteenths: 1/16T to 1/2
+        assert_eq!(seen(8, 5, false), (4..=11).map(len).collect());
+        // 1/8T - 1/4 in two: 1/8T and 1/8
+        assert_eq!(seen(2, 6, false), (6..=7).map(len).collect());
+        // 1/8T - 1/2 in one sixteenth: none fits, all that do
+        assert_eq!(seen(1, 7, false), (0..=5).map(len).collect());
+        // the full range, and a Stutter's, which has no RANGE
+        assert_eq!(seen(16, FIRST_RANGE, false), (0..=11).map(len).collect());
+        assert_eq!(seen(16, 6, true), (1..=7).map(len).collect());
+        assert_eq!(range_name(0), "1/128-1/8");
+        assert_eq!(range_name(3), "1/32T-1/2");
     }
 
     #[test]
