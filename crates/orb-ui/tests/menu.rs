@@ -1002,8 +1002,16 @@ fn the_menu_bar_sits_above_the_panel_and_opens() {
     h.click(pos);
     assert!(h.app.panel.transport.playing);
     // File opens a menu
-    h.click(Pos2::new(14.0, MENU_H / 2.0));
+    h.click(Pos2::new(50.0, MENU_H / 2.0));
     assert!(egui::Popup::is_any_open(&h.ctx), "no menu opened");
+    h.click(Pos2::new(50.0, MENU_H / 2.0));
+    assert!(!egui::Popup::is_any_open(&h.ctx), "File again closes it");
+    // (this fork) first on the bar, the magnifier: Zoom In, and again Zoom Out
+    let zoom = h.app.zoomed_in();
+    h.click(Pos2::new(18.0, MENU_H / 2.0));
+    assert_eq!(h.app.zoomed_in(), !zoom);
+    h.click(Pos2::new(18.0, MENU_H / 2.0));
+    assert_eq!(h.app.zoomed_in(), zoom);
 }
 
 #[test]

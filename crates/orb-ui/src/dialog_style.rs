@@ -114,6 +114,67 @@ pub fn apply(style: &mut Style) {
     }
 }
 
+/// The menu bar (the user's `menu bar.svg`): black, no border, 22 px; its entries 18 px tall,
+/// 8 px beside their text and 2 px apart, a #505050 pill under the pointer.
+pub const BAR_FILL: Color32 = Color32::BLACK;
+pub const BAR_ITEM_H: f32 = 18.0;
+
+/// The menu bar's frame: its entries 3 px from the left, in the middle of its height.
+pub fn bar_frame() -> Frame {
+    let y = ((crate::menu::MENU_H - BAR_ITEM_H) / 2.0) as i8;
+    Frame::NONE.fill(BAR_FILL).inner_margin(Margin {
+        left: 3,
+        right: 3,
+        top: y,
+        bottom: y,
+    })
+}
+
+/// The menu bar's entries' style.
+pub fn bar_style(style: &mut Style) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.button_padding = vec2(8.0, 0.0);
+    style.spacing.item_spacing.x = 2.0;
+    style.spacing.interact_size.y = BAR_ITEM_H;
+    let pill = CornerRadius::same((BAR_ITEM_H / 2.0) as u8);
+    let w = &mut style.visuals.widgets;
+    for wv in [&mut w.hovered, &mut w.active, &mut w.open] {
+        wv.weak_bg_fill = BUTTON_HOVER;
+        wv.bg_fill = BUTTON_HOVER;
+        wv.bg_stroke = Stroke::NONE;
+        wv.expansion = 0.0;
+    }
+    for wv in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        wv.corner_radius = pill;
+        wv.fg_stroke.color = TEXT;
+    }
+}
+
+/// The menu bar's Zoom key's magnifier (the user's `zoom in.svg`, `zoom out.svg`), 14 px, at
+/// `c`: a ring, its handle, a minus, and a plus for Zoom In.
+pub fn paint_zoom_icon(p: &egui::Painter, c: egui::Pos2, zoom_in: bool, color: Color32) {
+    let line = Stroke::new(1.0, color);
+    let o = c - vec2(7.0, 7.0);
+    let at = |x: f32, y: f32| o + vec2(x, y);
+    p.circle_stroke(at(7.0, 7.0), 6.5, line);
+    p.line_segment([at(12.0, 12.0), at(13.4, 13.4)], line);
+    p.circle_filled(at(13.4, 13.4), 0.5, color);
+    p.line_segment([at(4.0, 7.0), at(10.0, 7.0)], line);
+    if zoom_in {
+        p.line_segment([at(7.0, 4.0), at(7.0, 10.0)], line);
+    }
+}
+
+/// A drop menu entry's height: 24 px, or 32 px where a finger is the pointer (the web app on a
+/// phone or a tablet).
+pub fn menu_item_h() -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    if crate::web::coarse_pointer() {
+        return 32.0;
+    }
+    24.0
+}
+
 /// A drop menu's style (`.drop-menu`): its entries without a fill until the pointer is on one,
 /// then `#404040` with 4 px corners; 4 px above and below a text, 8 px beside it.
 pub fn menu_style(style: &mut Style) {
@@ -122,8 +183,10 @@ pub fn menu_style(style: &mut Style) {
         TextStyle::Button,
         FontId::new(SIZE, FontFamily::Proportional),
     );
-    // `li`: 4 px 8 px around a 24 px line, 2 px apart; `.drop-menu`: 5 px 10 px around them
-    style.spacing.button_padding = vec2(8.0, 8.0);
+    // an entry 24 px tall on a computer, 32 px on a phone or a tablet (a finger's), 8 px beside
+    // its text, 2 px apart; `.drop-menu`: 5 px 10 px around them
+    style.spacing.button_padding = vec2(8.0, 0.0);
+    style.spacing.interact_size.y = menu_item_h();
     style.spacing.item_spacing.y = 2.0;
     style.spacing.menu_margin = Margin::symmetric(10, 5);
     let w = &mut style.visuals.widgets;

@@ -186,6 +186,8 @@ extern "C" {
     pub(crate) fn touch_active() -> bool;
     #[wasm_bindgen(js_namespace = orbTouch, js_name = isTwo)]
     fn touch_two() -> bool;
+    #[wasm_bindgen(js_namespace = orbTouch, js_name = isCoarse)]
+    fn touch_coarse() -> bool;
     #[wasm_bindgen(js_namespace = orbDisk, js_name = supported)]
     fn disk_supported() -> bool;
     #[wasm_bindgen(js_namespace = orbDisk, js_name = choose)]
@@ -251,6 +253,11 @@ fn send(e: Event) {
 /// The computer folder's place on the disk while it is read.
 pub fn mounted() -> Option<PathBuf> {
     MOUNT.with(|m| m.borrow().clone())
+}
+
+/// Whether a finger is the page's pointer (a phone or a tablet; a computer's is the mouse).
+pub(crate) fn coarse_pointer() -> bool {
+    touch_coarse()
 }
 
 /// Whether the browser can open a folder of the computer (Chrome, Edge).

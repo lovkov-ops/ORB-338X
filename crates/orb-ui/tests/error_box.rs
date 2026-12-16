@@ -191,7 +191,7 @@ fn the_box_blocks_the_panel_the_menu_and_the_shortcuts() {
     let focus = h.app.panel.focus;
     h.key(Key::ArrowDown, Modifiers::NONE);
     assert_ne!(h.app.panel.focus, focus, "Down moves the focus row");
-    h.click(Pos2::new(14.0, MENU_H / 2.0));
+    h.click(Pos2::new(50.0, MENU_H / 2.0));
     assert!(egui::Popup::is_any_open(&h.ctx), "the File menu opens");
     h.key(Key::Escape, Modifiers::NONE);
     h.key(
@@ -213,7 +213,7 @@ fn the_box_blocks_the_panel_the_menu_and_the_shortcuts() {
     h.key(Key::ArrowDown, Modifiers::NONE);
     assert_eq!(h.app.panel.focus, focus, "the focus row stays");
     assert_eq!(panel_events(&h), 0, "{:?}", h.app.panel.events);
-    h.click(Pos2::new(14.0, MENU_H / 2.0));
+    h.click(Pos2::new(50.0, MENU_H / 2.0));
     assert!(!egui::Popup::is_any_open(&h.ctx), "the menu stays shut");
     let ctrl = Modifiers {
         command: true,
@@ -271,7 +271,7 @@ fn ok_the_close_button_escape_and_enter_close_the_box_a_click_outside_does_not()
     for p in [
         Pos2::new(3.0, MENU_H + 3.0),
         Pos2::new(PANEL_W - 3.0, PANEL_H),
-        Pos2::new(14.0, MENU_H / 2.0),
+        Pos2::new(50.0, MENU_H / 2.0),
         Harness::center("transport.play"),
     ] {
         h.click(p);
@@ -589,7 +589,7 @@ fn a_start_up_audio_failure_gives_a_box() {
 fn an_open_menu_is_closed_by_the_box() {
     let mut h = Harness::new();
     h.settle();
-    h.click(Pos2::new(14.0, MENU_H / 2.0));
+    h.click(Pos2::new(50.0, MENU_H / 2.0));
     assert!(egui::Popup::is_any_open(&h.ctx), "the File menu is open");
     h.app.fail("an error");
     h.settle();

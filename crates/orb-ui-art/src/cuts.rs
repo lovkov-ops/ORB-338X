@@ -285,6 +285,12 @@ pub const GLITCH_SIZES: [&str; 13] = [
     "RND",
 ];
 
+/// The LFO's tempo sync note: the Randomizer's note, 5 x 8 (the user's `sync on blue.svg`).
+const SYNC_NOTE: &str = "M2.87,5.8C2.87,6.323 2.536,6.869 1.902,7.165C1.151,7.514 0.334,7.352 \
+    0.078,6.801C-0.179,6.251 0.222,5.521 0.972,5.171C1.382,4.98 1.812,4.941 2.159,5.035C2.155,\
+    3.536 2.168,0.608 2.169,0.267C2.17,0.116 2.325,-0.203 2.88,0.184C3.892,0.857 5.2,1.715 \
+    4.348,3.603C4.327,3.649 4.199,3.885 4.194,3.753C4.178,3.276 4.214,1.624 2.869,1.625L2.87,5.8Z";
+
 /// GLTCH's face (this fork): the user's drawing (`assets/mockup/fx_glitch.svg`) in the PCF's
 /// slot. Its header as the pitch shifter's; the screen without its steps, which the app draws;
 /// the Repeater / Stutter switch (drawn on S); the bars' keys 1 to 4 (the four-bar drawing's);
@@ -1120,13 +1126,16 @@ fn tb303(c: &mut Cuts, k: usize) {
             let dx = b.x0 - bbox(&grp(m, &at(mode + 3))).x0;
             for sync in [false, true] {
                 for hold in [false, true] {
-                    // the mockup's colors: the note blue when lit, dim blue when not; the
-                    // sine yellow
-                    let n = if sync {
-                        body(&note)
-                    } else {
-                        recolor(&note, &[("#3593ff", "#34557f")])
-                    };
+                    // the Randomizer's note (the user's `sync on blue.svg`, `sync off blue.svg`)
+                    // in the mockup's note's place: blue when lit, dim blue when not
+                    let nb = bbox(&note);
+                    let (x, y) = (nb.cx() - 2.5, nb.cy() - 4.0);
+                    let color = if sync { "#3593ff" } else { "#34557f" };
+                    let n = format!(
+                        r#"<path d="{SYNC_NOTE}" transform="translate({} {})" fill="{color}"/>"#,
+                        crate::svg::n(x),
+                        crate::svg::n(y)
+                    );
                     let w = if hold {
                         moved(&random, dx, 0.0)
                     } else {

@@ -139,6 +139,8 @@ const SQUARE_HIT: f32 = 3.4;
 const LOOP_Y: (f32, f32) = (1.0, 46.0);
 const LOOP_ARMS: (f32, f32) = (4.0, 3.0);
 const LOOP_HIT: f32 = 2.0;
+/// The brackets' line, and the playhead's: as thick.
+const LOOP_W: f32 = 1.0;
 /// The picker: its size, where its left is from its cell's, its top, its keys.
 const PICK_W: f32 = 160.0;
 const PICK_H: f32 = 112.0;
@@ -2278,7 +2280,8 @@ impl App {
                 (arm(LOOP_ARMS.1), LOOP_Y.1),
             ];
             let line = line.map(|(x, y)| view.rect(x, y, 0.0, 0.0).min);
-            p.line(line.to_vec(), Stroke::new(0.6 * k, color));
+            // as thick as the playhead's line
+            p.line(line.to_vec(), Stroke::new(LOOP_W * k, color));
         }
         let (x, w, _) = self.bars_thumb();
         p.rect_filled(view.rect(x, HBAR.1, w, HBAR.3), round(1.0), THUMB);
@@ -2292,7 +2295,7 @@ impl App {
                 Some(_) => STEP_X - 0.5 + BAR_DX * t,
                 None => CELL_X - 0.5 + CELL_DX * t,
             };
-            p.rect_filled(view.rect(x - 0.5, 1.0, 1.0, 45.5), 0.0, WHITE);
+            p.rect_filled(view.rect(x - LOOP_W / 2.0, 1.0, LOOP_W, 45.5), 0.0, WHITE);
         }
     }
 

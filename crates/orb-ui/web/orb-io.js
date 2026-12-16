@@ -83,6 +83,8 @@
     two: false,
     isActive: () => window.orbTouch.active,
     isTwo: () => window.orbTouch.two,
+    // a phone or a tablet: its pointer is a finger (the menus' entries are taller)
+    isCoarse: () => window.matchMedia('(pointer: coarse)').matches,
   };
   const canvas = () => document.getElementById('orb');
   // the fingers' middle as they moved last, and where they came down: their scroll goes to what

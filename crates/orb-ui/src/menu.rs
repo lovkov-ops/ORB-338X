@@ -1356,18 +1356,38 @@ impl App {
 
     // ---- drawing ------------------------------------------------------------------------
 
+    /// Whether the panel is as wide as the window (Zoom In), not whole (Zoom Out).
+    pub fn zoomed_in(&self) -> bool {
+        self.zoom_in
+    }
+
     /// Draws the menu bar and runs what it chooses.
     pub fn menu_bar(&mut self, ui: &mut Ui) {
         let mut cmd: Option<Cmd> = None;
         let enabled = !self.browsing() && !self.prompting() && !self.error_open();
         egui::Panel::top("orb_menu")
             .exact_size(MENU_H)
+            .frame(style::bar_frame())
+            .show_separator_line(false)
             .show(ui, |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
-                    // the user's drop-menu.html (dialog_style.rs) for the menus; the bar itself
-                    // keeps egui's
+                    // the user's drop-menu.html (dialog_style.rs) for the menus, `menu bar.svg`
+                    // for the bar
                     let config = egui::containers::menu::MenuConfig::new().style(style::menu_style);
-                    egui::MenuBar::new().config(config).ui(ui, |ui| {
+                    let bar = egui::MenuBar::new().config(config).style(style::bar_style);
+                    bar.ui(ui, |ui| {
+                        // this fork: one place, first, that switches between the panel as wide
+                        // as the window (Zoom In) and the whole panel (Zoom Out); a magnifier
+                        let zoom = self.zoom_in;
+                        let size = egui::vec2(14.0 + 16.0, style::BAR_ITEM_H);
+                        let r = ui
+                            .add(egui::Button::new("").min_size(size))
+                            .on_hover_text(if zoom { "Zoom Out" } else { "Zoom In" });
+                        let color = ui.style().interact(&r).fg_stroke.color;
+                        style::paint_zoom_icon(ui.painter(), r.rect.center(), !zoom, color);
+                        if r.clicked() {
+                            cmd = Some(Cmd::Zoom(!zoom));
+                        }
                         ui.menu_button("File", |ui| {
                             style::menu_width(ui);
                             if item(ui, "New", Some(&shortcuts::NEW)) {
@@ -1448,13 +1468,6 @@ impl App {
                                 cmd = Some(Cmd::Pattern(c));
                             }
                         });
-                        // this fork: one place that switches between the panel as wide as the
-                        // window (Zoom In) and the whole panel (Zoom Out)
-                        let zoom = self.zoom_in;
-                        let label = if zoom { "Zoom Out" } else { "Zoom In" };
-                        if ui.button(label).clicked() {
-                            cmd = Some(Cmd::Zoom(!zoom));
-                        }
                         ui.menu_button("Mods", |ui| {
                             style::menu_width(ui);
                             let (std_on, checked) = match &self.mod_list {
