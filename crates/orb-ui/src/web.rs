@@ -810,6 +810,9 @@ enum Hold {
     /// press was a right click (its menu opens while the finger is still down, as in a phone's
     /// apps).
     Dropped,
+    /// The long press is the right button until the finger is lifted: on PATTERN EDIT's notes,
+    /// where a right drag marks them.
+    Right,
 }
 
 fn button(pos: egui::Pos2, right: bool, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
@@ -835,6 +838,15 @@ impl App {
         self.web
             .view
             .is_some_and(|v| self.arranger_on_steps(v.to_panel(pos)))
+    }
+
+    /// Whether a screen point is on PATTERN EDIT's notes, where the right button's drag marks
+    /// them: a long press there keeps the right button down until the finger is lifted.
+    fn right_drag_place(&self, pos: egui::Pos2) -> bool {
+        let (Some(view), Some(n)) = (self.web.view, self.notes.as_ref()) else {
+            return false;
+        };
+        self.in_note_grid(view.to_panel(pos) - n.at.to_vec2())
     }
 
     fn right_place(&self, pos: egui::Pos2) -> bool {
@@ -916,6 +928,19 @@ impl App {
                         ..
                     },
                 ) => self.web.hold = Hold::None,
+                // the finger lifted: the right button's release
+                (
+                    Hold::Right,
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    },
+                ) => {
+                    out.push(button(pos, true, false, modifiers));
+                    self.web.hold = Hold::None;
+                }
                 (
                     Hold::None,
                     Event::PointerButton {
@@ -992,8 +1017,13 @@ impl App {
             if left <= 0.0 {
                 out.push(Event::PointerMoved(pos));
                 out.push(button(pos, true, true, modifiers));
-                out.push(button(pos, true, false, modifiers));
-                self.web.hold = Hold::Dropped;
+                // on the notes the finger's drag marks them; elsewhere a menu opens at once
+                if self.right_drag_place(pos) {
+                    self.web.hold = Hold::Right;
+                } else {
+                    out.push(button(pos, true, false, modifiers));
+                    self.web.hold = Hold::Dropped;
+                }
                 self.heard_early = false;
             } else {
                 self.web.wake = Some(left);
