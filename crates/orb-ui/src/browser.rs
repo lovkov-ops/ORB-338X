@@ -43,8 +43,11 @@ use crate::shortcuts;
 // `crate::palette`.
 const RED: Color32 = Color32::from_rgb(0xe2, 0x41, 0x3b);
 
-/// A row of the list and of the side panel (`line-height: 32px`).
-const ROW_H: f32 = 32.0;
+/// A row of the list and of the side panel (this fork: 24 px as the menus' rows, 32 where a
+/// finger is the pointer: `dialog_style::menu_item_h`).
+fn row_h() -> f32 {
+    style::menu_item_h()
+}
 /// The path row: the Up button and the path field.
 const PATH_H: f32 = 30.0;
 /// The margin of the dialog's parts.
@@ -884,7 +887,7 @@ impl Browser {
         let list_h = (side_h - around)
             .max(270.0)
             .min(screen.height() * 0.8 - fixed)
-            .max(ROW_H + 20.0)
+            .max(row_h() + 20.0)
             // the side panel's least (its places packed to 60%, over its two buttons): only
             // the file list scrolls, so a low screen may take the dialog over 80%, not over the
             // screen
@@ -940,7 +943,7 @@ impl Browser {
             if key(Key::ArrowUp, Modifiers::NONE) {
                 self.move_selection(-1);
             }
-            let page = (self.view_h / (ROW_H + ROW_GAP)).max(2.0) as isize - 1;
+            let page = (self.view_h / (row_h() + ROW_GAP)).max(2.0) as isize - 1;
             if key(Key::PageDown, Modifiers::NONE) {
                 self.move_selection(page);
             }
@@ -1200,7 +1203,7 @@ impl Browser {
                     // (on a very low screen, packed, they scroll: the dialog stays on it)
                     egui::ScrollArea::vertical()
                         .id_salt("orb_browser_side")
-                        .max_height((height - SIDE_FIXED).max(ROW_H))
+                        .max_height((height - SIDE_FIXED).max(row_h()))
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = ROW_GAP * k;
@@ -1322,24 +1325,24 @@ impl Browser {
                     .max_height(height);
                 if self.scroll_to_selected {
                     if let Some(i) = self.selected {
-                        let top = i as f32 * (ROW_H + ROW_GAP);
+                        let top = i as f32 * (row_h() + ROW_GAP);
                         let mut off = self.scroll;
                         if top < off {
                             off = top;
-                        } else if top + ROW_H > off + self.view_h {
-                            off = top + ROW_H - self.view_h;
+                        } else if top + row_h() > off + self.view_h {
+                            off = top + row_h() - self.view_h;
                         }
                         area = area.vertical_scroll_offset(off.max(0.0));
                     }
                     self.scroll_to_selected = false;
                 }
-                let out = area.show_rows(ui, ROW_H, n, |ui, range| {
+                let out = area.show_rows(ui, row_h(), n, |ui, range| {
                     for i in range {
                         let e = self.entries[i].clone();
                         let is_mod = self.mode == Mode::ChooseMod && !e.dir;
                         let status = is_mod.then(|| self.mod_status(&e.path));
                         let (rect, r) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), ROW_H),
+                            Vec2::new(ui.available_width(), row_h()),
                             Sense::click(),
                         );
                         self.hits.push((format!("row:{}", e.name), rect));
@@ -1568,7 +1571,7 @@ fn side_height(settings: &Settings, k: f32) -> f32 {
 /// The places and the recent folders at their full size: two titles, the space between them,
 /// the rows.
 fn side_lists_h(rows: usize) -> f32 {
-    2.0 * (SECTION_H + ROW_GAP) + SECTION_GAP + rows as f32 * (ROW_H + ROW_GAP) - ROW_GAP
+    2.0 * (SECTION_H + ROW_GAP) + SECTION_GAP + rows as f32 * (row_h() + ROW_GAP) - ROW_GAP
 }
 
 fn section(ui: &mut Ui, text: &str, k: f32) {
@@ -1585,7 +1588,7 @@ fn section(ui: &mut Ui, text: &str, k: f32) {
 /// A place of the side panel (`.side-panel li`): white, `#404040` under the pointer, and
 /// amber on it when it is the folder shown.
 fn side_row(ui: &mut Ui, text: &str, chosen: bool, k: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(Vec2::new(SIDE_W, ROW_H * k), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(SIDE_W, row_h() * k), Sense::click());
     if chosen || r.hovered() {
         ui.painter()
             .rect_filled(rect, style::ROW_ROUND, style::LINE);
