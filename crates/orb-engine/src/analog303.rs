@@ -28,7 +28,8 @@ const TAPS: usize = 64;
 const LEVEL: f64 = 2.0;
 
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round; `res_max`
-/// raised from 2.57 so that the resonance's peak is as high as the reference's).
+/// raised from 2.57 so that the resonance's peak is as high as the reference's; `gate_frac`
+/// from 0.45 to 0.6 of a step, longer notes by ear).
 struct P {
     /// The gate's length as a part of a step.
     gate_frac: f64,
@@ -98,7 +99,7 @@ struct P {
 }
 
 const PARAMS: P = P {
-    gate_frac: 0.453_464_226,
+    gate_frac: 0.6,
     slide_tau: 0.024_612_063,
     saw_curve: -1.432_717_784,
     sq_gain: 28.747_134_03,
@@ -514,9 +515,9 @@ mod tests {
         a.note_on(note(false, false, false), &KNOBS);
         let on = level(&mut a, 30);
         assert!(on > -40.0, "{on}");
-        // the gate closes at 0.45 of the step (2500 samples); 60 ms later only the VCA's
+        // the gate closes at 0.6 of the step (3300 samples); 40 ms later only the VCA's
         // small leak is left
-        level(&mut a, 40);
+        level(&mut a, 50);
         let off = level(&mut a, 30);
         assert!(off < on - 30.0, "{on} {off}");
     }
