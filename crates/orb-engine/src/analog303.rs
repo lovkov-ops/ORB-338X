@@ -42,15 +42,22 @@ const ACC_LOUD: f64 = 0.3;
 /// the 2.0 model's 460, 915, 1300 Hz (half of the way, it sounded hollow).
 const CUT_SHIFT_SAW: (f64, f64, f64) = (0.428_534, 0.961_008, -1.175_886);
 const CUT_SHIFT_SQUARE: (f64, f64, f64) = (0.857_067, 1.922_015, -2.351_771);
-/// The part of the square's shift its envelope's reach gives back, so that the envelope's top
-/// stays where half the shift would put it.
-const CUT_SHIFT_SQUARE_ENV: f64 = 0.5;
+/// The part of the square's shift its envelope's reach gives back (fitted with the ones below).
+const CUT_SHIFT_SQUARE_ENV: f64 = 0.15;
 /// The envelope's reach (octaves) at ENV MOD 0. ReBirth 2.0's envelope never goes to nothing:
 /// its depth is `0.08 + 0.38 k`, so DECAY still moves the cutoff with ENV MOD at 0. The knob's
 /// reach joins it smoothly: `sqrt(reach^2 + ENV_FLOOR^2)`.
-const ENV_FLOOR: f64 = 1.1;
-/// The square's, as its cutoff sits higher ([`CUT_SHIFT_SQUARE`]).
-const ENV_FLOOR_SQUARE: f64 = 1.2;
+///
+/// This floor, the envelope's reach, its curve and offset ([`P::env_oct`]) and DECAY's stretch
+/// ([`P::dec_scale`]) were fitted so that ENV MOD and DECAY change the sound as they change
+/// ReBirth 2.0's: a 5x5 grid of the two knobs, each setting's spectrogram against ENV MOD 0 /
+/// DECAY 0's, with the sound at the TEST song's setting kept.
+const ENV_FLOOR: f64 = 1.428;
+/// The square's floor and DECAY (times the saw's), fitted the same way
+/// and set between that fit and how much the two knobs change the whole sound: its envelope
+/// falls faster than the saw's.
+const ENV_FLOOR_SQUARE: f64 = 1.1;
+const DEC_SQUARE: f64 = 0.75;
 /// The square's level at the output, by ear (dB).
 const SQUARE_TRIM_DB: f64 = -3.0;
 /// The treble, by ear: a first-order high shelf at the output (its corner in Hz and its gain in
@@ -146,10 +153,10 @@ const PARAMS: P = P {
     cut_a: 6.957_470_797,
     cut_b: 0.990_697_839,
     cut_c: 2.515_052_031,
-    env_oct: 5.526_534_701,
-    env_curve: 0.616_234_110,
-    env_offset: 1.339_539_898,
-    dec_scale: 1.5,
+    env_oct: 5.459,
+    env_curve: 0.892,
+    env_offset: 1.134,
+    dec_scale: 1.443,
     acc_decay: 0.058_154_065,
     res_max: 5.1,
     res_curve: 1.009_794_269,
@@ -376,7 +383,10 @@ impl Analog {
             let tau = if n.accent {
                 p.acc_decay
             } else {
-                meg_tau(k.decay, p.dec_scale)
+                meg_tau(
+                    k.decay,
+                    p.dec_scale * if k.square { DEC_SQUARE } else { 1.0 },
+                )
             };
             self.meg_coef = decay_coef(tau, SR);
             self.acc_on = n.accent;
