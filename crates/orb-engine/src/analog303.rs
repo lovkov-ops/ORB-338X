@@ -79,9 +79,8 @@ struct P {
     env_oct: f64,
     env_curve: f64,
     env_offset: f64,
-    /// DECAY `k` to the MEG's time constant: `dec_lo * (dec_hi / dec_lo)^k` seconds.
-    dec_lo: f64,
-    dec_hi: f64,
+    /// DECAY `k` to the MEG's time constant: ReBirth 2.0's curve ([`meg_tau`]) times this.
+    dec_scale: f64,
     /// The MEG's time constant on an accented note.
     acc_decay: f64,
     /// The resonance feedback at RESONANCE `k`: `res_max * k^res_curve`.
@@ -144,8 +143,7 @@ const PARAMS: P = P {
     env_oct: 5.526_534_701,
     env_curve: 0.616_234_110,
     env_offset: 1.339_539_898,
-    dec_lo: 0.100_163_905,
-    dec_hi: 1.036_886_615,
+    dec_scale: 1.5,
     acc_decay: 0.058_154_065,
     res_max: 5.1,
     res_curve: 1.009_794_269,
@@ -247,6 +245,15 @@ impl Default for Analog {
 fn one_pole_coef(fc: f64, fs: f64) -> f64 {
     let g = libm::tan(std::f64::consts::PI * fc.clamp(1.0, 0.49 * fs) / fs);
     g / (1.0 + g)
+}
+
+/// The MEG's time constant at DECAY `k` (0..1), as ReBirth 2.0's envelope falls: by the factor
+/// `0.99999 - (1 - k)^2 * 0.0003` a sample, 73 ms at 0 and 2.3 s at 127, most of the change in
+/// the knob's upper half; times `scale`.
+fn meg_tau(k: f64, scale: f64) -> f64 {
+    let d = 1.0 - k.clamp(0.0, 1.0);
+    let r = 0.99999 - d * d * 0.0003;
+    -scale / (SR * libm::log(r))
 }
 
 fn decay_coef(tau: f64, fs: f64) -> f64 {
@@ -363,7 +370,7 @@ impl Analog {
             let tau = if n.accent {
                 p.acc_decay
             } else {
-                p.dec_lo * libm::pow(p.dec_hi / p.dec_lo, k.decay)
+                meg_tau(k.decay, p.dec_scale)
             };
             self.meg_coef = decay_coef(tau, SR);
             self.acc_on = n.accent;
