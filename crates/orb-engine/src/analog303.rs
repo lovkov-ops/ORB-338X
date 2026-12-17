@@ -4,21 +4,20 @@
 //! The voice is modelled on the known structure of the TB-303's circuit, and its numbers were
 //! fitted by measuring the sound only (the tools and the measurements live in the `NEW 303`
 //! project, `voice303` and `tools/fit.py`):
-//! - the gate follows the 303's sequencer as ReBirth's two sounds do ([`crate::tb303`]): a
-//!   note opens it, the sequencer closes it half a step later unless the step slides; a sliding
-//!   step holds it into the next step, which then glides (in log pitch) instead of
-//!   retriggering, and a rest after a slide keeps it open while the pitch glides to the rest's
-//!   note;
-//! - the oscillator is a band-limited saw or pulse (PolyBLEP), the pulse's tops sagging
-//!   through a high-pass as the 303's square does;
-//! - the filter is four one-pole stages in a ladder with resonance feedback through a high-pass
-//!   and a `tanh` input stage, run 4x oversampled and decimated by a 64-tap windowed sinc;
-//! - the filter envelope (MEG) jumps to 1 at a retriggered note (the filter follows it with a
-//!   3 ms attack, [`P::meg_attack`]) and decays by DECAY, or by
-//!   [`P::acc_decay`] on an accented note; an accented note also charges the accent circuit (an
-//!   RC smoother), which lifts the cutoff and the VCA and builds up over consecutive accents;
-//! - the VCA closes fast with a small leak that fades slowly, and an accent adds a short level
-//!   of its own that does not wait for the gate.
+//! - the gate follows the 303's sequencer as ReBirth's two sounds do ([`crate::tb303`]): a note
+//!   opens it, the sequencer closes it half a step later unless the step slides; a sliding step
+//!   holds it into the next step, which then glides (in log pitch) instead of retriggering, and a
+//!   rest after a slide keeps it open while the pitch glides to the rest's note;
+//! - the oscillator is a band-limited saw or pulse (PolyBLEP), the pulse's tops sagging through a
+//!   high-pass as the 303's square does;
+//! - the filter is four one-pole stages in a ladder with resonance feedback through a high-pass and
+//!   a `tanh` input stage, run 4x oversampled and decimated by a 64-tap windowed sinc;
+//! - the filter envelope (MEG) jumps to 1 at a retriggered note (the filter follows it with a 3 ms
+//!   attack, [`P::meg_attack`]) and decays by DECAY, or by [`P::acc_decay`] on an accented note; an
+//!   accented note also charges the accent circuit (an RC smoother), which lifts the cutoff and the
+//!   VCA and builds up over consecutive accents;
+//! - the VCA closes fast with a small leak that fades slowly, and an accent adds a short level of
+//!   its own that does not wait for the gate.
 //!
 //! The model computes in f64 with the pure-Rust `libm` functions, so it renders the same on
 //! every platform.
