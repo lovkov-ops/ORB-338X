@@ -35,14 +35,21 @@ const LEVEL: f64 = 1.7 * 3.0 / (1.0 + 2.0 * ACC_LOUD);
 /// the 2.0 model's 3 to 7 dB. An accented note keeps its level ([`LEVEL`] makes up for it), the
 /// others are louder.
 const ACC_LOUD: f64 = 0.3;
+/// CUTOFF toward the 2.0 model's, by ear: the reference's filter sits about an octave lower
+/// than the 2.0 model's at the same knob, which sounds dull and without mids next to it. These
+/// octaves, `a + b k + c k^2` at CUTOFF `k`, move it half of the way (the whole way is too
+/// bright where ENV MOD and the accent open it further): the resonance's peak (RESONANCE full,
+/// ENV MOD 0) at 330 Hz at 32, 590 Hz at 74, 920 Hz at 95; the 2.0 model's 460, 915, 1300 Hz.
+const CUT_SHIFT: (f64, f64, f64) = (0.428_534, 0.961_008, -1.175_886);
 /// The treble, by ear: a first-order high shelf at the output (its corner in Hz and its gain in
-/// dB) for the saw and for the square, as bright as the 2.0 and the vintage models (the
-/// reference is 3 to 5 dB darker above 3 kHz, its square 5 to 7 dB above 1 kHz).
-const SHELF_SAW: (f64, f64) = (2500.0, 4.5);
-const SHELF_SQUARE: (f64, f64) = (1500.0, 5.5);
+/// dB) for the saw and for the square. With [`CUT_SHIFT`] the saw needs none; the square is
+/// still darker than the 2.0 model's above 1 kHz.
+const SHELF_SAW: (f64, f64) = (2500.0, 0.0);
+const SHELF_SQUARE: (f64, f64) = (1500.0, 4.0);
 
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
-/// ear and measured against the reference: `res_max` raised from 2.57 and the stages' `spread`
+/// ear and measured against the reference: `res_max` raised from 2.57 (to 5.1, as strong as the
+/// 2.0 model's in an acid line; it still dies away after a note) and the stages' `spread`
 /// halved toward one cutoff, so the resonance rings on through a cycle as the reference's does
 /// and an accent's first cycles do not crack; `meg_attack` and the soft clip added; the
 /// square a band-limited pulse (fitted again, to more squares); `vca_release` from 14 to 30 ms
@@ -134,7 +141,7 @@ const PARAMS: P = P {
     dec_lo: 0.100_163_905,
     dec_hi: 1.036_886_615,
     acc_decay: 0.058_154_065,
-    res_max: 4.5,
+    res_max: 5.1,
     res_curve: 1.009_794_269,
     fb_hp: 35.992_931_21,
     spread: [1.0, 0.85, 1.3, 1.9],
@@ -383,8 +390,10 @@ impl Analog {
     pub fn process(&mut self, out: &mut [f32], k: &Knobs, sub: f64) {
         let p = &PARAMS;
         let fs_os = SR * OS as f64;
-        let base_oct =
-            p.cut_a + p.cut_b * k.cutoff + p.cut_c * k.cutoff * k.cutoff - p.env_offset * k.env_mod;
+        let shift = CUT_SHIFT.0 + CUT_SHIFT.1 * k.cutoff + CUT_SHIFT.2 * k.cutoff * k.cutoff;
+        let base_oct = p.cut_a + p.cut_b * k.cutoff + p.cut_c * k.cutoff * k.cutoff
+            - p.env_offset * k.env_mod
+            + shift;
         let env_reach = p.env_oct * libm::pow(k.env_mod.max(0.0), p.env_curve);
         let k_res = p.res_max * libm::pow(k.resonance.max(0.0), p.res_curve);
         let acc_lift = p.acc_oct * k.accent * (1.0 + p.acc_res * k.resonance);
