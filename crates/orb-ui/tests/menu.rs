@@ -697,6 +697,7 @@ fn the_analog_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
     h2.calls(2);
     assert_eq!(h2.app.panel.sound(), Sound::Analog);
     assert!(h2.audio.current_mut().frame.analog);
+    assert!(!h2.app.doc.modified, "opening is no edit");
 
     // an .rbs cannot: it says ReBirth 2.0, and opens so
     let r = dir.path().join("analog.rbs");

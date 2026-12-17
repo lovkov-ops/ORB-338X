@@ -1020,8 +1020,12 @@ impl App {
         self.op_sel = state.sel;
         self.op_done = state.done;
         self.generated = state.generated;
-        // this fork: the "Analog 303" sound as the song kept it (an .rbs: its own sound)
-        self.panel.set_analog(state.analog);
+        // this fork: the "Analog 303" sound as the song kept it (an .rbs: its own sound); not
+        // an edit, so it goes to the player without the panel's events
+        self.panel.analog = state.analog;
+        if let Some(link) = &mut self.link {
+            link.send_analog(state.analog);
+        }
         // SOLO and MUTE as the song kept them; a song without them (an .rbs, an older .rbsx):
         // MUTE on where the channel does not play
         if state

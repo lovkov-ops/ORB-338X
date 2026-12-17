@@ -1632,6 +1632,12 @@ impl Link {
     /// GLTCH `i`'s settings and steps as a song keeps them (its `.rbsx` part), to the newest
     /// song: the settings' values, live and the pattern-mode copy, and its steps. Their song-mode
     /// events go with [`Link::send_fork_track`].
+    /// This fork: the "Analog 303" sound as a song kept it (no edit of the song).
+    pub fn send_analog(&mut self, on: bool) {
+        self.backlog.push_back(Command::Analog(on));
+        self.flush();
+    }
+
     pub fn send_glitch(&mut self, i: usize, g: Glitch) {
         self.glitch[i] = g.cells;
         self.backlog.push_back(Command::Glitch(i, Box::new(g)));
