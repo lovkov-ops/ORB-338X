@@ -68,6 +68,14 @@ pub fn open_bytes(data: &[u8], label: &str) -> Result<Opened, String> {
     })
 }
 
+/// This fork: the song the app starts on when it is not asked for one (`assets/songs`).
+pub const START_SONG: &[u8] = include_bytes!("../../../assets/songs/TEST.rbsx");
+
+/// [`START_SONG`] read; None if it does not load.
+pub fn start_song() -> Option<Opened> {
+    open_bytes(START_SONG, "TEST.rbsx").ok()
+}
+
 /// The name of the demo song a mod carries (docs/rbm.md 13.1; `sub_417000` looks it up).
 pub const DEMO: &str = "Demo.rbs";
 

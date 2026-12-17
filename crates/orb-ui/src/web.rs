@@ -1060,7 +1060,7 @@ fn autosave_state(app: &App) -> String {
 /// there, else the autosaved song with its file name and its unsaved changes.
 fn restore(app: &mut App) {
     let Ok(state) = orb_fs::read_to_string(AUTOSAVE_STATE) else {
-        app.start(None);
+        app.start_default();
         return;
     };
     let mut lines = state.lines();
@@ -1084,7 +1084,7 @@ fn restore(app: &mut App) {
             return;
         }
     }
-    app.start(None);
+    app.start_default();
 }
 
 /// The web app's part of a frame: the picked files, and the autosave.

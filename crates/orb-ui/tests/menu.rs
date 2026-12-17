@@ -670,6 +670,32 @@ fn the_vintage_flag_toggles_the_sound_model_and_is_saved() {
 }
 
 #[test]
+fn the_app_starts_on_the_start_song_and_file_new_is_empty() {
+    // (it keeps SOLO on: opened from its file, that is no edit either)
+    let mut t = Harness::new();
+    t.open(&root().join("assets/songs/TEST.rbsx"));
+    t.frame(vec![]);
+    t.calls(2);
+    assert!(!t.app.doc.modified, "opening is no edit");
+    let mut h = Harness::new();
+    h.app.start_default();
+    h.frame(vec![]);
+    h.calls(2);
+    // TEST.rbsx: Untitled (Save goes to Save As), not modified, on the Analog 303
+    assert!(h.app.doc.path.is_none());
+    assert!(!h.app.doc.modified, "the start is no edit");
+    assert_eq!(h.app.panel.sound(), Sound::Analog);
+    assert!(h.audio.current_mut().frame.analog);
+    assert_eq!(h.app.doc.source.glob.tempo, 140_000);
+    // File > New: the empty song
+    h.app.new_now();
+    h.frame(vec![]);
+    h.calls(2);
+    assert_eq!(h.app.panel.sound(), Sound::Rebirth);
+    assert!(!h.audio.current_mut().frame.analog);
+}
+
+#[test]
 fn the_analog_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
     let src = root().join("tests/songs/diag/songs/303_saw_lowcut.rbs");
     let dir = tempfile::tempdir().unwrap();

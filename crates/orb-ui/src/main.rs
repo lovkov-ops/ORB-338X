@@ -371,7 +371,11 @@ fn main() -> eframe::Result {
             // which has no player
             // (the errors of the start are one box)
             app.action(|app| {
-                app.start(startup);
+                // this fork: without a song asked for, the start song
+                match startup {
+                    Some(s) => app.start(Some(s)),
+                    None => app.start_default(),
+                }
                 for e in start_errors {
                     app.fail(e);
                 }

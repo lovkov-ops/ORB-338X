@@ -581,6 +581,8 @@ impl App {
         self.settle(path, opened.source, opened.facts_1x, mod_name, kit);
         // the GENERATE menu as an .rbsx kept it; empty for any other song (rbsx.rs)
         self.set_gen_state(opened.generate.unwrap_or_default());
+        // (this fork) what the song kept (SOLO, MUTE and the rest) is no edit of it
+        self.events_seen = self.panel.events.len();
     }
 
     /// Whether the current song's mod has a `Demo.rbs` (the Mods menu's "Demo Song"): never for
@@ -683,6 +685,26 @@ impl App {
     /// (`sub_40A50D` -> `sub_40A581` -> `sub_426CA8`, `sub_426C67` at 0x426D48) when the
     /// preference is on.
     pub fn start(&mut self, song: Option<(PathBuf, session::Opened)>) {
+        self.start_mods();
+        match song {
+            Some((path, opened)) => self.adopt(&path, opened),
+            None => self.fresh(),
+        }
+    }
+
+    /// This fork: the app's start without a song asked for: the start song
+    /// ([`session::START_SONG`]) as an Untitled song (Save goes to Save As), or the new empty
+    /// song if it does not load. File > New still gives the empty song.
+    pub fn start_default(&mut self) {
+        self.start_mods();
+        match session::start_song() {
+            Some(opened) => self.action(|s| s.adopt_as(None, opened, None)),
+            None => self.fresh(),
+        }
+    }
+
+    /// The mods at the start: scanned aside or read now.
+    fn start_mods(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.scan_mods_aside {
             self.scan_mods();
@@ -691,10 +713,6 @@ impl App {
         }
         #[cfg(target_arch = "wasm32")]
         self.refresh_mods();
-        match song {
-            Some((path, opened)) => self.adopt(&path, opened),
-            None => self.fresh(),
-        }
     }
 
     /// The state of an app started without a song: the empty song, Untitled, on the standard
