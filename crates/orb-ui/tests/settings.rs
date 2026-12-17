@@ -16,6 +16,8 @@ fn the_settings_round_trip_through_toml() {
     let file = d.path().join("ORB-338X").join("ui.toml");
     let mut s = Settings::load_from(&file);
     assert!(s.startup_sound);
+    assert!(s.demo_song, "the demo song is on by default");
+    s.demo_song = false;
     s.songs_dir = Some(p("/songs"));
     s.mods_dir = Some(p("/mods dir/with \"quotes\" and \\"));
     s.recent = vec![p("/b"), p("/a")];
@@ -26,6 +28,7 @@ fn the_settings_round_trip_through_toml() {
     let t: toml::Table = text.parse().unwrap();
     assert_eq!(t["songs_dir"].as_str(), Some("/songs"));
     assert_eq!(t["startup_sound"].as_bool(), Some(false));
+    assert_eq!(t["demo_song"].as_bool(), Some(false));
     assert_eq!(t["recent"].as_array().unwrap().len(), 2);
     let r = Settings::load_from(&file);
     assert_eq!(r, s);

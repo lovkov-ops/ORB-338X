@@ -5,7 +5,8 @@
 //! unset), `recent` (an array of paths, newest first), `last_song_dir` and `last_mod_dir`
 //! (paths, absent until a file is chosen: the folder of the last song chosen in Open, Save As
 //! or Export, and of the last mod; task-144), `startup_sound` (a bool), this fork's
-//! `check_updates` (a bool) and `skip_version` (a string; `update.rs`) and the table
+//! `check_updates` (a bool), `demo_song` (a bool) and `skip_version` (a string; `update.rs`)
+//! and the table
 //! `preferred_mods` (an INFO name to the file name preferred among mods that share it,
 //! task-151), so it can be edited by hand. Where it lives: `$ORB_UI_CONFIG` if set; else
 //! `ORB-338X/ui.toml` in the platform's configuration folder (`$XDG_CONFIG_HOME`, or
@@ -53,6 +54,10 @@ pub struct Settings {
     /// This fork: whether the app checks for a newer release at startup (`update.rs`; on by
     /// default). Stored as the bool `check_updates`.
     pub check_updates: bool,
+    /// This fork: whether the app starts on the demo song ([`crate::session::START_SONG`])
+    /// when it is not asked for one (on by default; off: the empty song). Stored as the bool
+    /// `demo_song`.
+    pub demo_song: bool,
     /// This fork: the release the user chose to skip (its version number, `YYYY.MMDD.HHMM`):
     /// the check at startup does not offer it. Stored as the string `skip_version`.
     pub skip_version: Option<String>,
@@ -71,6 +76,7 @@ impl Default for Settings {
             last_mod_dir: None,
             preferred_mods: BTreeMap::new(),
             check_updates: true,
+            demo_song: true,
             skip_version: None,
             file: None,
         }
@@ -176,6 +182,7 @@ struct Stored<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_mod_dir: Option<&'a Path>,
     check_updates: bool,
+    demo_song: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     skip_version: Option<&'a str>,
     // a table, so last
@@ -224,6 +231,9 @@ impl Settings {
         }
         if let Some(b) = table.get("check_updates").and_then(|v| v.as_bool()) {
             s.check_updates = b;
+        }
+        if let Some(b) = table.get("demo_song").and_then(|v| v.as_bool()) {
+            s.demo_song = b;
         }
         s.skip_version = table
             .get("skip_version")
@@ -282,6 +292,7 @@ impl Settings {
             last_song_dir: self.last_song_dir.as_deref().and_then(storable),
             last_mod_dir: self.last_mod_dir.as_deref().and_then(storable),
             check_updates: self.check_updates,
+            demo_song: self.demo_song,
             skip_version: self.skip_version.as_deref(),
             preferred_mods: self
                 .preferred_mods

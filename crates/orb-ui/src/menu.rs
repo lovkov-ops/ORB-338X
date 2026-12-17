@@ -125,6 +125,9 @@ pub enum Cmd {
     SetSound(crate::model::Sound),
     /// "Play Mod Startup Sound" of the Options menu (the original's Edit > Preferences).
     ToggleStartupSound,
+    /// "Load DEMO Pattern at Startup" of the Options menu (this fork): the demo song at the
+    /// start ([`crate::settings::Settings::demo_song`]).
+    ToggleDemoSong,
     SetKeyMode(KeyMode),
     /// The Edit menu (this fork): Copy, Cut, Paste or Delete of the focused row's
     /// pattern.
@@ -692,12 +695,14 @@ impl App {
         }
     }
 
-    /// This fork: the app's start without a song asked for: the start song
-    /// ([`session::START_SONG`]) as an Untitled song (Save goes to Save As), or the new empty
-    /// song if it does not load. File > New still gives the empty song.
+    /// This fork: the app's start without a song asked for: the demo song
+    /// ([`session::START_SONG`]) as an Untitled song (Save goes to Save As) while Options >
+    /// "Load DEMO Pattern at Startup" is on, else (or if it does not load) the new empty song.
+    /// File > New still gives the empty song.
     pub fn start_default(&mut self) {
         self.start_mods();
-        match session::start_song() {
+        let demo = self.settings.demo_song.then(session::start_song).flatten();
+        match demo {
             Some(opened) => self.action(|s| s.adopt_as(None, opened, None)),
             None => self.fresh(),
         }
@@ -1204,6 +1209,12 @@ impl App {
                     self.fail(e);
                 }
             }
+            Cmd::ToggleDemoSong => {
+                self.settings.demo_song = !self.settings.demo_song;
+                if let Err(e) = self.settings.save() {
+                    self.fail(e);
+                }
+            }
             Cmd::SetKeyMode(m) => self.key_mode = m,
         }
     }
@@ -1588,6 +1599,13 @@ impl App {
                             if style::menu_check(ui, st, false, "Play Mod Startup Sound").clicked()
                             {
                                 cmd = Some(Cmd::ToggleStartupSound);
+                                ui.close();
+                            }
+                            let demo = self.settings.demo_song;
+                            if style::menu_check(ui, demo, false, "Load DEMO Pattern at Startup")
+                                .clicked()
+                            {
+                                cmd = Some(Cmd::ToggleDemoSong);
                                 ui.close();
                             }
                             let up = self.settings.check_updates;

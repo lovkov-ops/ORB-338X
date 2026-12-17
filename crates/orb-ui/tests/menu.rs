@@ -693,6 +693,15 @@ fn the_app_starts_on_the_start_song_and_file_new_is_empty() {
     h.calls(2);
     assert_eq!(h.app.panel.sound(), Sound::Rebirth);
     assert!(!h.audio.current_mut().frame.analog);
+    // Options > "Load DEMO Pattern at Startup" off: the start is the empty song
+    let mut e = Harness::new();
+    e.app.command(Cmd::ToggleDemoSong);
+    assert!(!e.app.settings.demo_song);
+    e.app.start_default();
+    e.frame(vec![]);
+    e.calls(2);
+    assert_eq!(e.app.panel.sound(), Sound::Rebirth);
+    assert_eq!(e.app.doc.source.glob.tempo, rbs::Song::empty().glob.tempo);
 }
 
 #[test]
