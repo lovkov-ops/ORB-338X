@@ -285,10 +285,9 @@ pub struct Tb303 {
     pub step_fx: StepFx,
     pub fx_off: u8,
     /// This fork: the song plays the "Analog 303" sound ([`crate::analog303`]) instead of the
-    /// original's two; its voice, and the tempo of the last step (BPM * 1000) for its gate.
+    /// original's two, and its voice.
     pub analog: bool,
     pub voice: Box<Analog>,
-    pub tempo: i32,
 }
 
 impl Default for Tb303 {
@@ -349,7 +348,6 @@ impl Tb303 {
             fx_off: 0,
             analog: false,
             voice: Box::default(),
-            tempo: 120_000,
         }
     }
 
@@ -365,6 +363,8 @@ impl Tb303 {
             return;
         }
         self.gate = 0.0;
+        // this fork: the Analog 303's gate closes with the original's
+        self.voice.close();
         (self.amp_in, self.amp_fb) = if self.vintage {
             AMP_VINTAGE
         } else {
@@ -407,15 +407,12 @@ impl Tb303 {
         }
         // this fork: the Analog 303's voice hears the same step
         if self.analog {
-            let step_len = 15.0 / (self.tempo.max(1) as f64 / 1000.0) * 44100.0;
             let n = analog303::Note {
                 pitch: (TUNE_TABLE[(self.live[TUNE] >> 2) as usize] as f64 + semis as f64 - 33.0)
                     / 12.0,
                 accent: accent != 0,
-                slide: slide != 0,
                 rest: rest != 0,
                 slid_into: self.slide,
-                step_len,
             };
             let k = self.knobs();
             self.voice.note_on(n, &k);
@@ -621,8 +618,7 @@ impl SongDevice for Tb303 {
     }
 
     /// Slot 1, 0x100253A0.
-    fn step(&mut self, tick: i32, shuffled: i32, tempo: i32) {
-        self.tempo = tempo;
+    fn step(&mut self, tick: i32, shuffled: i32, _tempo: i32) {
         let pat = self.cur_pattern;
         let (shuffle, len) = {
             let p = self.pattern(pat);
@@ -683,7 +679,6 @@ impl SongDevice for Tb303 {
             self.note_on(s);
         } else {
             self.note_off();
-            self.voice.close();
         }
         self.live[LAST_STEP] = step as u8;
         // this fork: the step's effects lamps
@@ -749,8 +744,6 @@ impl SongDevice for Tb303 {
     fn silence(&mut self) {
         self.slide = false;
         self.note_off();
-        // this fork: the Analog 303's gate closes too
-        self.voice.close();
     }
 
     /// Slot 9, 0x10026B60: entering song mode saves the live block into the pattern-mode copy,

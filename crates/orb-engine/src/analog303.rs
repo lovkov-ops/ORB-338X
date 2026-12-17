@@ -4,12 +4,16 @@
 //! The voice is modelled on the known structure of the TB-303's circuit, and its numbers were
 //! fitted by measuring the sound only (the tools and the measurements live in the `NEW 303`
 //! project, `voice303` and `tools/fit.py`):
-//! - the gate opens for [`P::gate_frac`] of a step; a sliding step holds it into the next step,
-//!   which then glides (in log pitch) instead of retriggering;
+//! - the gate follows the 303's sequencer as ReBirth's two sounds do ([`crate::tb303`]): a
+//!   note opens it, the sequencer closes it half a step later unless the step slides; a sliding
+//!   step holds it into the next step, which then glides (in log pitch) instead of
+//!   retriggering, and a rest after a slide keeps it open while the pitch glides to the rest's
+//!   note;
 //! - the oscillator is a band-limited saw (PolyBLEP), the square shaped from it by a `tanh`;
 //! - the filter is four one-pole stages in a ladder with resonance feedback through a high-pass
 //!   and a `tanh` input stage, run 4x oversampled and decimated by a 64-tap windowed sinc;
-//! - the filter envelope (MEG) jumps to 1 at a retriggered note and decays by DECAY, or by
+//! - the filter envelope (MEG) jumps to 1 at a retriggered note (the filter follows it with a
+//!   3 ms attack, [`P::meg_attack`]) and decays by DECAY, or by
 //!   [`P::acc_decay`] on an accented note; an accented note also charges the accent circuit (an
 //!   RC smoother), which lifts the cutoff and the VCA and builds up over consecutive accents;
 //! - the VCA closes fast with a small leak that fades slowly, and an accent adds a short level
@@ -27,12 +31,11 @@ const TAPS: usize = 64;
 /// than the 2.0 model's, as the 303's accents stand out.
 const LEVEL: f64 = 2.0;
 
-/// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round; `res_max`
-/// raised from 2.57 so that the resonance's peak is as high as the reference's; `gate_frac`
-/// from 0.45 to 0.6 of a step, longer notes by ear).
+/// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
+/// ear and measured against the reference: `res_max` raised from 2.57 and the stages' `spread`
+/// halved toward one cutoff, so the resonance rings on through a cycle as the reference's does
+/// and an accent's first cycles do not crack; `meg_attack` and the soft clip added.
 struct P {
-    /// The gate's length as a part of a step.
-    gate_frac: f64,
     /// The slide's time constant (s), in log pitch.
     slide_tau: f64,
     /// The saw ramp's curvature (0 straight).
@@ -94,12 +97,16 @@ struct P {
     /// full RESONANCE.
     bass_f: f64,
     bass_res: f64,
-    /// The output's clip.
+    /// The output's clip, soft: linear up to `soft_knee * clip`, then bending smoothly toward
+    /// `clip` (a hard clip popped at the first cycles of a fully accented note).
     clip: f64,
+    soft_knee: f64,
+    /// The filter follows the MEG through a one-pole of this time constant (s): a retrigger
+    /// opens it in a few ms, not in one sample, which would click at a high RESONANCE.
+    meg_attack: f64,
 }
 
 const PARAMS: P = P {
-    gate_frac: 0.6,
     slide_tau: 0.024_612_063,
     saw_curve: -1.432_717_784,
     sq_gain: 28.747_134_03,
@@ -114,10 +121,10 @@ const PARAMS: P = P {
     dec_lo: 0.100_163_905,
     dec_hi: 1.036_886_615,
     acc_decay: 0.058_154_065,
-    res_max: 3.85,
+    res_max: 4.5,
     res_curve: 1.009_794_269,
     fb_hp: 35.992_931_21,
-    spread: [1.0, 0.689_026_758, 1.676_037_709, 2.815_534_711],
+    spread: [1.0, 0.85, 1.3, 1.9],
     drive: 0.975_195_399,
     acc_oct: 2.448_338_943,
     acc_charge: 0.025_346_647,
@@ -140,6 +147,8 @@ const PARAMS: P = P {
     bass_f: 35.406_996_84,
     bass_res: 3.701_080_0,
     clip: 1.0,
+    soft_knee: 0.7,
+    meg_attack: 0.003,
 };
 
 /// The knobs as the model reads them, each 0..1 (the controller over 127).
@@ -159,14 +168,10 @@ pub struct Note {
     /// The pitch in octaves from A 440 (C2 = -2.75).
     pub pitch: f64,
     pub accent: bool,
-    /// This step slides into the next one: the gate stays open.
-    pub slide: bool,
-    /// A rest: the gate closes.
+    /// A rest: no note, but the pitch follows it.
     pub rest: bool,
     /// The step before slid into this one.
     pub slid_into: bool,
-    /// The step's length in samples (16th notes at the song's tempo).
-    pub step_len: f64,
 }
 
 /// The voice's state.
@@ -178,19 +183,20 @@ pub struct Analog {
     pitch_target: f64,
     sliding: bool,
     meg: f64,
+    /// The MEG as the filter follows it ([`P::meg_attack`]).
+    meg_s: f64,
     meg_coef: f64,
     acc_on: bool,
     accented: bool,
     acc_state: f64,
     gate: bool,
-    /// The samples until the gate closes, `None` for an open gate that waits for a step.
-    gate_left: Option<u64>,
     amp_peak: f64,
     amp_fast: f64,
     amp_slow: f64,
     released: bool,
     acc_amp_env: f64,
-    acc_amp_att: f64,
+    /// The accent's own level as the VCA plays it: `acc_amp_env` through the VCA's attack.
+    acc_amp: f64,
     stage: [f64; 4],
     fb_lp: f64,
     y4: f64,
@@ -215,6 +221,17 @@ fn one_pole_coef(fc: f64, fs: f64) -> f64 {
 
 fn decay_coef(tau: f64, fs: f64) -> f64 {
     libm::exp(-1.0 / (tau.max(1e-5) * fs))
+}
+
+/// Linear up to `knee`, then bending smoothly (`tanh`) toward `top`, without a corner.
+fn soft_clip(x: f64, knee: f64, top: f64) -> f64 {
+    let a = x.abs();
+    if a <= knee {
+        return x;
+    }
+    let room = top - knee;
+    let y = knee + room * libm::tanh((a - knee) / room);
+    if x < 0.0 { -y } else { y }
 }
 
 fn poly_blep(t: f64, dt: f64) -> f64 {
@@ -261,18 +278,18 @@ impl Analog {
             pitch_target: -2.75,
             sliding: false,
             meg: 0.0,
+            meg_s: 0.0,
             meg_coef: 0.0,
             acc_on: false,
             accented: false,
             acc_state: 0.0,
             gate: false,
-            gate_left: None,
             amp_peak: 1.0,
             amp_fast: 0.0,
             amp_slow: 0.0,
             released: true,
             acc_amp_env: 0.0,
-            acc_amp_att: 0.0,
+            acc_amp: 0.0,
             stage: [0.0; 4],
             fb_lp: 0.0,
             y4: 0.0,
@@ -284,16 +301,20 @@ impl Analog {
         }
     }
 
-    /// A step: a rest closes the gate; a note opens it, glides if the step before slid into it
-    /// with the gate still open, else retriggers the envelopes.
+    /// A step, as the sequencer's note-on gives it: the pitch follows every step, gliding when
+    /// the step before slid into it with the gate still open. A note opens the gate and, unless
+    /// it glides, retriggers the envelopes; a rest leaves the gate as it is.
     pub fn note_on(&mut self, n: Note, k: &Knobs) {
         let p = &PARAMS;
-        if n.rest {
-            self.close();
-            return;
-        }
         let tied = n.slid_into && self.gate;
         self.pitch_target = n.pitch + p.tune_cents / 1200.0;
+        if n.rest {
+            self.sliding = tied;
+            if !tied {
+                self.pitch = self.pitch_target;
+            }
+            return;
+        }
         self.accented = n.accent;
         self.amp_peak = 1.0 + if n.accent { p.acc_vca * k.accent } else { 0.0 };
         if tied {
@@ -311,17 +332,14 @@ impl Analog {
             self.acc_on = n.accent;
             if n.accent {
                 self.acc_amp_env = 1.0;
-                self.acc_amp_att = 0.0;
             }
         }
         self.gate = true;
-        self.gate_left = (!n.slide).then(|| (p.gate_frac * n.step_len).round().max(1.0) as u64);
     }
 
-    /// The gate closes now (a rest, the 303 switched off, the song stopped).
+    /// The gate closes: the sequencer's note-off.
     pub fn close(&mut self) {
         self.gate = false;
-        self.gate_left = None;
     }
 
     /// The song starts: the oscillator starts its cycle, so a song sounds the same however long
@@ -358,6 +376,7 @@ impl Analog {
         let c_vdec = decay_coef(p.vca_decay, SR);
         let c_leak = decay_coef(p.vca_leak_tau, SR);
         let c_acc_amp = decay_coef(p.acc_amp_tau, SR);
+        let c_meg = decay_coef(p.meg_attack, SR);
         let c_slide = decay_coef(p.slide_tau, SR);
         let c_charge = 1.0 - decay_coef(p.acc_charge, SR);
         let c_dis = 1.0 - decay_coef(p.acc_discharge, SR);
@@ -369,13 +388,6 @@ impl Analog {
                 0.577_350_269_189_625_8
             };
         for o in out.iter_mut() {
-            if let Some(left) = self.gate_left {
-                if left <= 1 {
-                    self.close();
-                } else {
-                    self.gate_left = Some(left - 1);
-                }
-            }
             // control rate: pitch, envelopes, VCA, accent
             if self.sliding {
                 self.pitch = self.pitch_target + (self.pitch - self.pitch_target) * c_slide;
@@ -406,12 +418,13 @@ impl Analog {
                 self.amp_fast *= c_rel;
                 self.amp_slow *= c_leak;
             }
-            // the accent's own level rises with the VCA's attack: a step would click
-            self.acc_amp_att = 1.0 + (self.acc_amp_att - 1.0) * c_att;
-            let amp =
-                self.amp_fast + self.amp_slow + acc_amp_level * self.acc_amp_env * self.acc_amp_att;
+            // the accent's own level rises with the VCA's attack: a step would click, also where
+            // an accented note follows another one whose level still sounds
+            self.acc_amp = self.acc_amp_env + (self.acc_amp - self.acc_amp_env) * c_att;
+            let amp = self.amp_fast + self.amp_slow + acc_amp_level * self.acc_amp;
             self.acc_amp_env *= c_acc_amp;
-            let oct = base_oct + env_reach * self.meg + acc_lift * self.acc_state;
+            self.meg_s = self.meg + (self.meg_s - self.meg) * c_meg;
+            let oct = base_oct + env_reach * self.meg_s + acc_lift * self.acc_state;
             let fc = libm::exp2(oct);
             let g: [f64; 4] = std::array::from_fn(|s| one_pole_coef(fc * p.spread[s], fs_os));
             let dph = 440.0 * libm::exp2(self.pitch) / fs_os;
@@ -467,7 +480,7 @@ impl Analog {
             let y = y + (bass_gain - 1.0) * self.bass_lp;
             let v = y * amp;
             self.out_lp += (v - self.out_lp) * hp_out;
-            let s = ((v - self.out_lp) * out_scale).clamp(-p.clip, p.clip);
+            let s = soft_clip((v - self.out_lp) * out_scale, p.soft_knee * p.clip, p.clip);
             *o = (s * LEVEL) as f32;
         }
     }
@@ -486,14 +499,12 @@ mod tests {
         square: false,
     };
 
-    fn note(accent: bool, slide: bool, slid_into: bool) -> Note {
+    fn note(accent: bool, rest: bool, slid_into: bool) -> Note {
         Note {
             pitch: -2.75,
             accent,
-            slide,
-            rest: false,
+            rest,
             slid_into,
-            step_len: 5512.5,
         }
     }
 
@@ -515,9 +526,9 @@ mod tests {
         a.note_on(note(false, false, false), &KNOBS);
         let on = level(&mut a, 30);
         assert!(on > -40.0, "{on}");
-        // the gate closes at 0.6 of the step (3300 samples); 40 ms later only the VCA's
-        // small leak is left
-        level(&mut a, 50);
+        // the sequencer closes the gate; 60 ms later only the VCA's small leak is left
+        a.close();
+        level(&mut a, 40);
         let off = level(&mut a, 30);
         assert!(off < on - 30.0, "{on} {off}");
     }
@@ -531,12 +542,34 @@ mod tests {
         assert!(level(&mut acc, 20) > level(&mut plain, 20) + 3.0);
 
         let mut a = Analog::new();
-        a.note_on(note(false, true, false), &KNOBS);
+        a.note_on(note(false, false, false), &KNOBS);
         level(&mut a, 200);
         let meg = a.meg;
         a.note_on(note(false, false, true), &KNOBS);
         assert!(a.sliding);
         assert_eq!(a.meg, meg, "the envelope goes on");
+    }
+
+    #[test]
+    fn a_rest_after_a_slide_keeps_the_note_and_glides() {
+        let mut a = Analog::new();
+        a.note_on(note(false, false, false), &KNOBS);
+        level(&mut a, 40);
+        a.note_on(
+            Note {
+                pitch: -3.0,
+                ..note(false, true, true)
+            },
+            &KNOBS,
+        );
+        assert!(a.gate && a.sliding);
+        let held = level(&mut a, 40);
+        assert!(held > -40.0, "{held}");
+        assert!(a.pitch < -2.9, "the pitch glides to the rest's note");
+        // a rest not slid into: the pitch jumps, the gate stays as it was
+        a.close();
+        a.note_on(note(false, true, false), &KNOBS);
+        assert!(!a.gate && !a.sliding && a.pitch == a.pitch_target);
     }
 
     #[test]
