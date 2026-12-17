@@ -9,7 +9,8 @@
 //!   step holds it into the next step, which then glides (in log pitch) instead of
 //!   retriggering, and a rest after a slide keeps it open while the pitch glides to the rest's
 //!   note;
-//! - the oscillator is a band-limited saw (PolyBLEP), the square shaped from it by a `tanh`;
+//! - the oscillator is a band-limited saw or pulse (PolyBLEP), the pulse's tops sagging
+//!   through a high-pass as the 303's square does;
 //! - the filter is four one-pole stages in a ladder with resonance feedback through a high-pass
 //!   and a `tanh` input stage, run 4x oversampled and decimated by a 64-tap windowed sinc;
 //! - the filter envelope (MEG) jumps to 1 at a retriggered note (the filter follows it with a
@@ -26,23 +27,30 @@ const SR: f64 = 44100.0;
 /// The oversampling factor of the filter.
 const OS: usize = 4;
 const TAPS: usize = 64;
-/// The level that puts the model next to the 2.0 sound in the mix: an acid line with accents as
-/// loud (RMS) as the 2.0 model plays it. Notes without an accent are then about 5 dB quieter
-/// than the 2.0 model's, as the 303's accents stand out.
-const LEVEL: f64 = 2.0;
+/// The level that puts the model next to the 2.0 sound in the mix: an accented note as loud
+/// (RMS) as the 2.0 model plays it, the notes without one 1 to 2 dB quieter than its.
+const LEVEL: f64 = 1.7 * 3.0 / (1.0 + 2.0 * ACC_LOUD);
+/// How much of the reference's accent loudness this model keeps, by ear: the reference's notes
+/// without an accent sit 8 to 11 dB under the accented ones, which sounds like a drop next to
+/// the 2.0 model's 3 to 7 dB. An accented note keeps its level ([`LEVEL`] makes up for it), the
+/// others are louder.
+const ACC_LOUD: f64 = 0.3;
 
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
 /// ear and measured against the reference: `res_max` raised from 2.57 and the stages' `spread`
 /// halved toward one cutoff, so the resonance rings on through a cycle as the reference's does
-/// and an accent's first cycles do not crack; `meg_attack` and the soft clip added.
+/// and an accent's first cycles do not crack; `meg_attack` and the soft clip added; the
+/// square a band-limited pulse (fitted again, to more squares); `vca_release` from 14 to 30 ms
+/// by ear, as the 2.0 model's notes fade).
 struct P {
     /// The slide's time constant (s), in log pitch.
     slide_tau: f64,
     /// The saw ramp's curvature (0 straight).
     saw_curve: f64,
-    /// The square: `tanh(sq_gain * (saw + sq_offset)) * sq_level`.
-    sq_gain: f64,
-    sq_offset: f64,
+    /// The square: a pulse of this duty, its tops sagging through a high-pass (Hz), and its
+    /// level.
+    sq_duty: f64,
+    sq_hp: f64,
     sq_level: f64,
     /// CUTOFF `k` to log2(Hz): `cut_a + cut_b k + cut_c k^2`, minus `env_offset` octaves at full
     /// ENV MOD.
@@ -109,9 +117,9 @@ struct P {
 const PARAMS: P = P {
     slide_tau: 0.024_612_063,
     saw_curve: -1.432_717_784,
-    sq_gain: 28.747_134_03,
-    sq_offset: 0.505_510_551,
-    sq_level: 0.406_561_888,
+    sq_duty: 0.522_35,
+    sq_hp: 62.334,
+    sq_level: 1.699_9,
     cut_a: 6.957_470_797,
     cut_b: 0.990_697_839,
     cut_c: 2.515_052_031,
@@ -133,7 +141,7 @@ const PARAMS: P = P {
     acc_vca: 2.015_854_698,
     vca_attack: 0.002_245_521,
     vca_decay: 5.741_077_210,
-    vca_release: 0.014_468_734,
+    vca_release: 0.03,
     vca_leak: 0.001_094_771,
     vca_leak_tau: 0.027_231_330,
     acc_amp: 3.871_655_614,
@@ -178,6 +186,8 @@ pub struct Note {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Analog {
     phase: f64,
+    /// The square's high-pass state.
+    sq_lp: f64,
     sub_hi: bool,
     pitch: f64,
     pitch_target: f64,
@@ -273,6 +283,7 @@ impl Analog {
     pub fn new() -> Self {
         Analog {
             phase: 0.0,
+            sq_lp: 0.0,
             sub_hi: false,
             pitch: -2.75,
             pitch_target: -2.75,
@@ -316,7 +327,12 @@ impl Analog {
             return;
         }
         self.accented = n.accent;
-        self.amp_peak = 1.0 + if n.accent { p.acc_vca * k.accent } else { 0.0 };
+        self.amp_peak = 1.0
+            + if n.accent {
+                ACC_LOUD * p.acc_vca * k.accent
+            } else {
+                0.0
+            };
         if tied {
             self.sliding = true;
         } else {
@@ -364,7 +380,7 @@ impl Analog {
         let env_reach = p.env_oct * libm::pow(k.env_mod.max(0.0), p.env_curve);
         let k_res = p.res_max * libm::pow(k.resonance.max(0.0), p.res_curve);
         let acc_lift = p.acc_oct * k.accent * (1.0 + p.acc_res * k.resonance);
-        let acc_amp_level = p.acc_amp * k.accent;
+        let acc_amp_level = ACC_LOUD * p.acc_amp * k.accent;
         let out_scale = p.out_gain * (1.0 + p.res_comp * k_res);
         let bass_gain = libm::pow(10.0, -p.bass_res * k.resonance / 20.0);
         let two_pi = 2.0 * std::f64::consts::PI;
@@ -381,6 +397,7 @@ impl Analog {
         let c_charge = 1.0 - decay_coef(p.acc_charge, SR);
         let c_dis = 1.0 - decay_coef(p.acc_discharge, SR);
         let taps = self.taps;
+        let sq_hp = 1.0 - decay_coef(1.0 / (two_pi * p.sq_hp), fs_os);
         let sub_level = sub
             * if k.square {
                 p.sq_level
@@ -445,7 +462,14 @@ impl Analog {
                 };
                 let saw = 1.0 - 2.0 * ramp + poly_blep(ph, dph);
                 let mut x = if k.square {
-                    libm::tanh(p.sq_gain * (saw + p.sq_offset)) * p.sq_level
+                    let mut f = ph - p.sq_duty;
+                    if f < 0.0 {
+                        f += 1.0;
+                    }
+                    let pulse = if ph < p.sq_duty { 1.0 } else { -1.0 } + poly_blep(ph, dph)
+                        - poly_blep(f, dph);
+                    self.sq_lp += (pulse - self.sq_lp) * sq_hp;
+                    (pulse - self.sq_lp) * p.sq_level
                 } else {
                     saw
                 };
@@ -526,9 +550,9 @@ mod tests {
         a.note_on(note(false, false, false), &KNOBS);
         let on = level(&mut a, 30);
         assert!(on > -40.0, "{on}");
-        // the sequencer closes the gate; 60 ms later only the VCA's small leak is left
+        // the sequencer closes the gate; 130 ms later only the VCA's small leak is left
         a.close();
-        level(&mut a, 40);
+        level(&mut a, 100);
         let off = level(&mut a, 30);
         assert!(off < on - 30.0, "{on} {off}");
     }
