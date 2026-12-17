@@ -22,7 +22,7 @@ use orb_ui::keys::KeyMode;
 use orb_ui::layout::{self, PANEL_H, PANEL_W};
 use orb_ui::link::{self, Link};
 use orb_ui::menu::{Answer, Cmd, MENU_H};
-use orb_ui::model::Panel;
+use orb_ui::model::{Panel, Sound};
 use orb_ui::session;
 
 fn root() -> PathBuf {
@@ -642,7 +642,7 @@ fn the_vintage_flag_toggles_the_sound_model_and_is_saved() {
     assert!(!h.app.panel.vintage);
     assert!(!h.audio.current_mut().frame.vintage);
 
-    h.app.command(Cmd::ToggleVintage);
+    h.app.command(Cmd::SetSound(Sound::Vintage));
     h.frame(vec![]);
     h.calls(2);
     assert!(h.app.panel.vintage);
@@ -660,13 +660,54 @@ fn the_vintage_flag_toggles_the_sound_model_and_is_saved() {
     h2.open(&out);
     assert!(h2.app.panel.vintage);
     assert!(h2.audio.current_mut().frame.vintage);
-    h2.app.command(Cmd::ToggleVintage);
+    h2.app.command(Cmd::SetSound(Sound::Rebirth));
     h2.frame(vec![]);
     h2.calls(2);
     assert!(!h2.audio.current_mut().frame.vintage);
     let back = dir.path().join("back.rbs");
     h2.app.save_to(&back);
     assert_eq!(read_rbs(&back).glob.vintage, 0);
+}
+
+#[test]
+fn the_analog_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
+    let src = root().join("tests/songs/diag/songs/303_saw_lowcut.rbs");
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new();
+    h.open(&src);
+    assert_eq!(h.app.panel.sound(), Sound::Rebirth);
+
+    // from Vintage to Analog 303: the sound-model byte goes back to ReBirth 2.0
+    h.app.command(Cmd::SetSound(Sound::Vintage));
+    h.app.command(Cmd::SetSound(Sound::Analog));
+    h.frame(vec![]);
+    h.calls(2);
+    assert_eq!(h.app.panel.sound(), Sound::Analog);
+    let f = &h.audio.current_mut().frame;
+    assert!(f.analog, "the engine plays the Analog 303");
+    assert!(!f.vintage);
+    assert!(h.app.doc.modified);
+
+    // an .rbsx keeps it
+    let x = dir.path().join("analog.rbsx");
+    h.app.save_to(&x);
+    let mut h2 = Harness::new();
+    h2.open(&x);
+    h2.frame(vec![]);
+    h2.calls(2);
+    assert_eq!(h2.app.panel.sound(), Sound::Analog);
+    assert!(h2.audio.current_mut().frame.analog);
+
+    // an .rbs cannot: it says ReBirth 2.0, and opens so
+    let r = dir.path().join("analog.rbs");
+    h.app.save_to(&r);
+    assert_eq!(read_rbs(&r).glob.vintage, 0);
+    let mut h3 = Harness::new();
+    h3.open(&r);
+    h3.frame(vec![]);
+    h3.calls(2);
+    assert_eq!(h3.app.panel.sound(), Sound::Rebirth);
+    assert!(!h3.audio.current_mut().frame.analog);
 }
 
 #[test]

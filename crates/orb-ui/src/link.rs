@@ -60,6 +60,9 @@ pub const ROW_DEVICES: [Device; 4] = [
 /// original's).
 const OWN_SUB: u8 = 250;
 
+/// This fork: the msg 35 id of the "Analog 303" sound (not a message of the original).
+const ANALOG: u8 = 30;
+
 /// What the original's panel sends: a song message of the exe's `sub_423C98` family, without the
 /// song and slot bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +70,7 @@ pub enum Msg {
     /// Song msg 35 `{id, v}` (`docs/song_load.md` section 3): 0 song mode, 1 play, 2 record,
     /// 3 loop, 4 tempo (BPM * 1000), 8 locate (ticks), 12 loop start, 16 loop end, 20 shuffle,
     /// 21 the Vintage sound model (the Edit menu's item 323, handler 0x42C32E). This fork: 9
-    /// where the arranger's song starts (ticks).
+    /// where the arranger's song starts (ticks), 30 the "Analog 303" sound.
     Global { id: u8, value: u32 },
     /// Song msg 41 `[device, sub, data...]`.
     Device { dev: u8, sub: u8, data: Vec<u8> },
@@ -1360,6 +1363,7 @@ impl Link {
             "transport.loop_end" => return global(16),
             "transport.shuffle" => return global(20),
             "song.vintage" => return global(21),
+            "song.analog" => return global(ANALOG),
             _ => {}
         }
         // this fork: the COMP face of the channel the song's compressor is on sets that one
@@ -1433,6 +1437,7 @@ impl Link {
                 16 => Command::LoopEnd(*value),
                 20 => Command::Shuffle(*value as u8),
                 21 => Command::Vintage(*value != 0),
+                &ANALOG => Command::Analog(*value != 0),
                 _ => return None,
             }),
             Msg::Device { dev, sub, data } => {
@@ -2023,6 +2028,7 @@ impl Link {
         t.recording = s.recording && t.song_mode;
         panel.adopt("transport.shuffle", s.shuffle as i32);
         panel.vintage = s.vintage;
+        panel.analog = s.analog;
         self.saved = s.song_mode.then_some(SavedBlocks {
             blocks: s.saved,
             mixer: s.saved_mixer,

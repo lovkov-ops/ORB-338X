@@ -55,6 +55,8 @@ pub struct GenState {
     pub done: [[bool; 2]; 3],
     /// Whether GENERATE has run on each synth (ALTER and SHIFT wait for it).
     pub generated: [bool; 2],
+    /// The 303s play the "Analog 303" sound (this fork; the RBS part then says ReBirth 2.0).
+    pub analog: bool,
     /// The mixer channels' SOLO and MUTE buttons (this fork; the RBS part keeps only whether a
     /// channel plays).
     pub mix_solo: [bool; 4],
@@ -227,6 +229,7 @@ fn op_name(op: Op) -> &'static str {
 /// The chunk's body for `state`.
 pub fn encode(state: &GenState) -> Vec<u8> {
     let mut lines = vec![HEADER.to_string()];
+    lines.push(format!("song.analog={}", state.analog as u8));
     for synth in 0..2 {
         let c = state.scale_keys.get(synth);
         let n = synth + 1;
@@ -476,6 +479,7 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
     let get = |name: &str| values.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
     let mut state = GenState {
         comp_in_slots: version < 2,
+        analog: get("song.analog") == Some("1"),
         ..Default::default()
     };
     // BAZE 1 first: BAZE 2 is checked against it
@@ -898,6 +902,7 @@ impl App {
             sel: self.op_sel,
             done: self.op_done,
             generated: self.generated,
+            analog: self.panel.analog,
             mix_solo: self.panel.solo,
             mix_mute: self.panel.mute,
             lfo,
@@ -1015,6 +1020,8 @@ impl App {
         self.op_sel = state.sel;
         self.op_done = state.done;
         self.generated = state.generated;
+        // this fork: the "Analog 303" sound as the song kept it (an .rbs: its own sound)
+        self.panel.set_analog(state.analog);
         // SOLO and MUTE as the song kept them; a song without them (an .rbs, an older .rbsx):
         // MUTE on where the channel does not play
         if state

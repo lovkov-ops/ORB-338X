@@ -19,6 +19,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::analog303::{self, Analog};
 use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
 use crate::seq::TrackMut;
 use crate::step_fx::{self, StepFx};
@@ -283,6 +284,11 @@ pub struct Tb303 {
     /// that plays.
     pub step_fx: StepFx,
     pub fx_off: u8,
+    /// This fork: the song plays the "Analog 303" sound ([`crate::analog303`]) instead of the
+    /// original's two; its voice, and the tempo of the last step (BPM * 1000) for its gate.
+    pub analog: bool,
+    pub voice: Box<Analog>,
+    pub tempo: i32,
 }
 
 impl Default for Tb303 {
@@ -341,6 +347,9 @@ impl Tb303 {
             sub_hi: false,
             step_fx: step_fx::none(),
             fx_off: 0,
+            analog: false,
+            voice: Box::default(),
+            tempo: 120_000,
         }
     }
 
@@ -396,8 +405,36 @@ impl Tb303 {
         if !self.slide {
             self.pitch = self.pitch_target;
         }
+        // this fork: the Analog 303's voice hears the same step
+        if self.analog {
+            let step_len = 15.0 / (self.tempo.max(1) as f64 / 1000.0) * 44100.0;
+            let n = analog303::Note {
+                pitch: (TUNE_TABLE[(self.live[TUNE] >> 2) as usize] as f64 + semis as f64 - 33.0)
+                    / 12.0,
+                accent: accent != 0,
+                slide: slide != 0,
+                rest: rest != 0,
+                slid_into: self.slide,
+                step_len,
+            };
+            let k = self.knobs();
+            self.voice.note_on(n, &k);
+        }
         // 0x10023ED5: dword_10124708 counts note-ons; nothing reads it
         self.slide = slide != 0;
+    }
+
+    /// This fork: the knobs as the Analog 303 reads them.
+    fn knobs(&self) -> analog303::Knobs {
+        let k = |c: usize| self.live[c].min(127) as f64 / 127.0;
+        analog303::Knobs {
+            cutoff: k(CUTOFF),
+            resonance: k(RESONANCE),
+            env_mod: k(ENVMOD),
+            decay: k(DECAY),
+            accent: k(ACCENT),
+            square: self.live[WAVEFORM] != 0,
+        }
     }
 
     /// The live block from the pattern-mode copy (0x10025CD4, 0x10026B86).
@@ -584,7 +621,8 @@ impl SongDevice for Tb303 {
     }
 
     /// Slot 1, 0x100253A0.
-    fn step(&mut self, tick: i32, shuffled: i32, _tempo: i32) {
+    fn step(&mut self, tick: i32, shuffled: i32, tempo: i32) {
+        self.tempo = tempo;
         let pat = self.cur_pattern;
         let (shuffle, len) = {
             let p = self.pattern(pat);
@@ -645,6 +683,7 @@ impl SongDevice for Tb303 {
             self.note_on(s);
         } else {
             self.note_off();
+            self.voice.close();
         }
         self.live[LAST_STEP] = step as u8;
         // this fork: the step's effects lamps
@@ -666,6 +705,8 @@ impl SongDevice for Tb303 {
     fn start(&mut self, now: i32) {
         self.wrapped = true;
         self.pat_start = Self::bar_of(now);
+        // this fork: the Analog 303's oscillator starts its cycle with the song
+        self.voice.restart();
     }
 
     /// Slot 4, 0x100106C0: slot 6. (This fork: the effects lamps are all on again.)
@@ -700,6 +741,7 @@ impl SongDevice for Tb303 {
         self.cs2 = 0.5;
         self.cs1 = 0.5;
         self.gate_off = -1;
+        self.voice.reset();
         self.silence();
     }
 
@@ -707,6 +749,8 @@ impl SongDevice for Tb303 {
     fn silence(&mut self) {
         self.slide = false;
         self.note_off();
+        // this fork: the Analog 303's gate closes too
+        self.voice.close();
     }
 
     /// Slot 9, 0x10026B60: entering song mode saves the live block into the pattern-mode copy,
@@ -761,6 +805,13 @@ impl SongDevice for Tb303 {
         self.vintage = vintage;
     }
 
+    fn set_analog(&mut self, on: bool) {
+        if on != self.analog {
+            self.analog = on;
+            self.voice.reset();
+        }
+    }
+
     fn fork_param(&self, ctrl: u8) -> Option<u8> {
         (ctrl == SUB).then_some(self.sub)
     }
@@ -808,7 +859,12 @@ impl ChannelDevice for Tb303 {
 
     /// Slot 14, 0x10023F10.
     fn process(&mut self, bus: &mut Block, ctx: &BlockContext) {
-        if self.vintage {
+        if self.analog {
+            // this fork: the Analog 303 ([`crate::analog303`])
+            let full = self.sub.min(127) as f64 / 127.0;
+            let k = self.knobs();
+            self.voice.process(bus, &k, full);
+        } else if self.vintage {
             self.process_vintage(bus, ctx.tables);
         } else {
             self.process_20(bus, ctx.tables);

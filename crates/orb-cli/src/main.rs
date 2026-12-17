@@ -72,6 +72,10 @@ enum Cmd {
         /// The original's sound, bit for bit: without ORB-338X's louder drum machines.
         #[arg(long)]
         original: bool,
+        /// The 303s play ORB-338X's "Analog 303" sound instead of the song's own (ReBirth 2.0
+        /// or Vintage).
+        #[arg(long)]
+        analog: bool,
     },
     /// Play a song through the default audio output device with the real-time player, for
     /// listening (no UI): from its song position (or --bar) until the song stops (or Ctrl+C).
@@ -291,6 +295,7 @@ fn main() -> ExitCode {
             mod_file,
             standard_kit,
             original: _,
+            analog,
         } => render(
             &input,
             &output,
@@ -302,6 +307,7 @@ fn main() -> ExitCode {
                 mod_dir,
                 standard_kit,
             },
+            analog,
         ),
         Cmd::Play {
             input,
@@ -554,6 +560,7 @@ fn render(
     range: Option<&str>,
     idle_blocks: u32,
     mods: ModOpts,
+    analog: bool,
 ) -> Result<(), Fail> {
     let format =
         Format::from_extension(output.extension().and_then(|e| e.to_str())).ok_or_else(|| {
@@ -580,7 +587,9 @@ fn render(
     }
     warn_unsupported(&song);
     let label = input.display().to_string();
-    Renderer::new(mods).render_to_file(&label, &song, idle_blocks, format, quality, output)
+    let mut r = Renderer::new(mods);
+    r.analog = analog;
+    r.render_to_file(&label, &song, idle_blocks, format, quality, output)
 }
 
 /// `orb play`: the song in the real-time player (`orb-player`) on the default output device.

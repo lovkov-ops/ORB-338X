@@ -360,6 +360,9 @@ pub struct Panel {
     /// The song's sound model: the Options menu's "Vintage ReBirth Synth Sound" (GLOB byte 482,
     /// the engine's global byte 21). Changes go through [`Panel::set_vintage`].
     pub vintage: bool,
+    /// This fork: the 303s play the "Analog 303" sound (an `.rbsx` keeps it; the RBS part
+    /// then says ReBirth 2.0). Changes go through [`Panel::set_sound`].
+    pub analog: bool,
     /// What the engine must hear, drained by the caller.
     pub events: Vec<Event>,
     /// This fork: the rows' patterns with something in them; the others' keys are gray.
@@ -402,6 +405,17 @@ impl Default for Panel {
     }
 }
 
+/// This fork: the 303s' sound model, the Options menu's choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    /// ReBirth 2.0's sound (the sound-model byte 0).
+    Rebirth,
+    /// The original's "Vintage ReBirth Synth Sound".
+    Vintage,
+    /// "Analog 303" ([`orb_engine::analog303`]).
+    Analog,
+}
+
 /// This fork: the panel's side of what the Edit menu's Undo and Redo bring back (undo.rs):
 /// every control's setting, the effects' slots, SOLO and MUTE, Vintage, the rows' on/off, the
 /// tempo and the loop. Not the rest of the transport, the pattern selection or the views (FLIP, the
@@ -424,6 +438,7 @@ pub struct Edits {
     drum_mute: [[bool; 12]; 2],
     glitch: [[orb_engine::glitch::Cell; orb_engine::glitch::STEPS]; orb_engine::glitch::COUNT],
     vintage: bool,
+    analog: bool,
     enabled: [bool; 4],
     tempo: i32,
     looping: bool,
@@ -610,6 +625,7 @@ impl Panel {
             gr_ccomp: [[0; 9]; 4],
             ccomp_open: [false; 4],
             vintage: false,
+            analog: false,
             filled: [[true; 32]; 4],
             events: Vec::new(),
             solo: [false; 4],
@@ -868,6 +884,7 @@ impl Panel {
             drum_mute: self.drum_mute,
             glitch: self.glitch_steps.each_ref().map(|s| s.cells),
             vintage: self.vintage,
+            analog: self.analog,
             enabled: std::array::from_fn(|r| self.rows[r].enabled),
             tempo: self.transport.tempo,
             looping: self.transport.looping,
@@ -947,6 +964,7 @@ impl Panel {
         self.drum_solo = e.drum_solo;
         self.drum_mute = e.drum_mute;
         self.set_vintage(e.vintage);
+        self.set_analog(e.analog);
         for r in 0..4 {
             if self.rows[r].enabled != e.enabled[r] {
                 self.rows[r].enabled = e.enabled[r];
@@ -991,6 +1009,32 @@ impl Panel {
             self.vintage = on;
             self.set_event("song.vintage", on as i32);
         }
+    }
+
+    /// This fork: turns the "Analog 303" sound on or off and sends it.
+    pub fn set_analog(&mut self, on: bool) {
+        if self.analog != on {
+            self.analog = on;
+            self.set_event("song.analog", on as i32);
+        }
+    }
+
+    /// This fork: the song's sound model, one of the Options menu's three.
+    pub fn sound(&self) -> Sound {
+        if self.analog {
+            Sound::Analog
+        } else if self.vintage {
+            Sound::Vintage
+        } else {
+            Sound::Rebirth
+        }
+    }
+
+    /// This fork: chooses the song's sound model. "Analog 303" leaves the sound-model byte at
+    /// ReBirth 2.0, the sound an `.rbs` of the song falls back to.
+    pub fn set_sound(&mut self, s: Sound) {
+        self.set_vintage(s == Sound::Vintage);
+        self.set_analog(s == Sound::Analog);
     }
 
     /// The value the engine holds for the control `id` (the one the panel would send, 0..=127;

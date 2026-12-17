@@ -15,8 +15,10 @@
 //!   ([`crate::settings::Settings::startup_sound`]) the new mod's startup sound plays, as it does
 //!   when a song is opened and at the start ([`App::start`]), but only when the kit changes
 //!   (task-099). "Demo Song" opens the `Demo.rbs` of the current mod as an unsaved song (task-094).
-//! - **Options**: the Vintage ReBirth Synth Sound flag (GLOB byte 482; Edit menu item 323 of the
-//!   original) and the keyboard mode (Ctrl/Cmd+F, Ctrl/Cmd+G; docs/ui_spec.md section 10).
+//! - **Options**: the 303s' sound, one of three (this fork): ReBirth 2.0, Vintage ReBirth Synth
+//!   Sound (GLOB byte 482; Edit menu item 323 of the original) or Analog 303
+//!   ([`orb_engine::analog303`], kept by an `.rbsx`); and the keyboard mode (Ctrl/Cmd+F,
+//!   Ctrl/Cmd+G; docs/ui_spec.md section 10).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -119,7 +121,8 @@ pub enum Cmd {
     RefreshMods,
     /// "Info" of the Mods menu: the current mod's splash and details (task-106).
     ModInfo,
-    ToggleVintage,
+    /// The Options menu's sound of the 303s (this fork: three in place of the Vintage flag).
+    SetSound(crate::model::Sound),
     /// "Play Mod Startup Sound" of the Options menu (the original's Edit > Preferences).
     ToggleStartupSound,
     SetKeyMode(KeyMode),
@@ -1176,10 +1179,7 @@ impl App {
             Cmd::DemoSong => self.demo_song(),
             Cmd::RefreshMods => self.refresh_mods_reported(),
             Cmd::ModInfo => self.show_mod_info(),
-            Cmd::ToggleVintage => {
-                let on = !self.panel.vintage;
-                self.panel.set_vintage(on);
-            }
+            Cmd::SetSound(s) => self.panel.set_sound(s),
             Cmd::ToggleStartupSound => {
                 self.settings.startup_sound = !self.settings.startup_sound;
                 if let Err(e) = self.settings.save() {
@@ -1553,13 +1553,19 @@ impl App {
                         });
                         ui.menu_button("Options", |ui| {
                             style::menu_width(ui);
-                            let v = self.panel.vintage;
-                            if style::menu_check(ui, v, false, "Vintage ReBirth Synth Sound")
-                                .clicked()
-                            {
-                                cmd = Some(Cmd::ToggleVintage);
-                                ui.close();
+                            use crate::model::Sound;
+                            let now = self.panel.sound();
+                            for (s, text) in [
+                                (Sound::Rebirth, "ReBirth 2.0 Synth Sound"),
+                                (Sound::Vintage, "Vintage ReBirth Synth Sound"),
+                                (Sound::Analog, "Analog 303 Synth Sound"),
+                            ] {
+                                if style::menu_check(ui, now == s, true, text).clicked() {
+                                    cmd = Some(Cmd::SetSound(s));
+                                    ui.close();
+                                }
                             }
+                            style::menu_line(ui);
                             let st = self.settings.startup_sound;
                             if style::menu_check(ui, st, false, "Play Mod Startup Sound").clicked()
                             {

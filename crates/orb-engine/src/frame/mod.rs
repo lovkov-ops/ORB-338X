@@ -221,6 +221,9 @@ pub trait SongDevice: Send {
     /// Not a slot: the song's sound-model byte (`song+0x16D`, msg 36 byte 21) changed. The 303
     /// reads the byte at note-on, note-off and in its audio (`sub_10013DA0()+0x15`).
     fn set_sound_model(&mut self, _vintage: bool) {}
+    /// Not a slot (this fork): the song plays the 303s' "Analog 303" sound
+    /// ([`crate::analog303`]) instead of the sound-model byte's.
+    fn set_analog(&mut self, _on: bool) {}
     /// Slots 7 and 8, called once on every device by the song ctor (0x10011941, 0x10011985,
     /// slot 8 with tick 0) with the device's own track: the 303's set the track's quantisation
     /// and insert its initial events.
@@ -1415,6 +1418,8 @@ pub struct Frame {
     pub state: MixerState,
     /// `song+0x16D`, the sound-model byte non-zero: the pan-dependent send.
     pub vintage: bool,
+    /// This fork: the 303s play the "Analog 303" sound ([`Engine::set_analog`]).
+    pub analog: bool,
     pub devices: Devices,
     /// `song+8`, run by every block.
     pub seq: Sequencer,
@@ -1570,6 +1575,7 @@ impl Frame {
         Frame {
             state: MixerState::default(),
             vintage: false,
+            analog: false,
             devices,
             seq: Sequencer::default(),
             tables,
@@ -3357,6 +3363,14 @@ impl Engine {
         f.vintage = v != 0;
         let on = f.vintage;
         f.devices.for_each(|d| d.set_sound_model(on));
+    }
+
+    /// This fork (not a message of the original): the 303s play the "Analog 303" sound
+    /// ([`crate::analog303`]) instead of the one the sound-model byte chooses, which stays as
+    /// it is (the mixer still reads it).
+    pub fn set_analog(&mut self, on: bool) {
+        self.frame.analog = on;
+        self.frame.devices.for_each(|d| d.set_analog(on));
     }
 
     /// Slot 11 of device `d` with controller `ctrl` (`sub_10012B40`): what a track event does.

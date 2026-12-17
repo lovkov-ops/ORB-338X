@@ -156,6 +156,8 @@ pub struct Renderer {
     pub tables: Arc<Tables>,
     mods: ModOpts,
     mod_sets: HashMap<PathBuf, Arc<SampleSet>>,
+    /// This fork: the 303s play the "Analog 303" sound (`orb_engine::analog303`).
+    pub analog: bool,
 }
 
 impl Renderer {
@@ -164,6 +166,7 @@ impl Renderer {
             tables: Arc::new(Tables::new()),
             mods,
             mod_sets: HashMap::new(),
+            analog: false,
         }
     }
 
@@ -172,6 +175,7 @@ impl Renderer {
     pub fn render(&mut self, label: &str, song: &Song, idle_blocks: u32) -> Result<Vec<i16>, Fail> {
         let samples = self.samples(label, song)?;
         let mut engine = Engine::new(self.tables.clone(), Devices::implemented(samples));
+        engine.set_analog(self.analog);
         let samples = export::export_song(&mut engine, song, idle_blocks)
             .map_err(|r| fail(1, format!("{label}: {r}")))?;
         // A render call that faults in the original (the PCF's divide by zero) writes nothing;
