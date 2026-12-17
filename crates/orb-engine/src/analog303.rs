@@ -45,6 +45,12 @@ const CUT_SHIFT_SQUARE: (f64, f64, f64) = (0.857_067, 1.922_015, -2.351_771);
 /// The part of the square's shift its envelope's reach gives back, so that the envelope's top
 /// stays where half the shift would put it.
 const CUT_SHIFT_SQUARE_ENV: f64 = 0.5;
+/// The envelope's reach (octaves) at ENV MOD 0. ReBirth 2.0's envelope never goes to nothing:
+/// its depth is `0.08 + 0.38 k`, so DECAY still moves the cutoff with ENV MOD at 0. The knob's
+/// reach joins it smoothly: `sqrt(reach^2 + ENV_FLOOR^2)`.
+const ENV_FLOOR: f64 = 1.1;
+/// The square's, as its cutoff sits higher ([`CUT_SHIFT_SQUARE`]).
+const ENV_FLOOR_SQUARE: f64 = 1.2;
 /// The square's level at the output, by ear (dB).
 const SQUARE_TRIM_DB: f64 = -3.0;
 /// The treble, by ear: a first-order high shelf at the output (its corner in Hz and its gain in
@@ -416,6 +422,12 @@ impl Analog {
         if give > 0.0 {
             env_reach = (env_reach - give * shift).max(0.0);
         }
+        let floor = if k.square {
+            ENV_FLOOR_SQUARE
+        } else {
+            ENV_FLOOR
+        };
+        let env_reach = libm::sqrt(env_reach * env_reach + floor * floor);
         let k_res = p.res_max * libm::pow(k.resonance.max(0.0), p.res_curve);
         let acc_lift = p.acc_oct * k.accent * (1.0 + p.acc_res * k.resonance);
         let acc_amp_level = ACC_LOUD * p.acc_amp * k.accent;
