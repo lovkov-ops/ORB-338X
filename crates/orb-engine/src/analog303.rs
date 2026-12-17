@@ -35,6 +35,11 @@ const LEVEL: f64 = 1.7 * 3.0 / (1.0 + 2.0 * ACC_LOUD);
 /// the 2.0 model's 3 to 7 dB. An accented note keeps its level ([`LEVEL`] makes up for it), the
 /// others are louder.
 const ACC_LOUD: f64 = 0.3;
+/// The treble, by ear: a first-order high shelf at the output (its corner in Hz and its gain in
+/// dB) for the saw and for the square, as bright as the 2.0 and the vintage models (the
+/// reference is 3 to 5 dB darker above 3 kHz, its square 5 to 7 dB above 1 kHz).
+const SHELF_SAW: (f64, f64) = (2500.0, 4.5);
+const SHELF_SQUARE: (f64, f64) = (1500.0, 5.5);
 
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
 /// ear and measured against the reference: `res_max` raised from 2.57 and the stages' `spread`
@@ -212,6 +217,8 @@ pub struct Analog {
     y4: f64,
     bass_lp: f64,
     out_lp: f64,
+    /// The treble shelf's low-pass state.
+    shelf_lp: f64,
     ring: [f64; TAPS],
     ring_pos: usize,
     /// The decimator's taps ([`fir`]).
@@ -306,6 +313,7 @@ impl Analog {
             y4: 0.0,
             bass_lp: 0.0,
             out_lp: 0.0,
+            shelf_lp: 0.0,
             ring: [0.0; TAPS],
             ring_pos: 0,
             taps: fir(),
@@ -387,6 +395,9 @@ impl Analog {
         let bass_c = 1.0 - decay_coef(1.0 / (two_pi * p.bass_f), SR);
         let hp_fb = 1.0 - decay_coef(1.0 / (two_pi * p.fb_hp), fs_os);
         let hp_out = 1.0 - decay_coef(1.0 / (two_pi * p.out_hp), SR);
+        let (shelf_f, shelf_db) = if k.square { SHELF_SQUARE } else { SHELF_SAW };
+        let shelf_c = 1.0 - decay_coef(1.0 / (two_pi * shelf_f), SR);
+        let shelf_g = libm::pow(10.0, shelf_db / 20.0) - 1.0;
         let c_att = decay_coef(p.vca_attack, SR);
         let c_rel = decay_coef(p.vca_release, SR);
         let c_vdec = decay_coef(p.vca_decay, SR);
@@ -504,7 +515,10 @@ impl Analog {
             let y = y + (bass_gain - 1.0) * self.bass_lp;
             let v = y * amp;
             self.out_lp += (v - self.out_lp) * hp_out;
-            let s = soft_clip((v - self.out_lp) * out_scale, p.soft_knee * p.clip, p.clip);
+            let hp = v - self.out_lp;
+            self.shelf_lp += (hp - self.shelf_lp) * shelf_c;
+            let bright = hp + shelf_g * (hp - self.shelf_lp);
+            let s = soft_clip(bright * out_scale, p.soft_knee * p.clip, p.clip);
             *o = (s * LEVEL) as f32;
         }
     }
