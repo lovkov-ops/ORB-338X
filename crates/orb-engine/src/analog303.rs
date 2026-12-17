@@ -27,7 +27,8 @@ const TAPS: usize = 64;
 /// than the 2.0 model's, as the 303's accents stand out.
 const LEVEL: f64 = 2.0;
 
-/// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round).
+/// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round; `res_max`
+/// raised from 2.57 so that the resonance's peak is as high as the reference's).
 struct P {
     /// The gate's length as a part of a step.
     gate_frac: f64,
@@ -76,7 +77,7 @@ struct P {
     /// The part of the level the VCA leaks at the gate's close, and its fade (s).
     vca_leak: f64,
     vca_leak_tau: f64,
-    /// The accent's own level at full ACCENT and its fade (s).
+    /// The accent's own level at full ACCENT and its fade (s); it rises with the VCA's attack.
     acc_amp: f64,
     acc_amp_tau: f64,
     /// The output high-pass (Hz) and gain; the gain grows with the feedback by `res_comp`.
@@ -112,7 +113,7 @@ const PARAMS: P = P {
     dec_lo: 0.100_163_905,
     dec_hi: 1.036_886_615,
     acc_decay: 0.058_154_065,
-    res_max: 2.566_584_744,
+    res_max: 3.85,
     res_curve: 1.009_794_269,
     fb_hp: 35.992_931_21,
     spread: [1.0, 0.689_026_758, 1.676_037_709, 2.815_534_711],
@@ -188,6 +189,7 @@ pub struct Analog {
     amp_slow: f64,
     released: bool,
     acc_amp_env: f64,
+    acc_amp_att: f64,
     stage: [f64; 4],
     fb_lp: f64,
     y4: f64,
@@ -269,6 +271,7 @@ impl Analog {
             amp_slow: 0.0,
             released: true,
             acc_amp_env: 0.0,
+            acc_amp_att: 0.0,
             stage: [0.0; 4],
             fb_lp: 0.0,
             y4: 0.0,
@@ -307,6 +310,7 @@ impl Analog {
             self.acc_on = n.accent;
             if n.accent {
                 self.acc_amp_env = 1.0;
+                self.acc_amp_att = 0.0;
             }
         }
         self.gate = true;
@@ -401,7 +405,10 @@ impl Analog {
                 self.amp_fast *= c_rel;
                 self.amp_slow *= c_leak;
             }
-            let amp = self.amp_fast + self.amp_slow + acc_amp_level * self.acc_amp_env;
+            // the accent's own level rises with the VCA's attack: a step would click
+            self.acc_amp_att = 1.0 + (self.acc_amp_att - 1.0) * c_att;
+            let amp =
+                self.amp_fast + self.amp_slow + acc_amp_level * self.acc_amp_env * self.acc_amp_att;
             self.acc_amp_env *= c_acc_amp;
             let oct = base_oct + env_reach * self.meg + acc_lift * self.acc_state;
             let fc = libm::exp2(oct);
