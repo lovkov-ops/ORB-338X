@@ -29,7 +29,7 @@ use crate::link::Link;
 use crate::logo_anim;
 use crate::menu::{Job, MENU_H, ModEntry, Then};
 use crate::model::Panel;
-use crate::palette::BG;
+use crate::palette::LETTERBOX;
 use crate::scale::ScaleKeys;
 use crate::settings::Settings;
 use crate::shortcuts;
@@ -1002,7 +1002,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.open_asked();
         let mut avail = ui.ctx().content_rect();
-        ui.painter().rect_filled(avail, 0.0, BG);
+        ui.painter().rect_filled(avail, 0.0, LETTERBOX);
         if self.menu {
             // the panel takes the window below the menu bar
             avail.min.y += MENU_H;

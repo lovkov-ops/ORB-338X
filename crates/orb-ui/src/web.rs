@@ -1057,8 +1057,13 @@ fn autosave_state(app: &App) -> String {
 }
 
 /// The song the page left, as the app's start opens it: a saved song from its file when it is
-/// there, else the autosaved song with its file name and its unsaved changes.
+/// there, else the autosaved song with its file name and its unsaved changes. While Options >
+/// "Load DEMO Pattern at Startup" is on, the start is the demo song instead, as on the desktop.
 fn restore(app: &mut App) {
+    if app.settings.demo_song {
+        app.start_default();
+        return;
+    }
     let Ok(state) = orb_fs::read_to_string(AUTOSAVE_STATE) else {
         app.start_default();
         return;

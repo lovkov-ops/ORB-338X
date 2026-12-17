@@ -8,8 +8,10 @@ use eframe::egui::Color32;
 pub const INK: Color32 = Color32::from_rgb(0xe9, 0xed, 0xf2);
 /// The dimmed ink: the labels and the secondary texts.
 pub const INK_DIM: Color32 = Color32::from_rgb(0x9a, 0xa7, 0xb8);
-/// The panel's background and the letterbox color.
+/// The panel's background (the arranger's grid).
 pub const BG: Color32 = Color32::from_rgb(0x1d, 0x21, 0x27);
+/// The window around the panel (the letterbox), black as the menu bar.
+pub const LETTERBOX: Color32 = Color32::BLACK;
 /// The dark slate of the boxes' fills.
 pub const SLATE_DARK: Color32 = Color32::from_rgb(0x2c, 0x35, 0x42);
 /// The light slate of the boxes' outlines and the selection.
