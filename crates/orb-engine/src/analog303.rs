@@ -37,15 +37,22 @@ const LEVEL: f64 = 1.7 * 3.0 / (1.0 + 2.0 * ACC_LOUD);
 const ACC_LOUD: f64 = 0.3;
 /// CUTOFF toward the 2.0 model's, by ear: the reference's filter sits about an octave lower
 /// than the 2.0 model's at the same knob, which sounds dull and without mids next to it. These
-/// octaves, `a + b k + c k^2` at CUTOFF `k`, move it half of the way (the whole way is too
-/// bright where ENV MOD and the accent open it further): the resonance's peak (RESONANCE full,
-/// ENV MOD 0) at 330 Hz at 32, 590 Hz at 74, 920 Hz at 95; the 2.0 model's 460, 915, 1300 Hz.
-const CUT_SHIFT: (f64, f64, f64) = (0.428_534, 0.961_008, -1.175_886);
+/// octaves, `a + b k + c k^2` at CUTOFF `k`, move it: the saw half of the way (the whole way is
+/// too bright where ENV MOD and the accent open it further), its resonance's peak (RESONANCE
+/// full, ENV MOD 0) at 330 Hz at 32, 590 Hz at 74, 920 Hz at 95; the square the whole way, onto
+/// the 2.0 model's 460, 915, 1300 Hz (half of the way, it sounded hollow).
+const CUT_SHIFT_SAW: (f64, f64, f64) = (0.428_534, 0.961_008, -1.175_886);
+const CUT_SHIFT_SQUARE: (f64, f64, f64) = (0.857_067, 1.922_015, -2.351_771);
+/// The part of the square's shift its envelope's reach gives back, so that the envelope's top
+/// stays where half the shift would put it.
+const CUT_SHIFT_SQUARE_ENV: f64 = 0.5;
+/// The square's level at the output, by ear (dB).
+const SQUARE_TRIM_DB: f64 = -3.0;
 /// The treble, by ear: a first-order high shelf at the output (its corner in Hz and its gain in
-/// dB) for the saw and for the square. With [`CUT_SHIFT`] the saw needs none; the square is
-/// still darker than the 2.0 model's above 1 kHz.
+/// dB) for the saw and for the square; with [`CUT_SHIFT_SAW`] and [`CUT_SHIFT_SQUARE`] neither
+/// needs one (0 dB), kept to try by ear.
 const SHELF_SAW: (f64, f64) = (2500.0, 0.0);
-const SHELF_SQUARE: (f64, f64) = (1500.0, 4.0);
+const SHELF_SQUARE: (f64, f64) = (1500.0, 0.0);
 
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
 /// ear and measured against the reference: `res_max` raised from 2.57 (to 5.1, as strong as the
@@ -390,11 +397,19 @@ impl Analog {
     pub fn process(&mut self, out: &mut [f32], k: &Knobs, sub: f64) {
         let p = &PARAMS;
         let fs_os = SR * OS as f64;
-        let shift = CUT_SHIFT.0 + CUT_SHIFT.1 * k.cutoff + CUT_SHIFT.2 * k.cutoff * k.cutoff;
+        let (cs, give) = if k.square {
+            (CUT_SHIFT_SQUARE, CUT_SHIFT_SQUARE_ENV)
+        } else {
+            (CUT_SHIFT_SAW, 0.0)
+        };
+        let shift = cs.0 + cs.1 * k.cutoff + cs.2 * k.cutoff * k.cutoff;
         let base_oct = p.cut_a + p.cut_b * k.cutoff + p.cut_c * k.cutoff * k.cutoff
             - p.env_offset * k.env_mod
             + shift;
-        let env_reach = p.env_oct * libm::pow(k.env_mod.max(0.0), p.env_curve);
+        let mut env_reach = p.env_oct * libm::pow(k.env_mod.max(0.0), p.env_curve);
+        if give > 0.0 {
+            env_reach = (env_reach - give * shift).max(0.0);
+        }
         let k_res = p.res_max * libm::pow(k.resonance.max(0.0), p.res_curve);
         let acc_lift = p.acc_oct * k.accent * (1.0 + p.acc_res * k.resonance);
         let acc_amp_level = ACC_LOUD * p.acc_amp * k.accent;
@@ -407,6 +422,12 @@ impl Analog {
         let (shelf_f, shelf_db) = if k.square { SHELF_SQUARE } else { SHELF_SAW };
         let shelf_c = 1.0 - decay_coef(1.0 / (two_pi * shelf_f), SR);
         let shelf_g = libm::pow(10.0, shelf_db / 20.0) - 1.0;
+        let level = LEVEL
+            * if k.square {
+                libm::pow(10.0, SQUARE_TRIM_DB / 20.0)
+            } else {
+                1.0
+            };
         let c_att = decay_coef(p.vca_attack, SR);
         let c_rel = decay_coef(p.vca_release, SR);
         let c_vdec = decay_coef(p.vca_decay, SR);
@@ -528,7 +549,7 @@ impl Analog {
             self.shelf_lp += (hp - self.shelf_lp) * shelf_c;
             let bright = hp + shelf_g * (hp - self.shelf_lp);
             let s = soft_clip(bright * out_scale, p.soft_knee * p.clip, p.clip);
-            *o = (s * LEVEL) as f32;
+            *o = (s * level) as f32;
         }
     }
 }
