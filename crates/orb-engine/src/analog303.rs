@@ -48,8 +48,7 @@ const CUT_SHIFT_SQUARE_ENV: f64 = 0.15;
 /// its depth is `0.08 + 0.38 k`, so DECAY still moves the cutoff with ENV MOD at 0. The knob's
 /// reach joins it smoothly: `sqrt(reach^2 + ENV_FLOOR^2)`.
 ///
-/// This floor, the envelope's reach, its curve and offset ([`P::env_oct`]) and DECAY's stretch
-/// ([`P::dec_scale`]) were fitted so that ENV MOD and DECAY change the sound as they change
+/// This floor, the envelope's reach, its curve and offset ([`P::env_oct`]) were fitted so that ENV MOD and DECAY change the sound as they change
 /// ReBirth 2.0's: a 5x5 grid of the two knobs, each setting's spectrogram against ENV MOD 0 /
 /// DECAY 0's, with the sound at the TEST song's setting kept.
 const ENV_FLOOR: f64 = 1.428;
@@ -92,8 +91,6 @@ struct P {
     env_oct: f64,
     env_curve: f64,
     env_offset: f64,
-    /// DECAY `k` to the MEG's time constant: ReBirth 2.0's curve ([`meg_tau`]) times this.
-    dec_scale: f64,
     /// The MEG's time constant on an accented note.
     acc_decay: f64,
     /// The resonance feedback at RESONANCE `k`: `res_max * k^res_curve`.
@@ -159,7 +156,6 @@ const PARAMS: P = P {
     env_oct: 5.459,
     env_curve: 0.892,
     env_offset: 1.134,
-    dec_scale: 1.443,
     acc_decay: 0.058_154_065,
     res_max: 5.1,
     res_curve: 1.009_794_269,
@@ -269,10 +265,28 @@ fn one_pole_coef(fc: f64, fs: f64) -> f64 {
 /// The MEG's time constant at DECAY `k` (0..1), as ReBirth 2.0's envelope falls: by the factor
 /// `0.99999 - (1 - k)^2 * 0.0003` a sample, 73 ms at 0 and 2.3 s at 127, most of the change in
 /// the knob's upper half; times `scale`.
+/// The MEG's time constant (s) at DECAY 0, 1/8, ..., 1: ABL3x's, measured on one held note
+/// (every step sliding) as the resonance's peak falls in log frequency (`NEW 303`,
+/// `tools/slide5.py decay`).
+const MEG_TAU: [f64; 9] = [0.146, 0.165, 0.170, 0.210, 0.245, 0.294, 0.383, 0.582, 0.988];
+
+/// How high the MEG of a note without an accent reaches at DECAY 0, 1/8, ..., 1 (its peak; 1
+/// on an accented note): ABL3x's envelope opens the filter less the shorter it is, about 1
+/// octave at DECAY 0 and 3.6 at DECAY full with ENV MOD full. Fitted on the same held notes.
+const MEG_DEPTH: [f64; 9] = [0.34, 0.45, 0.60, 0.62, 0.63, 0.69, 0.73, 0.73, 0.75];
+
+/// [`MEG_TAU`] or [`MEG_DEPTH`] at DECAY `k`, between their points in log.
+fn decay_table(t: &[f64; 9], k: f64) -> f64 {
+    let x = k.clamp(0.0, 1.0) * (t.len() - 1) as f64;
+    let i = (x as usize).min(t.len() - 2);
+    let f = x - i as f64;
+    libm::exp(libm::log(t[i]) * (1.0 - f) + libm::log(t[i + 1]) * f)
+}
+
+/// DECAY `k` to the MEG's time constant: [`MEG_TAU`], between its points in log time, times
+/// `scale`.
 fn meg_tau(k: f64, scale: f64) -> f64 {
-    let d = 1.0 - k.clamp(0.0, 1.0);
-    let r = 0.99999 - d * d * 0.0003;
-    -scale / (SR * libm::log(r))
+    scale * decay_table(&MEG_TAU, k)
 }
 
 fn decay_coef(tau: f64, fs: f64) -> f64 {
@@ -388,13 +402,17 @@ impl Analog {
             self.amp_end = -p.vca_floor * self.amp_peak;
             self.sliding = false;
             self.pitch = self.pitch_target;
-            self.meg = 1.0;
+            self.meg = if n.accent {
+                1.0
+            } else {
+                decay_table(&MEG_DEPTH, k.decay)
+            };
             let tau = if n.accent {
                 p.acc_decay
             } else {
                 meg_tau(
                     k.decay,
-                    p.dec_scale * if k.square { DEC_SQUARE } else { 1.0 },
+                    if k.square { DEC_SQUARE } else { 1.0 },
                 )
             };
             self.meg_coef = decay_coef(tau, SR);
