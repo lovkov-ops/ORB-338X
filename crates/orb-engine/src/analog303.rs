@@ -228,12 +228,19 @@ pub struct Analog {
     meg_s: f64,
     meg_coef: f64,
     acc_on: bool,
+    /// The MEG's value at its last retrigger: an accent on a note slid into works with what is
+    /// left of it, `meg / meg_start`.
+    meg_start: f64,
+    /// How much of the accent circuit's input an accent on a note slid into gets (1 otherwise).
+    acc_level: f64,
     accented: bool,
     acc_state: f64,
     gate: bool,
     amp_peak: f64,
     /// Where the gated level decays to: `-vca_floor` times the note's peak.
     amp_end: f64,
+    /// The VCA's boost by an accent on a note slid into: it lasts to the next note.
+    amp_acc: f64,
     amp_fast: f64,
     amp_slow: f64,
     released: bool,
@@ -270,7 +277,9 @@ fn one_pole_coef(fc: f64, fs: f64) -> f64 {
 /// The MEG's time constant (s) at DECAY 0, 1/8, ..., 1: ABL3x's, measured on one held note
 /// (every step sliding) as the resonance's peak falls in log frequency (`NEW 303`,
 /// `tools/slide5.py decay`).
-const MEG_TAU: [f64; 9] = [0.146, 0.165, 0.170, 0.210, 0.245, 0.294, 0.383, 0.582, 0.988];
+const MEG_TAU: [f64; 9] = [
+    0.146, 0.165, 0.170, 0.210, 0.245, 0.294, 0.383, 0.582, 0.988,
+];
 
 /// How high the MEG of a note without an accent reaches at DECAY 0, 1/8, ..., 1 (its peak; 1
 /// on an accented note): ABL3x's envelope opens the filter less the shorter it is, about 1
@@ -354,11 +363,14 @@ impl Analog {
             meg_s: 0.0,
             meg_coef: 0.0,
             acc_on: false,
+            meg_start: 1.0,
+            acc_level: 1.0,
             accented: false,
             acc_state: 0.0,
             gate: false,
             amp_peak: 1.0,
             amp_end: 0.0,
+            amp_acc: 0.0,
             amp_fast: 0.0,
             amp_slow: 0.0,
             released: true,
@@ -391,9 +403,23 @@ impl Analog {
             return;
         }
         self.accented = n.accent;
+        self.amp_acc = 0.0;
         if tied {
             // a glide does not retrigger the VCA: a held note keeps fading
             self.sliding = true;
+            if n.accent {
+                // nor the MEG: the accent gets what is left of it, as ABL3x's does (strong at
+                // a long DECAY, little at a short one)
+                let left = (self.meg / self.meg_start).clamp(0.0, 1.0);
+                // squared: fitted to ABL3x's (its accent there 2 dB at DECAY 0, 8 at full)
+                let left = left * left;
+                self.acc_level = left;
+                self.amp_acc = left * ACC_LOUD * p.acc_vca * k.accent;
+                self.acc_amp_env = self.acc_amp_env.max(left);
+                self.acc_on = true;
+                // and the accent shortens the MEG's decay, as on an accented note
+                self.meg_coef = decay_coef(p.acc_decay, SR);
+            }
         } else {
             self.amp_peak = 1.0
                 + if n.accent {
@@ -412,12 +438,11 @@ impl Analog {
             let tau = if n.accent {
                 p.acc_decay
             } else {
-                meg_tau(
-                    k.decay,
-                    if k.square { DEC_SQUARE } else { 1.0 },
-                )
+                meg_tau(k.decay, if k.square { DEC_SQUARE } else { 1.0 })
             };
             self.meg_coef = decay_coef(tau, SR);
+            self.meg_start = self.meg;
+            self.acc_level = 1.0;
             self.acc_on = n.accent;
             if n.accent {
                 self.acc_amp_env = 1.0;
@@ -508,7 +533,7 @@ impl Analog {
                 self.pitch = self.pitch_target + (self.pitch - self.pitch_target) * c_slide;
             }
             let acc_src = if self.acc_on && self.accented {
-                self.meg
+                self.acc_level * self.meg / self.meg_start
             } else {
                 0.0
             };
@@ -520,8 +545,9 @@ impl Analog {
             self.acc_state += (acc_src - self.acc_state) * c;
             if self.gate {
                 self.amp_peak = (self.amp_end + (self.amp_peak - self.amp_end) * c_vdec).max(0.0);
-                self.amp_fast =
-                    self.amp_peak + (self.amp_fast + self.amp_slow - self.amp_peak) * c_att;
+                self.amp_acc *= c_vdec;
+                let top = self.amp_peak + self.amp_acc;
+                self.amp_fast = top + (self.amp_fast + self.amp_slow - top) * c_att;
                 self.amp_slow = 0.0;
                 self.released = false;
             } else {
@@ -696,6 +722,31 @@ mod tests {
             level(&mut a, 74);
         }
         assert!(level(&mut a, 100) < -150.0);
+    }
+
+    #[test]
+    fn an_accent_on_a_note_slid_into_is_heard_with_what_is_left_of_the_envelope() {
+        // a note, then one slid into, with or without an accent, at DECAY `decay`
+        let slid = |accent: bool, decay: f64| {
+            let k = Knobs { decay, ..KNOBS };
+            let mut a = Analog::new();
+            a.note_on(note(false, false, false), &k);
+            let mut b = [0f32; 64];
+            for _ in 0..74 {
+                a.process(&mut b, &k, 0.0);
+            }
+            a.note_on(note(accent, false, true), &k);
+            let mut sum = 0.0;
+            for _ in 0..74 {
+                a.process(&mut b, &k, 0.0);
+                sum += b.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>();
+            }
+            10.0 * (sum / (64.0 * 74.0)).log10()
+        };
+        let long = slid(true, 1.0) - slid(false, 1.0);
+        let short = slid(true, 0.0) - slid(false, 0.0);
+        assert!(long > 2.0, "{long}");
+        assert!(short > 0.3 && short < long - 1.0, "{short} {long}");
     }
 
     #[test]
