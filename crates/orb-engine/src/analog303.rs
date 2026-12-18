@@ -55,7 +55,9 @@ const ENV_FLOOR: f64 = 1.428;
 /// The square's floor and DECAY (times the saw's), fitted the same way
 /// and set between that fit and how much the two knobs change the whole sound: its envelope
 /// falls faster than the saw's.
-const ENV_FLOOR_SQUARE: f64 = 1.1;
+/// (1.1 fitted; 1.4 by the user's ear: with CUTOFF and RESONANCE full and ENV MOD low the
+/// plain notes sing at about 4 kHz as the 2.0 model's do, at 1.1 they hardly did.)
+const ENV_FLOOR_SQUARE: f64 = 1.4;
 const DEC_SQUARE: f64 = 0.75;
 /// The square's level at the output, by ear (dB).
 const SQUARE_TRIM_DB: f64 = -3.0;
@@ -63,8 +65,8 @@ const SQUARE_TRIM_DB: f64 = -3.0;
 /// e (cutoff resonance)^2`, for the saw and for the square, so that the model sounds as loud
 /// (LUFS) as the 2.0 model on the same pattern; fitted (two rounds, the soft clip bends it) on
 /// 48 settings of each (`NEW 303`): the mean difference ~0 dB, single settings within ±2 dB.
-const TRIM_SAW: [f64; 5] = [2.38, -0.29, -0.08, -2.20, -6.54];
-const TRIM_SQUARE: [f64; 5] = [-2.08, -2.64, 0.73, -0.87, 0.54];
+const TRIM_SAW: [f64; 5] = [3.82, -0.71, -2.69, -2.53, -7.21];
+const TRIM_SQUARE: [f64; 5] = [-1.89, -2.09, 0.27, -1.07, -1.12];
 
 fn level_trim_db(k: &Knobs) -> f64 {
     let t = if k.square { &TRIM_SQUARE } else { &TRIM_SAW };
@@ -81,7 +83,8 @@ const SHELF_SQUARE: (f64, f64) = (1500.0, 0.0);
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
 /// ear and measured against the reference: `res_max` raised from 2.57 (to 5.1, as strong as the
 /// 2.0 model's in an acid line; it still dies away after a note; then by the user's ear 4.29,
-/// what 5.1 gave at 3/4 of the knob: more choked it, spread over the whole knob), with
+/// what 5.1 gave at 3/4 of the knob, and 4.7 once `fb_hp` kept the bass: at full the resonance
+/// stands out as 2.0's), with
 /// `res_curve` 0.6 so that the knob's first quarter already rings as the 2.0 model's does
 /// (a 1.22 curve left it nearly without resonance there) and the stages' `spread`
 /// halved toward one cutoff, so the resonance rings on through a cycle as the reference's does
@@ -175,7 +178,7 @@ const PARAMS: P = P {
     env_curve: 0.892,
     env_offset: 1.134,
     acc_decay: 0.058_154_065,
-    res_max: 4.29,
+    res_max: 4.7,
     res_curve: 0.6,
     fb_hp: 105.0,
     spread: [1.0, 0.85, 1.3, 1.9],
