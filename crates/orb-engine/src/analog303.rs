@@ -59,6 +59,19 @@ const ENV_FLOOR_SQUARE: f64 = 1.1;
 const DEC_SQUARE: f64 = 0.75;
 /// The square's level at the output, by ear (dB).
 const SQUARE_TRIM_DB: f64 = -3.0;
+/// The level against ReBirth 2.0's, by the knobs: dB `a + b cutoff + c resonance + d env_mod +
+/// e (cutoff resonance)^2`, for the saw and for the square, so that the model sounds as loud
+/// (LUFS) as the 2.0 model on the same pattern; fitted (two rounds, the soft clip bends it) on
+/// 48 settings of each (`NEW 303`): the mean difference ~0 dB, single settings within ±2 dB.
+const TRIM_SAW: [f64; 5] = [1.74, 2.15, 0.41, -1.74, -8.76];
+const TRIM_SQUARE: [f64; 5] = [-1.67, -0.77, 1.66, -1.19, -2.66];
+
+fn level_trim_db(k: &Knobs) -> f64 {
+    let t = if k.square { &TRIM_SQUARE } else { &TRIM_SAW };
+    let cr = k.cutoff * k.resonance;
+    t[0] + t[1] * k.cutoff + t[2] * k.resonance + t[3] * k.env_mod + t[4] * cr * cr
+}
+
 /// The treble, by ear: a first-order high shelf at the output (its corner in Hz and its gain in
 /// dB) for the saw and for the square; with [`CUT_SHIFT_SAW`] and [`CUT_SHIFT_SQUARE`] neither
 /// needs one (0 dB), kept to try by ear.
@@ -518,7 +531,8 @@ impl Analog {
                 libm::pow(10.0, SQUARE_TRIM_DB / 20.0)
             } else {
                 1.0
-            };
+            }
+            * libm::pow(10.0, level_trim_db(k) / 20.0);
         let c_att = decay_coef(p.vca_attack, SR);
         let c_rel = decay_coef(p.vca_release, SR);
         let c_vdec = decay_coef(p.vca_decay, SR);
