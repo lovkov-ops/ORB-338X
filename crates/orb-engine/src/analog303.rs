@@ -282,8 +282,9 @@ const MEG_TAU: [f64; 9] = [
 ];
 
 /// The VCA's boost by an accent on a note slid into, times the plain accent's at what is left
-/// of the envelope; set by ear (the user's pattern: +4.6 dB there, ABL3x +4.0, 2.0 +4.5).
-const TIED_ACC_VCA: f64 = 2.4;
+/// of the envelope; set by ear, louder than ABL3x's (the user's pattern: its start 4.1 dB over
+/// a plain note at 2.4, ReBirth 2.0's 6.6).
+const TIED_ACC_VCA: f64 = 3.5;
 
 /// How high the MEG of a note without an accent reaches at DECAY 0, 1/8, ..., 1 (its peak; 1
 /// on an accented note): ABL3x's envelope opens the filter less the shorter it is, about 1
@@ -421,8 +422,8 @@ impl Analog {
                 self.amp_acc = TIED_ACC_VCA * left * ACC_LOUD * p.acc_vca * k.accent;
                 self.acc_amp_env = self.acc_amp_env.max(left);
                 self.acc_on = true;
-                // and the accent shortens the MEG's decay, as on an accented note
-                self.meg_coef = decay_coef(p.acc_decay, SR);
+                // ABL3x's accent also shortens the MEG's decay here, which darkens the note;
+                // by ear it is kept as it was, brighter
             }
         } else {
             self.amp_peak = 1.0
