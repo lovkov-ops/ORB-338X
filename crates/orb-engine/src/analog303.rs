@@ -63,8 +63,8 @@ const SQUARE_TRIM_DB: f64 = -3.0;
 /// e (cutoff resonance)^2`, for the saw and for the square, so that the model sounds as loud
 /// (LUFS) as the 2.0 model on the same pattern; fitted (two rounds, the soft clip bends it) on
 /// 48 settings of each (`NEW 303`): the mean difference ~0 dB, single settings within ±2 dB.
-const TRIM_SAW: [f64; 5] = [1.74, 2.15, 0.41, -1.74, -8.76];
-const TRIM_SQUARE: [f64; 5] = [-1.67, -0.77, 1.66, -1.19, -2.66];
+const TRIM_SAW: [f64; 5] = [4.20, 1.27, -2.43, -2.68, -9.14];
+const TRIM_SQUARE: [f64; 5] = [-0.17, -1.29, -0.13, -1.75, -2.93];
 
 fn level_trim_db(k: &Knobs) -> f64 {
     let t = if k.square { &TRIM_SQUARE } else { &TRIM_SAW };
@@ -80,9 +80,10 @@ const SHELF_SQUARE: (f64, f64) = (1500.0, 0.0);
 
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
 /// ear and measured against the reference: `res_max` raised from 2.57 (to 5.1, as strong as the
-/// 2.0 model's in an acid line; it still dies away after a note), then to 4.4 with `res_curve`
-/// so that RESONANCE 1/2 keeps its feedback while at full the resonance stands out halfway
-/// between 5.1's whistle and ABL3x's (by the user's choice) and the stages' `spread`
+/// 2.0 model's in an acid line; it still dies away after a note), then to 4.4 so that at full
+/// the resonance stands out halfway between 5.1's whistle and ABL3x's (by the user's choice),
+/// with `res_curve` 0.6 so that the knob's first quarter already rings as the 2.0 model's does
+/// (a 1.22 curve left it nearly without resonance there) and the stages' `spread`
 /// halved toward one cutoff, so the resonance rings on through a cycle as the reference's does
 /// and an accent's first cycles do not crack; `meg_attack` and the soft clip added; the
 /// square a band-limited pulse (fitted again, to more squares); `vca_release` from 14 to 30 ms
@@ -173,7 +174,7 @@ const PARAMS: P = P {
     env_offset: 1.134,
     acc_decay: 0.058_154_065,
     res_max: 4.4,
-    res_curve: 1.222_788,
+    res_curve: 0.6,
     fb_hp: 35.992_931_21,
     spread: [1.0, 0.85, 1.3, 1.9],
     drive: 0.975_195_399,
@@ -293,6 +294,11 @@ fn one_pole_coef(fc: f64, fs: f64) -> f64 {
 const MEG_TAU: [f64; 9] = [
     0.146, 0.165, 0.170, 0.210, 0.245, 0.294, 0.383, 0.582, 0.988,
 ];
+
+/// An accent stronger than fitted, as ReBirth 2.0's stands out (by ear and measured on the
+/// user's START song, pattern 1 of the first 303): its VCA boost and its cutoff lift times these.
+const ACC_BOOST: f64 = 1.6;
+const ACC_LIFT: f64 = 1.15;
 
 /// The VCA's boost by an accent on a note slid into, times the plain accent's at what is left
 /// of the envelope; set by ear, louder than ABL3x's (the user's pattern: its start 4.1 dB over
@@ -445,7 +451,7 @@ impl Analog {
         } else {
             self.amp_peak = 1.0
                 + if n.accent {
-                    ACC_LOUD * p.acc_vca * k.accent
+                    ACC_BOOST * ACC_LOUD * p.acc_vca * k.accent
                 } else {
                     0.0
                 };
@@ -515,8 +521,8 @@ impl Analog {
         };
         let env_reach = libm::sqrt(env_reach * env_reach + floor * floor);
         let k_res = p.res_max * libm::pow(k.resonance.max(0.0), p.res_curve);
-        let acc_lift = p.acc_oct * k.accent * (1.0 + p.acc_res * k.resonance);
-        let acc_amp_level = ACC_LOUD * p.acc_amp * k.accent;
+        let acc_lift = ACC_LIFT * p.acc_oct * k.accent * (1.0 + p.acc_res * k.resonance);
+        let acc_amp_level = ACC_BOOST * ACC_LOUD * p.acc_amp * k.accent;
         let out_scale = p.out_gain * (1.0 + p.res_comp * k_res);
         let bass_gain = libm::pow(10.0, -p.bass_res * k.resonance / 20.0);
         let two_pi = 2.0 * std::f64::consts::PI;
