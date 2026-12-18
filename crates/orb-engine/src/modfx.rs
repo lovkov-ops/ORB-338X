@@ -4,6 +4,11 @@
 //! the delay), and the frame runs the effect after the delays, its output into the master.
 //! An effect no slot holds, switched off or sent nothing does not run (the original's sound).
 //!
+//! The flanger and the phaser return only what they made (the delayed or phase-shifted
+//! sound): the dry sound reaches the master already, and the notches come from the two meeting
+//! there. Returning the dry sound too drowned them: at full send the notches were some 17 dB
+//! deep (the flanger) and 10 (the phaser) and FDBK was hardly heard.
+//!
 //! Each effect's controllers ([`ON`]..): ON, TYPE (STAGES for the phaser), MODE (0 stereo, the
 //! switch up; else mono), then its four knobs:
 //!
@@ -45,6 +50,8 @@ const RATE: f64 = 44_100.0;
 const LINE: usize = 4096;
 /// How fast the delay time follows its knob (per sample).
 const GLIDE: f64 = 0.0005;
+/// The phaser's feedback at FDBK full (0.75 at first, hardly heard).
+const PHA_FB: f64 = 0.9;
 /// The meter's decay per mixer update.
 const METER_DECAY: f64 = 0.92;
 
@@ -222,7 +229,7 @@ impl ModFx {
                         let d = (base * (1.0 + depth * lfo)).max(0.05 * ms);
                         let y = self.read(side, d);
                         self.fb[side] = y;
-                        *o = 0.6 * (x + y);
+                        *o = y;
                     }
                     for side in 0..2 {
                         let w = x + fb * self.fb[side.min(sides - 1)];
@@ -240,7 +247,7 @@ impl ModFx {
                 let fc0 = 150.0 * 2f64.powf(4.0 * n(p[K1]));
                 let f = rate_hz(p[K2]) / RATE;
                 let oct = 3.0 * n(p[K3]);
-                let fb = 0.75 * n(p[K4]);
+                let fb = PHA_FB * n(p[K4]);
                 for (j, &x) in send.iter().enumerate() {
                     let x = x as f64;
                     let mut out = [0.0; 2];
@@ -257,7 +264,7 @@ impl ModFx {
                         }
                         self.fb[side] = u;
                         // soft above full scale: the feedback's resonance cannot run away
-                        *o = (0.6 * (x + u)).tanh();
+                        *o = u.tanh();
                     }
                     self.out(j, out, stereo, l, r);
                     self.phase = (self.phase + f).fract();
@@ -341,6 +348,67 @@ mod tests {
             let mut p = DEFAULTS[fx];
             p[MODE] = 1;
             assert!(run(fx, p, 100).iter().all(|(a, b)| a == b), "fx {fx}");
+        }
+    }
+
+    /// The master's response (dB, 4 bins apart) to white noise heard dry and sent at the same
+    /// level into effect `fx` with controllers `p`, once it settled.
+    fn master_db(fx: usize, p: [u8; PARAMS]) -> Vec<f64> {
+        let mut m = ModFx::new(fx);
+        let mut seed = 1u32;
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        for _ in 0..200 {
+            let mut send = [0.0f32; BLOCK];
+            for x in send.iter_mut() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *x = ((seed >> 8) as f64 / (1u32 << 24) as f64 - 0.5) as f32;
+            }
+            let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+            m.process(&p, &send, &mut l, &mut r);
+            xs.extend(send.iter().map(|&x| x as f64));
+            ys.extend(
+                send.iter()
+                    .zip(l.iter())
+                    .map(|(&x, &y)| x as f64 + y as f64),
+            );
+        }
+        let w = 2048;
+        let (xs, ys) = (&xs[xs.len() - w..], &ys[ys.len() - w..]);
+        (8..w / 2 - 8)
+            .step_by(4)
+            .map(|k| {
+                let mut c = [0.0f64; 4];
+                for i in 0..w {
+                    let a = -2.0 * std::f64::consts::PI * (k * i) as f64 / w as f64;
+                    c[0] += xs[i] * a.cos();
+                    c[1] += xs[i] * a.sin();
+                    c[2] += ys[i] * a.cos();
+                    c[3] += ys[i] * a.sin();
+                }
+                10.0 * ((c[2] * c[2] + c[3] * c[3]) / (c[0] * c[0] + c[1] * c[1])).log10()
+            })
+            .collect()
+    }
+
+    /// The flanger and the phaser return only what they made, so their notches are deep where
+    /// the dry sound meets the return in the master (returning the dry sound too, some 7 dB); FDBK
+    /// lifts the peaks.
+    #[test]
+    fn the_notches_are_deep_and_fdbk_is_heard() {
+        let spread = |v: &[f64]| {
+            let mut s = v.to_vec();
+            s.sort_by(f64::total_cmp);
+            (s[s.len() - 1] - s[0], s[s.len() - 1] - s[s.len() / 2])
+        };
+        for fx in [FLA, PHA] {
+            let mut p = DEFAULTS[fx];
+            p[K3] = 0;
+            p[K4] = 0;
+            let (deep, _) = spread(&master_db(fx, p));
+            p[K4] = 127;
+            let (_, peak) = spread(&master_db(fx, p));
+            assert!(deep > 20.0, "fx {fx}: notches {deep} dB");
+            assert!(peak > 9.0, "fx {fx}: FDBK full {peak} dB");
         }
     }
 
