@@ -37,9 +37,11 @@ pub const PARAMS: usize = 7;
 pub const TYPES: u8 = 4;
 pub const STAGES_MIN: u8 = 2;
 pub const STAGES_MAX: u8 = 12;
-/// The controllers at first: on, the first TYPE (the phaser's 6 stages), stereo.
+/// The controllers at first: on, the first TYPE (the phaser's 6 stages), stereo. The chorus's
+/// RATE 0.6 Hz and DEPTH 4 ms swing the pitch some 25 cents, as a classic chorus (it was
+/// 0.15 Hz, 6 cents: hardly heard).
 pub const DEFAULTS: [[u8; PARAMS]; 3] = [
-    [1, 1, 0, 50, 30, 60, 42],
+    [1, 1, 0, 50, 69, 64, 42],
     [1, 1, 0, 40, 25, 80, 70],
     [1, 6, 0, 60, 25, 90, 60],
 ];

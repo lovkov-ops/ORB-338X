@@ -1675,10 +1675,12 @@ impl Frame {
             } else {
                 st((pg[0] as f64 + pg[1] as f64) * tb * VINTAGE_SEND + VINTAGE_OFFSET)
             };
-            // this fork: the sends into the chorus, the flanger and the phaser, as the delay's
+            // this fork: the sends into the chorus, the flanger and the phaser, as the delay's but
+            // along a gentler knob: its amount grows evenly up to the delay's full send (half the
+            // knob -6 dB, not -23: the effects were hardly heard below its last quarter)
             for (k, g) in self.mod_gain[c].iter_mut().enumerate() {
                 for (inst, g) in g.iter_mut().enumerate() {
-                    let ts = t[p.mod_send[c][k][inst] as usize] as f64;
+                    let ts = t[127] as f64 * p.mod_send[c][k][inst].min(127) as f64 / 127.0;
                     *g = if !self.vintage {
                         st(t[lev] as f64 * ts + OFFSET as f64)
                     } else {

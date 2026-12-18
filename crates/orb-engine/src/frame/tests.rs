@@ -2682,3 +2682,23 @@ fn two_glitches_and_their_controllers() {
     e.set_song_mode(0);
     assert_eq!(delay(&e), (Some(127), Some(127)));
 }
+
+/// This fork: the sends into the chorus, the flanger and the phaser grow evenly with their knob
+/// up to the delay's full send: half the knob some -6 dB, the knob full as the delay's.
+#[test]
+fn the_modulation_effects_sends_grow_evenly() {
+    let mut e = engine_with(Devices::placeholders(), EngineState::default());
+    let t = tables().level;
+    let p = &mut e.frame.devices.mixer.live;
+    p.channels[0].enabled = 1;
+    p.channels[0].level = 127;
+    p.mod_send[0][0][0] = 127;
+    p.mod_send[0][1][0] = 64;
+    p.mod_send[0][2][0] = 0;
+    e.frame.mixer_update();
+    let g = e.frame.mod_gain[0];
+    assert!((g[0][0] as f64 - t[127] as f64).abs() < 1e-5, "{}", g[0][0]);
+    let half = 20.0 * (g[1][0] as f64 / g[0][0] as f64).log10();
+    assert!((-6.5..-5.5).contains(&half), "{half} dB");
+    assert!(g[2][0] < 1e-5);
+}
