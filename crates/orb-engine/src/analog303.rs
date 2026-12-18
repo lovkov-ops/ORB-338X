@@ -281,6 +281,10 @@ const MEG_TAU: [f64; 9] = [
     0.146, 0.165, 0.170, 0.210, 0.245, 0.294, 0.383, 0.582, 0.988,
 ];
 
+/// The VCA's boost by an accent on a note slid into, times the plain accent's at what is left
+/// of the envelope; set by ear (the user's pattern: +4 dB there, as ABL3x's).
+const TIED_ACC_VCA: f64 = 1.7;
+
 /// How high the MEG of a note without an accent reaches at DECAY 0, 1/8, ..., 1 (its peak; 1
 /// on an accented note): ABL3x's envelope opens the filter less the shorter it is, about 1
 /// octave at DECAY 0 and 3.6 at DECAY full with ENV MOD full. Fitted on the same held notes.
@@ -414,7 +418,7 @@ impl Analog {
                 // squared: fitted to ABL3x's (its accent there 2 dB at DECAY 0, 8 at full)
                 let left = left * left;
                 self.acc_level = left;
-                self.amp_acc = left * ACC_LOUD * p.acc_vca * k.accent;
+                self.amp_acc = TIED_ACC_VCA * left * ACC_LOUD * p.acc_vca * k.accent;
                 self.acc_amp_env = self.acc_amp_env.max(left);
                 self.acc_on = true;
                 // and the accent shortens the MEG's decay, as on an accented note
