@@ -63,8 +63,8 @@ const SQUARE_TRIM_DB: f64 = -3.0;
 /// e (cutoff resonance)^2`, for the saw and for the square, so that the model sounds as loud
 /// (LUFS) as the 2.0 model on the same pattern; fitted (two rounds, the soft clip bends it) on
 /// 48 settings of each (`NEW 303`): the mean difference ~0 dB, single settings within ±2 dB.
-const TRIM_SAW: [f64; 5] = [3.48, -0.79, -0.76, -3.05, -7.55];
-const TRIM_SQUARE: [f64; 5] = [-1.78, -2.40, 0.61, -1.25, -0.51];
+const TRIM_SAW: [f64; 5] = [2.38, -0.29, -0.08, -2.20, -6.54];
+const TRIM_SQUARE: [f64; 5] = [-2.08, -2.64, 0.73, -0.87, 0.54];
 
 fn level_trim_db(k: &Knobs) -> f64 {
     let t = if k.square { &TRIM_SQUARE } else { &TRIM_SAW };
@@ -300,6 +300,9 @@ const MEG_TAU: [f64; 9] = [
 /// The accent's VCA boost and cutoff lift times these (1: as fitted), so that an accent stands
 /// out over a plain note as ReBirth 2.0's does: the user's START song, pattern 1 of the first
 /// 303, +4.2 dB (2.0 +4.5; more is held back by the soft clip).
+/// How high (log2 Hz) the accent lifts the cutoff at most, by ear: ReBirth 2.0's resonance
+/// sings at about 4 kHz with CUTOFF and RESONANCE full, an uncapped lift sizzled at 7-8.
+const ACC_TOP: f64 = 12.2;
 const ACC_BOOST: f64 = 1.6;
 const ACC_LIFT: f64 = 1.35;
 
@@ -597,7 +600,17 @@ impl Analog {
             let amp = self.amp_fast + self.amp_slow + acc_amp_level * self.acc_amp;
             self.acc_amp_env *= c_acc_amp;
             self.meg_s = self.meg + (self.meg_s - self.meg) * c_meg;
-            let oct = base_oct + env_reach * self.meg_s + acc_lift * self.acc_state;
+            let open = base_oct + env_reach * self.meg_s;
+            // the accent lifts the cutoff, bending toward ACC_TOP: from a cutoff already high it
+            // would only sizzle
+            let room = (ACC_TOP - open).max(0.0);
+            let lift = acc_lift * self.acc_state;
+            let oct = open
+                + if room > 1e-9 {
+                    room * libm::tanh(lift / room)
+                } else {
+                    0.0
+                };
             let fc = libm::exp2(oct);
             let g: [f64; 4] = std::array::from_fn(|s| one_pole_coef(fc * p.spread[s], fs_os));
             let dph = 440.0 * libm::exp2(self.pitch) / fs_os;
