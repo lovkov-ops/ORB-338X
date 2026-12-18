@@ -63,8 +63,8 @@ const SQUARE_TRIM_DB: f64 = -3.0;
 /// e (cutoff resonance)^2`, for the saw and for the square, so that the model sounds as loud
 /// (LUFS) as the 2.0 model on the same pattern; fitted (two rounds, the soft clip bends it) on
 /// 48 settings of each (`NEW 303`): the mean difference ~0 dB, single settings within ±2 dB.
-const TRIM_SAW: [f64; 5] = [4.20, 1.27, -2.43, -2.68, -9.14];
-const TRIM_SQUARE: [f64; 5] = [-0.17, -1.29, -0.13, -1.75, -2.93];
+const TRIM_SAW: [f64; 5] = [8.42, -1.68, -8.72, -2.89, -6.11];
+const TRIM_SQUARE: [f64; 5] = [2.03, -2.03, -3.24, -1.90, -2.41];
 
 fn level_trim_db(k: &Knobs) -> f64 {
     let t = if k.square { &TRIM_SQUARE } else { &TRIM_SAW };
@@ -80,9 +80,9 @@ const SHELF_SQUARE: (f64, f64) = (1500.0, 0.0);
 
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
 /// ear and measured against the reference: `res_max` raised from 2.57 (to 5.1, as strong as the
-/// 2.0 model's in an acid line; it still dies away after a note), then to 4.4 so that at full
-/// the resonance stands out halfway between 5.1's whistle and ABL3x's (by the user's choice),
-/// with `res_curve` 0.6 so that the knob's first quarter already rings as the 2.0 model's does
+/// 2.0 model's in an acid line; it still dies away after a note; for a while 4.4, halfway to
+/// ABL3x's, then back to 5.1 by the user's ear: at full it stands out more than 2.0's), with
+/// `res_curve` 0.6 so that the knob's first quarter already rings as the 2.0 model's does
 /// (a 1.22 curve left it nearly without resonance there) and the stages' `spread`
 /// halved toward one cutoff, so the resonance rings on through a cycle as the reference's does
 /// and an accent's first cycles do not crack; `meg_attack` and the soft clip added; the
@@ -173,7 +173,7 @@ const PARAMS: P = P {
     env_curve: 0.892,
     env_offset: 1.134,
     acc_decay: 0.058_154_065,
-    res_max: 4.4,
+    res_max: 5.1,
     res_curve: 0.6,
     fb_hp: 35.992_931_21,
     spread: [1.0, 0.85, 1.3, 1.9],
@@ -295,10 +295,11 @@ const MEG_TAU: [f64; 9] = [
     0.146, 0.165, 0.170, 0.210, 0.245, 0.294, 0.383, 0.582, 0.988,
 ];
 
-/// An accent stronger than fitted, as ReBirth 2.0's stands out (by ear and measured on the
-/// user's START song, pattern 1 of the first 303): its VCA boost and its cutoff lift times these.
-const ACC_BOOST: f64 = 1.6;
-const ACC_LIFT: f64 = 1.15;
+/// The accent's VCA boost and cutoff lift times these, to try by ear; at 1 (as fitted) an accent
+/// stands out over a plain note as ReBirth 2.0's does (the user's START song, pattern 1 of the
+/// first 303: +4.8 dB, 2.0 +4.5; with RESONANCE's full at 4.4 it took 1.6 and 1.15).
+const ACC_BOOST: f64 = 1.0;
+const ACC_LIFT: f64 = 1.0;
 
 /// The VCA's boost by an accent on a note slid into, times the plain accent's at what is left
 /// of the envelope; set by ear, louder than ABL3x's (the user's pattern: its start 4.1 dB over
