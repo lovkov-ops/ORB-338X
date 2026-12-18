@@ -282,8 +282,8 @@ const MEG_TAU: [f64; 9] = [
 ];
 
 /// The VCA's boost by an accent on a note slid into, times the plain accent's at what is left
-/// of the envelope; set by ear (the user's pattern: +4 dB there, as ABL3x's).
-const TIED_ACC_VCA: f64 = 1.7;
+/// of the envelope; set by ear (the user's pattern: +4.6 dB there, ABL3x +4.0, 2.0 +4.5).
+const TIED_ACC_VCA: f64 = 2.4;
 
 /// How high the MEG of a note without an accent reaches at DECAY 0, 1/8, ..., 1 (its peak; 1
 /// on an accented note): ABL3x's envelope opens the filter less the shorter it is, about 1
