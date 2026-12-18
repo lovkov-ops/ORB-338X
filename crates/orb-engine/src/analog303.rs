@@ -63,8 +63,8 @@ const SQUARE_TRIM_DB: f64 = -3.0;
 /// e (cutoff resonance)^2`, for the saw and for the square, so that the model sounds as loud
 /// (LUFS) as the 2.0 model on the same pattern; fitted (two rounds, the soft clip bends it) on
 /// 48 settings of each (`NEW 303`): the mean difference ~0 dB, single settings within ±2 dB.
-const TRIM_SAW: [f64; 5] = [6.44, -0.56, -4.70, -3.06, -6.90];
-const TRIM_SQUARE: [f64; 5] = [0.60, -1.70, -1.02, -1.80, -2.27];
+const TRIM_SAW: [f64; 5] = [3.48, -0.79, -0.76, -3.05, -7.55];
+const TRIM_SQUARE: [f64; 5] = [-1.78, -2.40, 0.61, -1.25, -0.51];
 
 fn level_trim_db(k: &Knobs) -> f64 {
     let t = if k.square { &TRIM_SQUARE } else { &TRIM_SAW };
@@ -112,7 +112,9 @@ struct P {
     /// The resonance feedback at RESONANCE `k`: `res_max * k^res_curve`.
     res_max: f64,
     res_curve: f64,
-    /// The feedback path's high-pass (Hz).
+    /// The feedback path's high-pass (Hz): the bass is fed back less, so RESONANCE does not choke
+    /// the note's body (fitted 36 Hz; 105 by the user's ear, so that at full RESONANCE the
+    /// fundamental drops as in ReBirth 2.0, some 8-9 dB, not 12-13).
     fb_hp: f64,
     /// The ladder stages' cutoffs relative to the cutoff.
     spread: [f64; 4],
@@ -175,7 +177,7 @@ const PARAMS: P = P {
     acc_decay: 0.058_154_065,
     res_max: 4.29,
     res_curve: 0.6,
-    fb_hp: 35.992_931_21,
+    fb_hp: 105.0,
     spread: [1.0, 0.85, 1.3, 1.9],
     drive: 0.975_195_399,
     acc_oct: 2.448_338_943,
@@ -297,9 +299,9 @@ const MEG_TAU: [f64; 9] = [
 
 /// The accent's VCA boost and cutoff lift times these (1: as fitted), so that an accent stands
 /// out over a plain note as ReBirth 2.0's does: the user's START song, pattern 1 of the first
-/// 303, +4.3 dB (2.0 +4.5; +3.9 without them).
+/// 303, +4.2 dB (2.0 +4.5; more is held back by the soft clip).
 const ACC_BOOST: f64 = 1.6;
-const ACC_LIFT: f64 = 1.15;
+const ACC_LIFT: f64 = 1.35;
 
 /// The VCA's boost by an accent on a note slid into, times the plain accent's at what is left
 /// of the envelope; set by ear, louder than ABL3x's (the user's pattern: its start 4.1 dB over
