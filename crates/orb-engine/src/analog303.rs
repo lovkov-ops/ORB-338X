@@ -64,9 +64,10 @@ const SQUARE_TRIM_DB: f64 = -3.0;
 /// The level against ReBirth 2.0's, by the knobs: dB `a + b cutoff + c resonance + d env_mod +
 /// e (cutoff resonance)^2`, for the saw and for the square, so that the model sounds as loud
 /// (LUFS) as the 2.0 model on the same pattern; fitted (two rounds, the soft clip bends it) on
-/// 48 settings of each (`NEW 303`): the mean difference ~0 dB, single settings within ±2 dB.
-const TRIM_SAW: [f64; 5] = [3.82, -0.71, -2.69, -2.53, -7.21];
-const TRIM_SQUARE: [f64; 5] = [-1.89, -2.09, 0.27, -1.07, -1.12];
+/// 48 settings of each (`NEW 303`): the mean difference ~0 dB, single settings within ±2 dB;
+/// then 0.5 dB down, as the user's songs (high RESONANCE) came out 1 to 1.5 dB louder.
+const TRIM_SAW: [f64; 5] = [1.19, -0.77, 1.09, -1.75, -4.23];
+const TRIM_SQUARE: [f64; 5] = [-2.80, -2.84, 0.70, -0.62, 1.24];
 
 fn level_trim_db(k: &Knobs) -> f64 {
     let t = if k.square { &TRIM_SQUARE } else { &TRIM_SAW };
@@ -83,8 +84,8 @@ const SHELF_SQUARE: (f64, f64) = (1500.0, 0.0);
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
 /// ear and measured against the reference: `res_max` raised from 2.57 (to 5.1, as strong as the
 /// 2.0 model's in an acid line; it still dies away after a note; then by the user's ear 4.29,
-/// what 5.1 gave at 3/4 of the knob, and 4.7 once `fb_hp` kept the bass: at full the resonance
-/// stands out as 2.0's), with
+/// what 5.1 gave at 3/4 of the knob, and 4.7 once `fb_hp` kept the bass, then again what that
+/// gave at 3/4, 3.955: spread over the whole knob), with
 /// `res_curve` 0.6 so that the knob's first quarter already rings as the 2.0 model's does
 /// (a 1.22 curve left it nearly without resonance there) and the stages' `spread`
 /// halved toward one cutoff, so the resonance rings on through a cycle as the reference's does
@@ -178,7 +179,7 @@ const PARAMS: P = P {
     env_curve: 0.892,
     env_offset: 1.134,
     acc_decay: 0.058_154_065,
-    res_max: 4.7,
+    res_max: 3.955,
     res_curve: 0.6,
     fb_hp: 105.0,
     spread: [1.0, 0.85, 1.3, 1.9],
