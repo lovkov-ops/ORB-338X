@@ -112,9 +112,12 @@ struct P {
     acc_discharge: f64,
     acc_res: f64,
     acc_vca: f64,
-    /// The VCA: attack, decay while the gate is open, release (time constants, s).
+    /// The VCA: attack, decay while the gate is open, release (time constants, s). While the
+    /// gate stays open the level decays toward `-vca_floor` times its peak, so a held (sliding)
+    /// note fades and ends after some 6.5 s, as ABL3x's does (fitted to it: 1.22 s, 0.005).
     vca_attack: f64,
     vca_decay: f64,
+    vca_floor: f64,
     vca_release: f64,
     /// The part of the level the VCA leaks at the gate's close, and its fade (s).
     vca_leak: f64,
@@ -169,7 +172,8 @@ const PARAMS: P = P {
     acc_res: 0.094_700_260,
     acc_vca: 2.015_854_698,
     vca_attack: 0.002_245_521,
-    vca_decay: 5.741_077_210,
+    vca_decay: 1.22,
+    vca_floor: 0.005,
     vca_release: 0.03,
     vca_leak: 0.001_094_771,
     vca_leak_tau: 0.027_231_330,
@@ -230,6 +234,8 @@ pub struct Analog {
     acc_state: f64,
     gate: bool,
     amp_peak: f64,
+    /// Where the gated level decays to: `-vca_floor` times the note's peak.
+    amp_end: f64,
     amp_fast: f64,
     amp_slow: f64,
     released: bool,
@@ -336,6 +342,7 @@ impl Analog {
             acc_state: 0.0,
             gate: false,
             amp_peak: 1.0,
+            amp_end: 0.0,
             amp_fast: 0.0,
             amp_slow: 0.0,
             released: true,
@@ -368,15 +375,17 @@ impl Analog {
             return;
         }
         self.accented = n.accent;
-        self.amp_peak = 1.0
-            + if n.accent {
-                ACC_LOUD * p.acc_vca * k.accent
-            } else {
-                0.0
-            };
         if tied {
+            // a glide does not retrigger the VCA: a held note keeps fading
             self.sliding = true;
         } else {
+            self.amp_peak = 1.0
+                + if n.accent {
+                    ACC_LOUD * p.acc_vca * k.accent
+                } else {
+                    0.0
+                };
+            self.amp_end = -p.vca_floor * self.amp_peak;
             self.sliding = false;
             self.pitch = self.pitch_target;
             self.meg = 1.0;
@@ -490,7 +499,7 @@ impl Analog {
             };
             self.acc_state += (acc_src - self.acc_state) * c;
             if self.gate {
-                self.amp_peak *= c_vdec;
+                self.amp_peak = (self.amp_end + (self.amp_peak - self.amp_end) * c_vdec).max(0.0);
                 self.amp_fast =
                     self.amp_peak + (self.amp_fast + self.amp_slow - self.amp_peak) * c_att;
                 self.amp_slow = 0.0;
@@ -644,6 +653,29 @@ mod tests {
         a.note_on(note(false, false, true), &KNOBS);
         assert!(a.sliding);
         assert_eq!(a.meg, meg, "the envelope goes on");
+    }
+
+    #[test]
+    fn a_held_note_fades_through_its_glides_and_ends() {
+        let mut a = Analog::new();
+        a.note_on(note(false, false, false), &KNOBS);
+        let start = level(&mut a, 100);
+        // a glide every step (107 ms at 140 BPM) for 2 s: about 7 dB a second down
+        for _ in 0..18 {
+            a.note_on(note(false, false, true), &KNOBS);
+            level(&mut a, 74);
+        }
+        let later = level(&mut a, 100);
+        assert!(
+            later < start - 10.0 && later > start - 25.0,
+            "{start} {later}"
+        );
+        // after some 6.5 s nothing is left
+        for _ in 0..45 {
+            a.note_on(note(false, false, true), &KNOBS);
+            level(&mut a, 74);
+        }
+        assert!(level(&mut a, 100) < -150.0);
     }
 
     #[test]
