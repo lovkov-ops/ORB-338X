@@ -48,9 +48,10 @@ const CUT_SHIFT_SQUARE_ENV: f64 = 0.15;
 /// its depth is `0.08 + 0.38 k`, so DECAY still moves the cutoff with ENV MOD at 0. The knob's
 /// reach joins it smoothly: `sqrt(reach^2 + ENV_FLOOR^2)`.
 ///
-/// This floor, the envelope's reach, its curve and offset ([`P::env_oct`]) were fitted so that ENV MOD and DECAY change the sound as they change
-/// ReBirth 2.0's: a 5x5 grid of the two knobs, each setting's spectrogram against ENV MOD 0 /
-/// DECAY 0's, with the sound at the TEST song's setting kept.
+/// This floor, the envelope's reach, its curve and offset ([`P::env_oct`]) were fitted so that ENV
+/// MOD and DECAY change the sound as they change ReBirth 2.0's: a 5x5 grid of the two knobs, each
+/// setting's spectrogram against ENV MOD 0 / DECAY 0's, with the sound at the TEST song's setting
+/// kept.
 const ENV_FLOOR: f64 = 1.428;
 /// The square's floor and DECAY (times the saw's), fitted the same way
 /// and set between that fit and how much the two knobs change the whole sound: its envelope
