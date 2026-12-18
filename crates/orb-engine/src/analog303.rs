@@ -67,7 +67,9 @@ const SHELF_SQUARE: (f64, f64) = (1500.0, 0.0);
 
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
 /// ear and measured against the reference: `res_max` raised from 2.57 (to 5.1, as strong as the
-/// 2.0 model's in an acid line; it still dies away after a note) and the stages' `spread`
+/// 2.0 model's in an acid line; it still dies away after a note), then to 4.4 with `res_curve`
+/// so that RESONANCE 1/2 keeps its feedback while at full the resonance stands out halfway
+/// between 5.1's whistle and ABL3x's (by the user's choice) and the stages' `spread`
 /// halved toward one cutoff, so the resonance rings on through a cycle as the reference's does
 /// and an accent's first cycles do not crack; `meg_attack` and the soft clip added; the
 /// square a band-limited pulse (fitted again, to more squares); `vca_release` from 14 to 30 ms
@@ -157,8 +159,8 @@ const PARAMS: P = P {
     env_curve: 0.892,
     env_offset: 1.134,
     acc_decay: 0.058_154_065,
-    res_max: 5.1,
-    res_curve: 1.009_794_269,
+    res_max: 4.4,
+    res_curve: 1.222_788,
     fb_hp: 35.992_931_21,
     spread: [1.0, 0.85, 1.3, 1.9],
     drive: 0.975_195_399,
