@@ -51,7 +51,7 @@ extra features for the two bass synths. Everything the original does, it does to
   to an analog-modelled 303 and then by ear. Kept in `.rbsx` songs (an `.rbs` opens on ReBirth
   2.0); `orb render --analog` renders with it.
 - **Analog 303 Opti, a fourth sound:** the Analog 303 with a short knock at the start of its
-  notes. The demo song and a new song start on it; `orb render --analog-opti` renders with it.
+  notes and a little less sizzle in its resonance. The demo song and a new song start on it; `orb render --analog-opti` renders with it.
 - **A demo song at the start:** without a song asked for, the app opens a demo song with the
   Analog 303 Opti as an Untitled song. Options > Load DEMO Pattern at Startup turns it off (on by
   default); File > New still gives the empty song.
