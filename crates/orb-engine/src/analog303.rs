@@ -53,13 +53,10 @@ const CUT_SHIFT_SQUARE_ENV: f64 = 0.15;
 /// setting's spectrogram against ENV MOD 0 / DECAY 0's, with the sound at the TEST song's setting
 /// kept.
 const ENV_FLOOR: f64 = 1.428;
-/// The square's floor and DECAY (times the saw's), fitted the same way
-/// and set between that fit and how much the two knobs change the whole sound: its envelope
-/// falls faster than the saw's.
-/// (1.1 fitted; 1.4 by the user's ear: with CUTOFF and RESONANCE full and ENV MOD low the
-/// plain notes sing at about 4 kHz as the 2.0 model's do, at 1.1 they hardly did.)
+/// The square's floor, 1.1 octaves fitted, 1.4 by the user's ear: with CUTOFF and RESONANCE full
+/// and ENV MOD low the plain notes sing at about 4 kHz as the 2.0 model's do, at 1.1 they hardly
+/// did.
 const ENV_FLOOR_SQUARE: f64 = 1.4;
-const DEC_SQUARE: f64 = 0.75;
 /// The square's level at the output, by ear (dB).
 const SQUARE_TRIM_DB: f64 = -3.0;
 /// The level against ReBirth 2.0's, by the knobs: dB, the sum of these times [`trim_terms`], for
@@ -67,10 +64,10 @@ const SQUARE_TRIM_DB: f64 = -3.0;
 /// same pattern. Fitted in two rounds on 120 settings of each, CUTOFF, RESONANCE and ENV MOD from
 /// 0 to full, rendered below the output's clip (`NEW 303`, `tools/level_grid.py`).
 const TRIM_SAW: [f64; 10] = [
-    -2.17, 5.00, 2.74, 1.75, -2.09, 1.79, -5.39, -1.42, -2.27, 1.18,
+    -2.35, 5.08, 3.20, 1.94, -1.99, 1.37, -5.81, -1.54, -2.65, 1.54,
 ];
 const TRIM_SQUARE: [f64; 10] = [
-    -3.37, 5.17, -7.25, 0.98, -2.71, 9.30, -10.17, -0.39, -1.21, 6.60,
+    -3.56, 5.25, -6.87, 1.25, -2.67, 9.01, -10.14, -0.66, -1.43, 6.37,
 ];
 
 fn trim_terms(k: &Knobs) -> [f64; 10] {
@@ -256,7 +253,8 @@ pub struct Analog {
     meg: f64,
     /// The note's snap ([`ATTACK_ENV`]), `1 - depth` at a retrigger.
     attack: f64,
-    /// How much of [`TAIL_OCT`] the note gets: 1 for a plain note, 0 for an accented one.
+    /// How much of [`TAIL_OCT`] and [`RING_OCT`] the note gets: 1 for a plain note, 0 for an
+    /// accented one.
     tail: f64,
     /// Which attack times the note has: a plain note's at 1, an accent's at 0.
     snap: f64,
@@ -307,15 +305,10 @@ fn one_pole_coef(fc: f64, fs: f64) -> f64 {
     g / (1.0 + g)
 }
 
-/// The MEG's time constant at DECAY `k` (0..1), as ReBirth 2.0's envelope falls: by the factor
-/// `0.99999 - (1 - k)^2 * 0.0003` a sample, 73 ms at 0 and 2.3 s at 127, most of the change in
-/// the knob's upper half; times `scale`.
-/// The MEG's time constant (s) at DECAY 0, 1/8, ..., 1: ABL3x's, measured on one held note
-/// (every step sliding) as the resonance's peak falls in log frequency (`NEW 303`,
-/// `tools/slide5.py decay`).
-const MEG_TAU: [f64; 9] = [
-    0.146, 0.165, 0.170, 0.210, 0.245, 0.294, 0.383, 0.582, 0.988,
-];
+/// A plain note's envelope falls this much slower than ReBirth 2.0's, by the user's numbers for
+/// a held note (the TEST song's pattern 2: the resonance at 920 Hz after 1 s, 520 after 2; 2.0
+/// 867 and 476). It starts and ends higher than 2.0's, so the note stays a little brighter.
+const MEG_SLOW: f64 = 0.97;
 
 /// The accent's VCA boost and cutoff lift times these (1: as fitted), so that an accent stands
 /// out over a plain note as ReBirth 2.0's does: the user's START song, pattern 1 of the first
@@ -351,6 +344,28 @@ const ATTACK_TAU: f64 = 0.031;
 /// And the octaves the filter sits lower by at CUTOFF and ENV MOD full and DECAY 0, so that the
 /// note is darker after its snap, as ReBirth 2.0's: `TAIL_OCT * cutoff * env_mod * (1 - decay)^2`.
 const TAIL_OCT: f64 = 0.86;
+/// RESONANCE lifts a plain note's cutoff at its start, so that the resonance sings as high as
+/// ReBirth 2.0's (with CUTOFF, RESONANCE and ENV MOD full and DECAY 0 from 13 kHz down to 3.7;
+/// without it 1.3 octaves lower, a whistle instead of a sizzle). With
+/// `rise(x, k) = 1 - exp(-x / k)`, octaves: `rise(resonance, RING_RES) * rise(env_mod, RING_ENV)`
+/// times `RING_OCT + RING_MID * 4 c (1 - c) + RING_SHORT * (1 - decay)^2` at CUTOFF `c`, with
+/// `RING_OCT_SQUARE` for the square; [`TAIL_OCT`] goes away by the first factor, and
+/// [`ATTACK_ENV`]'s snap gets smaller by up to `RING_SNAP` (in full from DECAY 1/2 on). As the
+/// MEG falls, all of it gives way to [`hold_oct`]: kept for the whole note, it left the sound
+/// half an octave to an octave more open than ReBirth 2.0's. Fitted to the resonance's peak at 3
+/// to 45 ms at 240 settings of each waveform.
+const RING_RES: f64 = 0.51;
+const RING_ENV: f64 = 0.31;
+const RING_OCT: f64 = 0.83;
+const RING_OCT_SQUARE: f64 = 0.30;
+const RING_MID: f64 = 0.33;
+const RING_SHORT: f64 = 0.67;
+const RING_SNAP: f64 = 0.50;
+/// The feedback of such a plain note: the saw's falls by `RING_DAMP` of it an octave above 4 kHz
+/// (12 in log2), so that the first ms do not hiss louder than ReBirth 2.0's; the square's, held
+/// back by the input stage, rises by `RING_SQUARE` of it with RESONANCE and ENV MOD.
+const RING_DAMP: f64 = 0.07;
+const RING_SQUARE: f64 = 0.16;
 /// From this ACCENT on an accented note has the accent's own envelope (full height,
 /// [`P::acc_decay`]); below it the envelope nears a plain note's, and at ACCENT 0 an accented
 /// note sounds as a plain one, as in ReBirth 2.0 and ABL3x.
@@ -360,7 +375,7 @@ const ACC_ENV_FULL: f64 = 0.25;
 const ACC_VCA_ATTACK: f64 = 0.002_245_521;
 const ACC_MEG_ATTACK: f64 = 0.003;
 
-/// [`MEG_TAU`] or [`MEG_DEPTH`] at DECAY `k`, between their points in log.
+/// [`MEG_DEPTH`] at DECAY `k`, between its points in log.
 fn decay_table(t: &[f64; 9], k: f64) -> f64 {
     let x = k.clamp(0.0, 1.0) * (t.len() - 1) as f64;
     let i = (x as usize).min(t.len() - 2);
@@ -368,10 +383,25 @@ fn decay_table(t: &[f64; 9], k: f64) -> f64 {
     libm::exp(libm::log(t[i]) * (1.0 - f) + libm::log(t[i + 1]) * f)
 }
 
-/// DECAY `k` to the MEG's time constant: [`MEG_TAU`], between its points in log time, times
-/// `scale`.
-fn meg_tau(k: f64, scale: f64) -> f64 {
-    scale * decay_table(&MEG_TAU, k)
+/// DECAY `k` to the MEG's time constant (s): as ReBirth 2.0's envelope falls, by the factor
+/// `0.99999 - (1 - k)^2 * 0.0003` a sample (73 ms at 0, 2.3 s at full), times [`MEG_SLOW`].
+fn meg_tau(k: f64) -> f64 {
+    let short = 1.0 - k.clamp(0.0, 1.0);
+    -MEG_SLOW / (SR * libm::log(0.999_99 - short * short * 0.000_3))
+}
+
+/// Where a plain note's cutoff ends up once its envelope has fallen: octaves from the model's
+/// own. Over ReBirth 2.0's by 0.12 octaves for the square and by 0.2 for the saw, which nears
+/// 0.12 at CUTOFF and ENV MOD full (800 Hz there, 2.0 735: the user's numbers). Fitted to the
+/// resonance's peak 1.1 s into held notes at 90 settings (off by 0.02 octaves).
+const HOLD_SAW: [f64; 8] = [0.195, 1.042, -1.225, -0.368, -0.003, 0.395, -0.209, 0.017];
+const HOLD_SQUARE: [f64; 8] = [-0.086, 0.052, -0.033, -0.435, 0.037, 0.195, -0.121, 0.019];
+
+fn hold_oct(k: &Knobs) -> f64 {
+    let (c, r, e) = (k.cutoff, k.resonance, k.env_mod);
+    let t = if k.square { &HOLD_SQUARE } else { &HOLD_SAW };
+    let x = [1.0, c, c * c, e, e * e, r, c * e, r * e];
+    x.iter().zip(t).map(|(x, t)| x * t).sum()
 }
 
 /// From `a` (at `x` 0) to `b` (at 1), evenly in log.
@@ -522,7 +552,7 @@ impl Analog {
             };
             let depth = decay_table(&MEG_DEPTH, k.decay);
             self.meg = depth + (1.0 - depth) * acc_env;
-            let tau = meg_tau(k.decay, if k.square { DEC_SQUARE } else { 1.0 });
+            let tau = meg_tau(k.decay);
             let tau = between(tau, p.acc_decay, acc_env);
             self.meg_coef = decay_coef(tau, SR);
             self.meg_start = self.meg;
@@ -603,9 +633,25 @@ impl Analog {
         let c_vdec = decay_coef(p.vca_decay, SR);
         let c_leak = decay_coef(p.vca_leak_tau, SR);
         let c_acc_amp = decay_coef(p.acc_amp_tau, SR);
-        let attack_reach = ATTACK_ENV + ATTACK_OCT / env_reach;
+        let rise = |x: f64, k: f64| 1.0 - libm::exp(-x / k);
+        let ring = rise(k.resonance, RING_RES);
+        let attack_reach = (ATTACK_ENV + ATTACK_OCT / env_reach)
+            * (1.0 - RING_SNAP * ring * (2.0 * k.decay).min(1.0));
         let short = 1.0 - k.decay;
-        let tail = TAIL_OCT * k.cutoff * k.env_mod * short * short / env_reach;
+        let tail = TAIL_OCT * k.cutoff * k.env_mod * short * short * (1.0 - ring);
+        let ring_oct = if k.square { RING_OCT_SQUARE } else { RING_OCT };
+        let sing = ring
+            * rise(k.env_mod, RING_ENV)
+            * (ring_oct
+                + RING_MID * 4.0 * k.cutoff * (1.0 - k.cutoff)
+                + RING_SHORT * short * short);
+        let hold = hold_oct(k) / env_reach;
+        let start_shift = (sing - tail) / env_reach - hold;
+        let (fb_rise, fb_fall) = if k.square {
+            (RING_SQUARE * ring * rise(k.env_mod, RING_ENV), 0.0)
+        } else {
+            (0.0, RING_DAMP)
+        };
         let c_attack = decay_coef(ATTACK_TAU, SR);
         let c_meg = decay_coef(between(ACC_MEG_ATTACK, p.meg_attack, self.snap), SR);
         let c_slide = decay_coef(p.slide_tau, SR);
@@ -657,7 +703,9 @@ impl Analog {
             let amp = self.amp_fast + self.amp_slow + acc_amp_level * self.acc_amp;
             self.acc_amp_env *= c_acc_amp;
             self.attack *= c_attack;
-            let env = self.meg + self.attack * attack_reach - self.tail * tail;
+            let left = self.meg / self.meg_start;
+            let env =
+                self.meg + self.attack * attack_reach + self.tail * (hold + start_shift * left);
             self.meg_s = env + (self.meg_s - env) * c_meg;
             let open = base_oct + env_reach * self.meg_s;
             // the accent lifts the cutoff, bending toward ACC_TOP: from a cutoff already high it
@@ -672,6 +720,7 @@ impl Analog {
                 };
             let fc = libm::exp2(oct);
             let g: [f64; 4] = std::array::from_fn(|s| one_pole_coef(fc * p.spread[s], fs_os));
+            let k_fb = k_res * (1.0 + self.tail * (fb_rise - fb_fall * (oct - 12.0).max(0.0)));
             let dph = 440.0 * libm::exp2(self.pitch) / fs_os;
             self.meg *= self.meg_coef;
 
@@ -707,7 +756,7 @@ impl Analog {
                 // the ladder
                 self.fb_lp += (self.y4 - self.fb_lp) * hp_fb;
                 let fb = self.y4 - self.fb_lp;
-                let mut u = libm::tanh(p.drive * (x - k_res * fb)) / p.drive;
+                let mut u = libm::tanh(p.drive * (x - k_fb * fb)) / p.drive;
                 let mut tap = 0.0;
                 for (s, st) in self.stage.iter_mut().enumerate() {
                     let v = (u - *st) * g[s];
@@ -836,6 +885,52 @@ mod tests {
         bright(32);
         let later = bright(16);
         assert!(start > later + 8.0, "{start} {later}");
+    }
+
+    /// The frequency (Hz, in steps of 50) at which `x` is the loudest, of 400 Hz to 12 kHz, its
+    /// own fall of 12 dB an octave taken out.
+    fn peak(x: &[f32]) -> f64 {
+        let power = |f: f64| {
+            let w = 2.0 * std::f64::consts::PI * f / SR;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, v) in x.iter().enumerate() {
+                let hann = (std::f64::consts::PI * i as f64 / x.len() as f64)
+                    .sin()
+                    .powi(2);
+                re += f64::from(*v) * hann * (w * i as f64).cos();
+                im += f64::from(*v) * hann * (w * i as f64).sin();
+            }
+            (re * re + im * im) * f.powi(4)
+        };
+        (8..240)
+            .map(|i| f64::from(i) * 50.0)
+            .max_by(|a, b| power(*a).total_cmp(&power(*b)))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_resonance_sizzles_and_closes_as_rebirths() {
+        // CUTOFF, RESONANCE and ENV MOD full, DECAY 0: 2.0's peak is at 4.2 kHz after 40 ms and
+        // settles at 720 Hz
+        for square in [false, true] {
+            let k = Knobs {
+                cutoff: 1.0,
+                resonance: 1.0,
+                env_mod: 1.0,
+                square,
+                ..Knobs::default()
+            };
+            let mut a = Analog::new();
+            a.note_on(note(false, false, false), &k);
+            let mut out = vec![0f32; 64 * 800];
+            for b in out.chunks_mut(64) {
+                a.process(b, &k, 0.0);
+            }
+            let early = peak(&out[1536..2304]);
+            assert!((3000.0..5500.0).contains(&early), "{square} {early}");
+            let late = peak(&out[48_000..]);
+            assert!((720.0..1000.0).contains(&late), "{square} {late}");
+        }
     }
 
     #[test]
