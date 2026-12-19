@@ -12,10 +12,10 @@
 //!   high-pass as the 303's square does;
 //! - the filter is four one-pole stages in a ladder with resonance feedback through a high-pass and
 //!   a `tanh` input stage, run 4x oversampled and decimated by a 64-tap windowed sinc;
-//! - the filter envelope (MEG) jumps to 1 at a retriggered note (the filter follows it with a 3 ms
-//!   attack, [`P::meg_attack`]) and decays by DECAY, or by [`P::acc_decay`] on an accented note; an
-//!   accented note also charges the accent circuit (an RC smoother), which lifts the cutoff and the
-//!   VCA and builds up over consecutive accents;
+//! - the filter envelope (MEG) jumps to 1 at a retriggered note (the filter follows it with a 0.4
+//!   ms attack, [`P::meg_attack`]) and decays by DECAY, or by [`P::acc_decay`] on an accented note;
+//!   an accented note also charges the accent circuit (an RC smoother), which lifts the cutoff and
+//!   the VCA and builds up over consecutive accents;
 //! - the VCA closes fast with a small leak that fades slowly, and an accent adds a short level of
 //!   its own that does not wait for the gate.
 //!
@@ -163,7 +163,8 @@ struct P {
     clip: f64,
     soft_knee: f64,
     /// The filter follows the MEG through a one-pole of this time constant (s): a retrigger
-    /// opens it in a few ms, not in one sample, which would click at a high RESONANCE.
+    /// opens it in under a ms (3 ms rounded the snap ReBirth 2.0's notes start with), not in one
+    /// sample, which would click at a high RESONANCE.
     meg_attack: f64,
 }
 
@@ -190,7 +191,7 @@ const PARAMS: P = P {
     acc_discharge: 0.084_131_295,
     acc_res: 0.094_700_260,
     acc_vca: 2.015_854_698,
-    vca_attack: 0.002_245_521,
+    vca_attack: 0.000_7,
     vca_decay: 1.22,
     vca_floor: 0.005,
     vca_release: 0.03,
@@ -208,7 +209,7 @@ const PARAMS: P = P {
     bass_res: 3.701_080_0,
     clip: 1.0,
     soft_knee: 0.7,
-    meg_attack: 0.003,
+    meg_attack: 0.000_4,
 };
 
 /// The knobs as the model reads them, each 0..1 (the controller over 127).
@@ -245,6 +246,12 @@ pub struct Analog {
     pitch_target: f64,
     sliding: bool,
     meg: f64,
+    /// The note's snap ([`ATTACK_ENV`]), `1 - depth` at a retrigger.
+    attack: f64,
+    /// How much of [`TAIL_OCT`] the note gets: 1 for a plain note, 0 for an accented one.
+    tail: f64,
+    /// Which attack times the note has: a plain note's at 1, an accent's at 0.
+    snap: f64,
     /// The MEG as the filter follows it ([`P::meg_attack`]).
     meg_s: f64,
     meg_coef: f64,
@@ -324,6 +331,27 @@ const TIED_ACC_DECAY: f64 = 0.101;
 /// octave at DECAY 0 and 3.6 at DECAY full with ENV MOD full. Fitted on the same held notes.
 const MEG_DEPTH: [f64; 9] = [0.34, 0.45, 0.60, 0.62, 0.63, 0.69, 0.73, 0.73, 0.75];
 
+/// The snap a note starts with: the octaves the filter opens on top of [`MEG_DEPTH`]'s envelope,
+/// `(1 - depth) * (ATTACK_ENV * reach + ATTACK_OCT)`, and the time constant (s) they fall with.
+/// [`MEG_DEPTH`] was measured on long notes, where this short peak does not show; without it a
+/// note at a short DECAY started dull. Fitted, with the attack times ([`P::meg_attack`],
+/// [`P::vca_attack`]) and [`TAIL_OCT`], to the first 60 ms of ReBirth 2.0's notes, whose filter
+/// opens at once and whose VCA takes 1.5 ms.
+const ATTACK_ENV: f64 = 0.52;
+const ATTACK_OCT: f64 = 0.72;
+const ATTACK_TAU: f64 = 0.031;
+/// And the octaves the filter sits lower by at CUTOFF and ENV MOD full and DECAY 0, so that the
+/// note is darker after its snap, as ReBirth 2.0's: `TAIL_OCT * cutoff * env_mod * (1 - decay)^2`.
+const TAIL_OCT: f64 = 0.86;
+/// From this ACCENT on an accented note has the accent's own envelope (full height,
+/// [`P::acc_decay`]); below it the envelope nears a plain note's, and at ACCENT 0 an accented
+/// note sounds as a plain one, as in ReBirth 2.0 and ABL3x.
+const ACC_ENV_FULL: f64 = 0.25;
+/// The VCA's and the filter's attack times (s) on such an accented note, by ear: with a plain
+/// note's ([`P::vca_attack`], [`P::meg_attack`]) its start cracked.
+const ACC_VCA_ATTACK: f64 = 0.002_245_521;
+const ACC_MEG_ATTACK: f64 = 0.003;
+
 /// [`MEG_TAU`] or [`MEG_DEPTH`] at DECAY `k`, between their points in log.
 fn decay_table(t: &[f64; 9], k: f64) -> f64 {
     let x = k.clamp(0.0, 1.0) * (t.len() - 1) as f64;
@@ -336,6 +364,11 @@ fn decay_table(t: &[f64; 9], k: f64) -> f64 {
 /// `scale`.
 fn meg_tau(k: f64, scale: f64) -> f64 {
     scale * decay_table(&MEG_TAU, k)
+}
+
+/// From `a` (at `x` 0) to `b` (at 1), evenly in log.
+fn between(a: f64, b: f64, x: f64) -> f64 {
+    a * libm::pow(b / a, x)
 }
 
 fn decay_coef(tau: f64, fs: f64) -> f64 {
@@ -398,6 +431,9 @@ impl Analog {
             pitch_target: -2.75,
             sliding: false,
             meg: 0.0,
+            attack: 0.0,
+            tail: 0.0,
+            snap: 1.0,
             meg_s: 0.0,
             meg_coef: 0.0,
             acc_on: false,
@@ -452,6 +488,7 @@ impl Analog {
                 // squared: fitted to ABL3x's (its accent there 2 dB at DECAY 0, 8 at full)
                 let left = left * left;
                 self.acc_level = left;
+                self.snap = 0.0;
                 self.amp_acc = TIED_ACC_VCA * left * ACC_LOUD * p.acc_vca * k.accent;
                 self.acc_amp_env = self.acc_amp_env.max(left);
                 self.acc_on = true;
@@ -469,18 +506,21 @@ impl Analog {
             self.amp_end = -p.vca_floor * self.amp_peak;
             self.sliding = false;
             self.pitch = self.pitch_target;
-            self.meg = if n.accent {
-                1.0
+            // how much of the accent's own envelope the note has
+            let acc_env = if n.accent {
+                (k.accent / ACC_ENV_FULL).min(1.0)
             } else {
-                decay_table(&MEG_DEPTH, k.decay)
+                0.0
             };
-            let tau = if n.accent {
-                p.acc_decay
-            } else {
-                meg_tau(k.decay, if k.square { DEC_SQUARE } else { 1.0 })
-            };
+            let depth = decay_table(&MEG_DEPTH, k.decay);
+            self.meg = depth + (1.0 - depth) * acc_env;
+            let tau = meg_tau(k.decay, if k.square { DEC_SQUARE } else { 1.0 });
+            let tau = between(tau, p.acc_decay, acc_env);
             self.meg_coef = decay_coef(tau, SR);
             self.meg_start = self.meg;
+            self.attack = 1.0 - self.meg;
+            self.tail = 1.0 - acc_env;
+            self.snap = 1.0 - acc_env;
             self.acc_level = 1.0;
             self.acc_on = n.accent;
             if n.accent {
@@ -550,12 +590,16 @@ impl Analog {
                 1.0
             }
             * libm::pow(10.0, level_trim_db(k) / 20.0);
-        let c_att = decay_coef(p.vca_attack, SR);
+        let c_att = decay_coef(between(ACC_VCA_ATTACK, p.vca_attack, self.snap), SR);
         let c_rel = decay_coef(p.vca_release, SR);
         let c_vdec = decay_coef(p.vca_decay, SR);
         let c_leak = decay_coef(p.vca_leak_tau, SR);
         let c_acc_amp = decay_coef(p.acc_amp_tau, SR);
-        let c_meg = decay_coef(p.meg_attack, SR);
+        let attack_reach = ATTACK_ENV + ATTACK_OCT / env_reach;
+        let short = 1.0 - k.decay;
+        let tail = TAIL_OCT * k.cutoff * k.env_mod * short * short / env_reach;
+        let c_attack = decay_coef(ATTACK_TAU, SR);
+        let c_meg = decay_coef(between(ACC_MEG_ATTACK, p.meg_attack, self.snap), SR);
         let c_slide = decay_coef(p.slide_tau, SR);
         let c_charge = 1.0 - decay_coef(p.acc_charge, SR);
         let c_dis = 1.0 - decay_coef(p.acc_discharge, SR);
@@ -604,7 +648,9 @@ impl Analog {
             self.acc_amp = self.acc_amp_env + (self.acc_amp - self.acc_amp_env) * c_att;
             let amp = self.amp_fast + self.amp_slow + acc_amp_level * self.acc_amp;
             self.acc_amp_env *= c_acc_amp;
-            self.meg_s = self.meg + (self.meg_s - self.meg) * c_meg;
+            self.attack *= c_attack;
+            let env = self.meg + self.attack * attack_reach - self.tail * tail;
+            self.meg_s = env + (self.meg_s - env) * c_meg;
             let open = base_oct + env_reach * self.meg_s;
             // the accent lifts the cutoff, bending toward ACC_TOP: from a cutoff already high it
             // would only sizzle
@@ -749,6 +795,57 @@ mod tests {
         a.note_on(note(false, false, true), &KNOBS);
         assert!(a.sliding);
         assert_eq!(a.meg, meg, "the envelope goes on");
+    }
+
+    #[test]
+    fn a_plain_note_starts_bright_at_a_short_decay() {
+        let k = Knobs {
+            cutoff: 1.0,
+            env_mod: 1.0,
+            ..Knobs::default()
+        };
+        let mut a = Analog::new();
+        a.note_on(note(false, false, false), &k);
+        // the level of the output's second difference against its own: its brightness (dB)
+        let (mut x1, mut x2) = (0.0, 0.0);
+        let mut bright = |blocks: usize| {
+            let (mut d, mut sum) = (0.0, 0.0);
+            let mut b = [0f32; 64];
+            for _ in 0..blocks {
+                a.process(&mut b, &k, 0.0);
+                for x in b {
+                    let x = f64::from(x);
+                    let dd = x - 2.0 * x1 + x2;
+                    d += dd * dd;
+                    sum += x * x;
+                    (x2, x1) = (x1, x);
+                }
+            }
+            10.0 * (d / sum).log10()
+        };
+        // the first 23 ms against 23 ms from 70 ms on
+        let start = bright(16);
+        bright(32);
+        let later = bright(16);
+        assert!(start > later + 8.0, "{start} {later}");
+    }
+
+    #[test]
+    fn an_accent_is_a_plain_note_at_accent_0() {
+        let k = Knobs {
+            accent: 0.0,
+            ..KNOBS
+        };
+        let run = |accent: bool| {
+            let mut a = Analog::new();
+            a.note_on(note(accent, false, false), &k);
+            let mut out = vec![0f32; 64 * 50];
+            for b in out.chunks_mut(64) {
+                a.process(b, &k, 0.0);
+            }
+            out
+        };
+        assert_eq!(run(true), run(false));
     }
 
     #[test]
