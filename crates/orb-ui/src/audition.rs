@@ -107,7 +107,8 @@ pub fn render_drum(
 }
 
 /// Renders 303 `synth`'s `step` as the first step of its pattern `pattern` of `song`, the other
-/// channels muted: mono int16 (left and right averaged), [`FRAMES`] long. None when the engine
+/// channels muted, with the "Analog 303" sound or its Opti when the song has it: mono int16
+/// (left and right averaged), [`FRAMES`] long. None when the engine
 /// refuses the song.
 pub fn render_note(
     tables: Arc<Tables>,
@@ -115,6 +116,7 @@ pub fn render_note(
     synth: usize,
     pattern: u8,
     step: Step303,
+    (analog, opti): (bool, bool),
 ) -> Option<Vec<i16>> {
     // a 303 plays no drum sample: the engine's silent placeholders are enough
     let mut engine = Engine::new(tables, Devices::implemented(None));
@@ -124,6 +126,8 @@ pub fn render_note(
     });
     engine.stop();
     engine.set_song_mode(0);
+    engine.set_analog(analog);
+    engine.set_opti(opti);
     // a song file may hold a selection past 31 (the panel and the player keep 31): the
     // other rows tick too, and their arrays have 32 patterns
     for d in [
@@ -250,7 +254,14 @@ impl App {
             .get_or_insert_with(|| Arc::new(Tables::new()))
             .clone();
         if let (Some(audio), Some(link)) = (
-            render_note(tables, &song, synth, pattern, note),
+            render_note(
+                tables,
+                &song,
+                synth,
+                pattern,
+                note,
+                (self.panel.analog, self.panel.opti),
+            ),
             &mut self.link,
         ) {
             link.preview(&audio);
@@ -277,6 +288,9 @@ mod tests {
     fn drum_gain_lock() -> std::sync::MutexGuard<'static, ()> {
         DRUM_GAIN.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// [`render_note`]'s sound: not the "Analog 303".
+    const REBIRTH: (bool, bool) = (false, false);
 
     fn peak(a: &[i16]) -> i32 {
         a.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0)
@@ -814,13 +828,32 @@ mod tests {
         for synth in 0..2 {
             let render = |on: bool| {
                 orb_engine::frame::set_fork_drum_gain(on);
-                let a = render_note(tables.clone(), &song, synth, 0, note);
+                let a = render_note(tables.clone(), &song, synth, 0, note, REBIRTH);
                 orb_engine::frame::set_fork_drum_gain(false);
                 peak(&a.unwrap()) as f64
             };
             let ratio = render(true) / render(false);
             let gain = orb_engine::frame::BASS_GAIN;
             assert!((ratio / gain - 1.0).abs() < 0.02, "synth {synth}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_note_is_heard_with_the_songs_sound() {
+        let _one_at_a_time = drum_gain_lock();
+        let tables = Arc::new(Tables::new());
+        let song = song();
+        let note = Step303 {
+            note: 7,
+            rest: false,
+            ..Step303::default()
+        };
+        for synth in 0..2 {
+            let play = |sound| render_note(tables.clone(), &song, synth, 0, note, sound).unwrap();
+            let (rebirth, analog, opti) = (play(REBIRTH), play((true, false)), play((true, true)));
+            assert!(peak(&analog) > 1000, "{}", peak(&analog));
+            assert_ne!(rebirth, analog);
+            assert_ne!(analog, opti);
         }
     }
 
@@ -836,7 +869,7 @@ mod tests {
                 ..Step303::default()
             };
             let t = web_time::Instant::now();
-            let a = render_note(tables.clone(), &song, synth, 0, note).unwrap();
+            let a = render_note(tables.clone(), &song, synth, 0, note, REBIRTH).unwrap();
             assert_eq!(a.len(), FRAMES);
             assert!(peak(&a) > 1000, "synth {synth}: peak {}", peak(&a));
             // fast enough to play at the key press (a debug build is slower still)
@@ -855,6 +888,7 @@ mod tests {
                 rest: false,
                 ..Step303::default()
             },
+            REBIRTH,
         )
         .unwrap();
         let lo = render_note(
@@ -867,6 +901,7 @@ mod tests {
                 rest: false,
                 ..Step303::default()
             },
+            REBIRTH,
         )
         .unwrap();
         assert_ne!(hi, lo);

@@ -99,7 +99,11 @@ impl Harness {
     }
 
     /// A frame; the debug text of the shapes it painted (the labels drawn show in it).
-    fn frame_shapes(&mut self, mut events: Vec<Event>) -> String {
+    fn frame_shapes(&mut self, events: Vec<Event>) -> String {
+        format!("{:?}", self.shapes(events))
+    }
+
+    fn shapes(&mut self, mut events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
         self.time += 0.016;
         events.insert(0, Event::ModifiersChanged(Modifiers::NONE));
         let input = RawInput {
@@ -114,7 +118,27 @@ impl Harness {
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
         out.textures_delta.clear();
-        format!("{:?}", out.shapes)
+        out.shapes
+    }
+
+    /// Clicks the text `label` that the window shows.
+    fn click_text(&mut self, label: &str) {
+        let at = self.shapes(vec![]).iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+            _ => None,
+        });
+        self.click(at.unwrap_or_else(|| panic!("no {label:?}")).center());
+        // a menu opens
+        for _ in 0..3 {
+            self.frame(vec![]);
+        }
+    }
+
+    /// Options > `item`, with the mouse.
+    fn option(&mut self, item: &str) {
+        self.click_text("Options");
+        self.click_text(item);
+        self.calls(2);
     }
 
     /// `n` engine calls, then a UI frame that takes the snapshot.
@@ -681,18 +705,22 @@ fn the_app_starts_on_the_start_song_and_file_new_is_empty() {
     h.app.start_default();
     h.frame(vec![]);
     h.calls(2);
-    // START.rbsx: Untitled (Save goes to Save As), not modified, on the Analog 303
+    // START.rbsx: Untitled (Save goes to Save As), not modified, on the Analog 303 Opti
     assert!(h.app.doc.path.is_none());
     assert!(!h.app.doc.modified, "the start is no edit");
-    assert_eq!(h.app.panel.sound(), Sound::Analog);
-    assert!(h.audio.current_mut().frame.analog);
+    assert_eq!(h.app.panel.sound(), Sound::Opti);
+    let f = &h.audio.current_mut().frame;
+    assert!(f.analog && f.opti);
     assert_eq!(h.app.doc.source.glob.tempo, 120_000);
-    // File > New: the empty song
+    // File > New: the empty song, on the same sound
+    h.app.command(Cmd::SetSound(Sound::Rebirth));
     h.app.new_now();
     h.frame(vec![]);
     h.calls(2);
-    assert_eq!(h.app.panel.sound(), Sound::Rebirth);
-    assert!(!h.audio.current_mut().frame.analog);
+    assert_eq!(h.app.panel.sound(), Sound::Opti);
+    let f = &h.audio.current_mut().frame;
+    assert!(f.analog && f.opti);
+    assert!(!h.app.doc.modified, "a new song is no edit");
     // Options > "Load DEMO Pattern at Startup" off: the start is the empty song
     let mut e = Harness::new();
     e.app.command(Cmd::ToggleDemoSong);
@@ -700,7 +728,7 @@ fn the_app_starts_on_the_start_song_and_file_new_is_empty() {
     e.app.start_default();
     e.frame(vec![]);
     e.calls(2);
-    assert_eq!(e.app.panel.sound(), Sound::Rebirth);
+    assert_eq!(e.app.panel.sound(), Sound::Opti);
     assert_eq!(e.app.doc.source.glob.tempo, rbs::Song::empty().glob.tempo);
 }
 
@@ -744,6 +772,53 @@ fn the_analog_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
     h3.calls(2);
     assert_eq!(h3.app.panel.sound(), Sound::Rebirth);
     assert!(!h3.audio.current_mut().frame.analog);
+}
+
+#[test]
+fn the_analog_opti_sound_is_chosen_kept_undone_and_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::with_menu();
+    h.open(&root().join("tests/songs/diag/songs/303_saw_lowcut.rbs"));
+    // one bar is enough to hear them
+    for _ in 0..64 {
+        h.app.panel.arrow("transport.loop_length_down");
+    }
+    h.calls(2);
+    let export = |h: &mut Harness, file: &str| {
+        let out = dir.path().join(file);
+        h.app.export_to(&out);
+        h.finish_export();
+        assert!(h.app.errors.is_empty(), "{:?}", h.app.errors);
+        std::fs::read(&out).unwrap()
+    };
+    let rebirth = export(&mut h, "rebirth.wav");
+    h.option("Analog 303 Synth Sound");
+    assert_eq!(h.app.panel.sound(), Sound::Analog);
+    assert!(!h.audio.current_mut().frame.opti);
+    let analog = export(&mut h, "analog.wav");
+    assert!(analog != rebirth, "an export plays the Analog 303");
+    h.option("Analog 303 Opti Synth Sound");
+    assert_eq!(h.app.panel.sound(), Sound::Opti);
+    let f = &h.audio.current_mut().frame;
+    assert!(f.analog && f.opti);
+    assert!(export(&mut h, "opti.wav") != analog, "and the Opti");
+
+    // an .rbsx keeps it
+    let x = dir.path().join("opti.rbsx");
+    h.app.save_to(&x);
+    let mut h2 = Harness::new();
+    h2.open(&x);
+    h2.frame(vec![]);
+    h2.calls(2);
+    assert_eq!(h2.app.panel.sound(), Sound::Opti);
+    assert!(h2.audio.current_mut().frame.opti);
+    assert!(!h2.app.doc.modified, "opening is no edit");
+
+    h.app.undo();
+    h.frame(vec![]);
+    h.calls(2);
+    assert_eq!(h.app.panel.sound(), Sound::Analog);
+    assert!(!h.audio.current_mut().frame.opti);
 }
 
 #[test]
@@ -1822,7 +1897,10 @@ fn file_new_gives_the_state_of_a_fresh_start() {
 
     // a fresh start without a song argument
     let mut start = Harness::new();
+    // but for a new song's sound, the Analog 303 Opti
+    (start.app.panel.analog, start.app.panel.opti) = (true, true);
     let untouched = state(&start);
+    (start.app.panel.analog, start.app.panel.opti) = (false, false);
     start.app.start(None);
     start.calls(4);
     assert_eq!(

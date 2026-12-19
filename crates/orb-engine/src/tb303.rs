@@ -287,6 +287,8 @@ pub struct Tb303 {
     /// This fork: the song plays the "Analog 303" sound ([`crate::analog303`]) instead of the
     /// original's two, and its voice.
     pub analog: bool,
+    /// This fork: and with its click, the "Analog 303 Opti" sound.
+    pub opti: bool,
     pub voice: Box<Analog>,
 }
 
@@ -347,6 +349,7 @@ impl Tb303 {
             step_fx: step_fx::none(),
             fx_off: 0,
             analog: false,
+            opti: false,
             voice: Box::default(),
         }
     }
@@ -431,6 +434,7 @@ impl Tb303 {
             decay: k(DECAY),
             accent: k(ACCENT),
             square: self.live[WAVEFORM] != 0,
+            click: self.opti,
         }
     }
 
@@ -803,6 +807,10 @@ impl SongDevice for Tb303 {
             self.analog = on;
             self.voice.reset();
         }
+    }
+
+    fn set_opti(&mut self, on: bool) {
+        self.opti = on;
     }
 
     fn fork_param(&self, ctrl: u8) -> Option<u8> {

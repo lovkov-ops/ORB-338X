@@ -142,7 +142,7 @@ fn an_rbsx_keeps_the_generate_settings_and_its_song() {
     // File > New empties the menu again
     h2.app.new_now();
     h2.calls(1);
-    assert!(h2.app.gen_state().is_empty());
+    assert_eq!(h2.app.gen_state(), rbsx::GenState::new_song());
 }
 
 #[test]

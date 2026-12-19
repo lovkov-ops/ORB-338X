@@ -224,6 +224,8 @@ pub trait SongDevice: Send {
     /// Not a slot (this fork): the song plays the 303s' "Analog 303" sound
     /// ([`crate::analog303`]) instead of the sound-model byte's.
     fn set_analog(&mut self, _on: bool) {}
+    /// Not a slot (this fork): the "Analog 303" sound is the "Analog 303 Opti", with a click.
+    fn set_opti(&mut self, _on: bool) {}
     /// Slots 7 and 8, called once on every device by the song ctor (0x10011941, 0x10011985,
     /// slot 8 with tick 0) with the device's own track: the 303's set the track's quantisation
     /// and insert its initial events.
@@ -1420,6 +1422,8 @@ pub struct Frame {
     pub vintage: bool,
     /// This fork: the 303s play the "Analog 303" sound ([`Engine::set_analog`]).
     pub analog: bool,
+    /// This fork: and that sound is "Analog 303 Opti" ([`Engine::set_opti`]).
+    pub opti: bool,
     pub devices: Devices,
     /// `song+8`, run by every block.
     pub seq: Sequencer,
@@ -1576,6 +1580,7 @@ impl Frame {
             state: MixerState::default(),
             vintage: false,
             analog: false,
+            opti: false,
             devices,
             seq: Sequencer::default(),
             tables,
@@ -3373,6 +3378,13 @@ impl Engine {
     pub fn set_analog(&mut self, on: bool) {
         self.frame.analog = on;
         self.frame.devices.for_each(|d| d.set_analog(on));
+    }
+
+    /// This fork: the "Analog 303" sound, while it plays, is the "Analog 303 Opti": its notes
+    /// start with a click.
+    pub fn set_opti(&mut self, on: bool) {
+        self.frame.opti = on;
+        self.frame.devices.for_each(|d| d.set_opti(on));
     }
 
     /// Slot 11 of device `d` with controller `ctrl` (`sub_10012B40`): what a track event does.

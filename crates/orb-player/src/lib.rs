@@ -163,6 +163,8 @@ pub enum Command {
     /// This fork (not a message of the original): the 303s play the "Analog 303" sound
     /// ([`Engine::set_analog`]).
     Analog(bool),
+    /// This fork: that sound is the "Analog 303 Opti" ([`Engine::set_opti`]).
+    Opti(bool),
     /// A device controller as a track event sets it (slot 11; [`Engine::set_param`]); for the
     /// controllers it takes, the same store as the panel's messages ([`Command::DeviceParam`],
     /// [`Command::MixerGlobal`] ids 1 and 2, [`Command::MixerChannel`] fields 1..4). The pattern
@@ -436,6 +438,8 @@ pub struct Snapshot {
     pub vintage: bool,
     /// This fork: the "Analog 303" sound.
     pub analog: bool,
+    /// This fork: and that sound is the "Analog 303 Opti".
+    pub opti: bool,
     /// The mixer's live parameters (what the mixer update reads, automation included).
     pub mixer: MixerParams,
     /// The channel meter bytes (0..127) of the last mixer update.
@@ -802,6 +806,7 @@ impl Audio {
             Command::Shuffle(v) => self.target().set_shuffle(v),
             Command::Vintage(on) => self.target().set_vintage(on as u8),
             Command::Analog(on) => self.target().set_analog(on),
+            Command::Opti(on) => self.target().set_opti(on),
             Command::Param {
                 device,
                 ctrl,
@@ -1010,6 +1015,7 @@ impl Audio {
         s.shuffle = g.shuffle;
         s.vintage = f.vintage;
         s.analog = f.analog;
+        s.opti = f.opti;
         s.mixer = f.devices.mixer.live;
         for (m, ch) in s.channel_meters.iter_mut().zip(&f.state.channels) {
             *m = ch.meter;

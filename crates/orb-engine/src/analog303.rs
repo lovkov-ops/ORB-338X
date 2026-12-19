@@ -217,6 +217,15 @@ const PARAMS: P = P {
     meg_attack: 0.000_4,
 };
 
+/// The click of "Analog 303 Opti" ([`Knobs::click`]): what ABL3x's VCA CLICKS switch changes at
+/// the start of a note, the same at any knobs and accent. The VCA opens further by
+/// `CLICK * (1 - exp(-t / CLICK_RISE)) * exp(-(t / CLICK_FALL)^2)` (s) and passes `CLICK_THUMP`
+/// of itself.
+const CLICK: f64 = 0.6;
+const CLICK_RISE: f64 = 0.000_5;
+const CLICK_FALL: f64 = 0.003;
+const CLICK_THUMP: f64 = 0.016;
+
 /// The knobs as the model reads them, each 0..1 (the controller over 127).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Knobs {
@@ -226,6 +235,8 @@ pub struct Knobs {
     pub decay: f64,
     pub accent: f64,
     pub square: bool,
+    /// Not a knob: a note that is not slid into starts with a knock ("Analog 303 Opti").
+    pub click: bool,
 }
 
 /// A step as note-on gives it.
@@ -292,6 +303,8 @@ pub struct Analog {
     ring_pos: usize,
     /// The decimator's taps ([`fir`]).
     taps: [f64; TAPS],
+    /// Seconds since the last retrigger, for the click.
+    since: f64,
 }
 
 impl Default for Analog {
@@ -497,6 +510,7 @@ impl Analog {
             ring: [0.0; TAPS],
             ring_pos: 0,
             taps: fir(),
+            since: f64::INFINITY,
         }
     }
 
@@ -543,6 +557,7 @@ impl Analog {
                 };
             self.amp_end = -p.vca_floor * self.amp_peak;
             self.sliding = false;
+            self.since = 0.0;
             self.pitch = self.pitch_target;
             // how much of the accent's own envelope the note has
             let acc_env = if n.accent {
@@ -779,7 +794,15 @@ impl Analog {
             }
             self.bass_lp += (y - self.bass_lp) * bass_c;
             let y = y + (bass_gain - 1.0) * self.bass_lp;
-            let v = y * amp;
+            // past 5 times its fall nothing of the click is left
+            let click = if k.click && self.since < 5.0 * CLICK_FALL {
+                let x = self.since / CLICK_FALL;
+                CLICK * (1.0 - libm::exp(-self.since / CLICK_RISE)) * libm::exp(-x * x)
+            } else {
+                0.0
+            };
+            self.since += 1.0 / SR;
+            let v = y * (amp + click) + CLICK_THUMP * click;
             self.out_lp += (v - self.out_lp) * hp_out;
             let hp = v - self.out_lp;
             self.shelf_lp += (hp - self.shelf_lp) * shelf_c;
@@ -801,6 +824,7 @@ mod tests {
         decay: 0.5,
         accent: 1.0,
         square: false,
+        click: false,
     };
 
     fn note(accent: bool, rest: bool, slid_into: bool) -> Note {
@@ -931,6 +955,32 @@ mod tests {
             let late = peak(&out[48_000..]);
             assert!((720.0..1000.0).contains(&late), "{square} {late}");
         }
+    }
+
+    #[test]
+    fn the_click_is_at_a_notes_start_only_and_not_on_one_slid_into() {
+        let run = |click: bool| {
+            let k = Knobs { click, ..KNOBS };
+            let mut a = Analog::new();
+            a.note_on(note(false, false, false), &k);
+            let mut out = vec![0f32; 64 * 100];
+            for (i, b) in out.chunks_mut(64).enumerate() {
+                if i == 50 {
+                    a.note_on(note(false, false, true), &k);
+                }
+                a.process(b, &k, 0.0);
+            }
+            out
+        };
+        let (with, without) = (run(true), run(false));
+        let diff = |from: usize, to: usize| {
+            (from..to)
+                .map(|i| f64::from((with[i] - without[i]).abs()))
+                .fold(0.0, f64::max)
+        };
+        assert!(diff(0, 400) > 0.01, "{}", diff(0, 400));
+        // the output's high-pass settles after it
+        assert!(diff(1600, 6400) < 1e-4, "{}", diff(1600, 6400));
     }
 
     #[test]

@@ -76,6 +76,9 @@ enum Cmd {
         /// or Vintage).
         #[arg(long)]
         analog: bool,
+        /// As --analog, with the "Analog 303 Opti" sound: the notes start with a click.
+        #[arg(long)]
+        analog_opti: bool,
     },
     /// Play a song through the default audio output device with the real-time player, for
     /// listening (no UI): from its song position (or --bar) until the song stops (or Ctrl+C).
@@ -296,6 +299,7 @@ fn main() -> ExitCode {
             standard_kit,
             original: _,
             analog,
+            analog_opti,
         } => render(
             &input,
             &output,
@@ -307,7 +311,7 @@ fn main() -> ExitCode {
                 mod_dir,
                 standard_kit,
             },
-            analog,
+            (analog || analog_opti, analog_opti),
         ),
         Cmd::Play {
             input,
@@ -560,7 +564,7 @@ fn render(
     range: Option<&str>,
     idle_blocks: u32,
     mods: ModOpts,
-    analog: bool,
+    (analog, opti): (bool, bool),
 ) -> Result<(), Fail> {
     let format =
         Format::from_extension(output.extension().and_then(|e| e.to_str())).ok_or_else(|| {
@@ -589,6 +593,7 @@ fn render(
     let label = input.display().to_string();
     let mut r = Renderer::new(mods);
     r.analog = analog;
+    r.opti = opti;
     r.render_to_file(&label, &song, idle_blocks, format, quality, output)
 }
 
