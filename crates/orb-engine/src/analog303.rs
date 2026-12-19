@@ -62,24 +62,32 @@ const ENV_FLOOR_SQUARE: f64 = 1.4;
 const DEC_SQUARE: f64 = 0.75;
 /// The square's level at the output, by ear (dB).
 const SQUARE_TRIM_DB: f64 = -3.0;
-/// The level against ReBirth 2.0's, by the knobs: dB `a + b cutoff + c resonance + d env_mod +
-/// e (cutoff resonance)^2`, for the saw and for the square, so that the model sounds as loud
-/// (LUFS) as the 2.0 model on the same pattern; fitted (two rounds, the soft clip bends it) on
-/// 48 settings of each (`NEW 303`): the mean difference ~0 dB, single settings within ±2 dB;
-/// then 0.5 dB down, as the user's songs (high RESONANCE) came out 1 to 1.5 dB louder.
-const TRIM_SAW: [f64; 5] = [1.19, -0.77, 1.09, -1.75, -4.23];
-const TRIM_SQUARE: [f64; 5] = [-2.80, -2.84, 0.70, -0.62, 1.24];
+/// The level against ReBirth 2.0's, by the knobs: dB, the sum of these times [`trim_terms`], for
+/// the saw and for the square, so that the model sounds as loud (LUFS) as the 2.0 model on the
+/// same pattern. Fitted in two rounds on 120 settings of each, CUTOFF, RESONANCE and ENV MOD from
+/// 0 to full, rendered below the output's clip (`NEW 303`, `tools/level_grid.py`).
+const TRIM_SAW: [f64; 10] = [
+    -2.17, 5.00, 2.74, 1.75, -2.09, 1.79, -5.39, -1.42, -2.27, 1.18,
+];
+const TRIM_SQUARE: [f64; 10] = [
+    -3.37, 5.17, -7.25, 0.98, -2.71, 9.30, -10.17, -0.39, -1.21, 6.60,
+];
+
+fn trim_terms(k: &Knobs) -> [f64; 10] {
+    let (c, r, e) = (k.cutoff, k.resonance, k.env_mod);
+    let cr = c * r;
+    [1.0, c, r, e, c * c, r * r, cr, c * e, r * e, cr * cr]
+}
 
 fn level_trim_db(k: &Knobs) -> f64 {
     let t = if k.square { &TRIM_SQUARE } else { &TRIM_SAW };
-    let cr = k.cutoff * k.resonance;
-    t[0] + t[1] * k.cutoff + t[2] * k.resonance + t[3] * k.env_mod + t[4] * cr * cr
+    trim_terms(k).iter().zip(t).map(|(x, t)| x * t).sum()
 }
 
 /// The treble, by ear: a first-order high shelf at the output (its corner in Hz and its gain in
 /// dB) for the saw and for the square; with [`CUT_SHIFT_SAW`] and [`CUT_SHIFT_SQUARE`] neither
 /// needs one (0 dB), kept to try by ear.
-const SHELF_SAW: (f64, f64) = (2500.0, 0.0);
+const SHELF_SAW: (f64, f64) = (2500.0, -2.5);
 const SHELF_SQUARE: (f64, f64) = (1500.0, 0.0);
 
 /// The model's numbers (`proto/params.json` of `NEW 303`, the third fitting round), then by
@@ -582,7 +590,7 @@ impl Analog {
         let hp_out = 1.0 - decay_coef(1.0 / (two_pi * p.out_hp), SR);
         let (shelf_f, shelf_db) = if k.square { SHELF_SQUARE } else { SHELF_SAW };
         let shelf_c = 1.0 - decay_coef(1.0 / (two_pi * shelf_f), SR);
-        let shelf_g = libm::pow(10.0, shelf_db / 20.0) - 1.0;
+        let shelf_g = libm::pow(10.0, shelf_db * k.cutoff * k.cutoff / 20.0) - 1.0;
         let level = LEVEL
             * if k.square {
                 libm::pow(10.0, SQUARE_TRIM_DB / 20.0)
