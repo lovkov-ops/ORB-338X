@@ -444,12 +444,34 @@ fn choose(device: &cpal::Device) -> Result<(StreamConfig, SampleFormat), Error> 
     };
     if let Some(r) = ranges.iter().max_by_key(|r| score(r)) {
         let c = r.with_sample_rate(RATE);
-        return Ok((c.config(), c.sample_format()));
+        return Ok((with_buffer(c.config(), c.buffer_size()), c.sample_format()));
     }
     let c = device
         .default_output_config()
         .map_err(|e| err("the default output configuration", e))?;
-    Ok((c.config(), c.sample_format()))
+    Ok((with_buffer(c.config(), c.buffer_size()), c.sample_format()))
+}
+
+/// This fork: the device's buffer is one engine call ([`crate::CALL_FRAMES`]) where the device
+/// takes it. With the system's default (512 frames on a Mac) every other callback has to render
+/// a whole 1024-frame call in half its time, which a heavy song
+/// does not always finish: the sound crackles. The latency grows by the difference (about 12 ms
+/// at 512). The browser keeps its own buffer.
+fn with_buffer(mut config: StreamConfig, sizes: &cpal::SupportedBufferSize) -> StreamConfig {
+    config.buffer_size = call_buffer(sizes);
+    config
+}
+
+fn call_buffer(sizes: &cpal::SupportedBufferSize) -> cpal::BufferSize {
+    let frames = crate::CALL_FRAMES as u32;
+    match sizes {
+        cpal::SupportedBufferSize::Range { min, max }
+            if !cfg!(target_arch = "wasm32") && (*min..=*max).contains(&frames) =>
+        {
+            cpal::BufferSize::Fixed(frames)
+        }
+        _ => cpal::BufferSize::Default,
+    }
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
@@ -516,6 +538,25 @@ pub fn start(audio: Audio) -> Result<Stream, Error> {
         resampled,
         health,
     })
+}
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::*;
+
+    #[test]
+    fn the_device_buffer_is_one_engine_call_where_the_device_takes_it() {
+        use cpal::{BufferSize, SupportedBufferSize};
+        // a Mac's built-in output
+        let mac = SupportedBufferSize::Range { min: 14, max: 4096 };
+        assert_eq!(call_buffer(&mac), BufferSize::Fixed(1024));
+        let small = SupportedBufferSize::Range { min: 64, max: 512 };
+        assert_eq!(call_buffer(&small), BufferSize::Default);
+        assert_eq!(
+            call_buffer(&SupportedBufferSize::Unknown),
+            BufferSize::Default
+        );
+    }
 }
 
 #[cfg(test)]
