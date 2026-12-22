@@ -20,7 +20,7 @@ const CONTENT_W: f32 = 470.0;
 /// The width of the label column of the collection lines (the links start at TEXT_X + this).
 const LABEL_W: f32 = 120.0;
 /// The lines under the wordmark at 22 pt from y 104 (this fork's order): the fork's credit,
-/// the four `LINKS`, the version.
+/// the GUI's, the four `LINKS`, the version.
 const CONTENT_H: f32 = 266.0;
 const TEXT_X: f32 = 18.0;
 
@@ -52,8 +52,8 @@ pub const COLLECTIONS: [(&str, &str); 2] = [
     ("Mod collection:", MODS_URL),
 ];
 /// The link lines under the fork's credit, in order, as (label, link text, url): the download
-/// of this fork's latest release (its long address shown as words), the original creator, the
-/// collections.
+/// of this fork's latest release (its long address shown as words), the original creator,
+/// the collections.
 pub const LINKS: [(&str, &str, &str); 4] = [
     ("Download:", "ORB-338X latest release", DOWNLOAD_URL),
     ("Original creator:", CREATOR_URL, CREATOR_URL),

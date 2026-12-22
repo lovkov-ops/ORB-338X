@@ -81,6 +81,7 @@ impl Default for Document {
 /// the same path as for 4.x songs, as the original's save writes the engine's lists.
 pub fn source_of_1x(engine: &EngineSong, song: &rbs::rb1x::Song1x) -> rbs::Song {
     let mut s = rbs::Song::empty();
+    s.glob.vintage = engine.globals.vintage;
     s.glob.mod_name = engine.mod_name.clone();
     // the import copies the song information into the document's USRI fields (`sub_430BA0`,
     // 0x431039..0x431078), so a save writes it (docs/song_load.md 12.6)
@@ -212,7 +213,10 @@ pub fn compose(base: &rbs::Song, panel: &Panel, link: &Link, mod_name: &str) -> 
     g.loop_end = t.loop_end as u32;
     g.shuffle = panel.value("transport.shuffle").unwrap_or(g.shuffle);
     g.mod_name = mod_name.into();
-    g.vintage = panel.vintage as u8;
+    // this fork plays one of the original's two 303 sounds; the file keeps which it asks for
+    if let Some(e) = &engine {
+        g.vintage = e.globals.vintage;
+    }
 
     // In song mode the original's save writes the devices' pattern-mode copies, not the live
     // values the tracks and the panel set (docs/song_load.md 4.11): those are the engine's

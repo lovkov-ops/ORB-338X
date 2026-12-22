@@ -1,4 +1,4 @@
-//! The menu (task-047): load, save and export the song, choose its mod, the Vintage sound flag
+//! The menu (task-047): load, save and export the song, choose its mod, the 303s' sound
 //! and the keyboard mode, with the unsaved-changes prompt. Nothing else of the original's menu.
 //!
 //! What each item does (docs/ui_spec.md section 18):
@@ -15,10 +15,10 @@
 //!   ([`crate::settings::Settings::startup_sound`]) the new mod's startup sound plays, as it does
 //!   when a song is opened and at the start ([`App::start`]), but only when the kit changes
 //!   (task-099). "Demo Song" opens the `Demo.rbs` of the current mod as an unsaved song (task-094).
-//! - **Options**: the 303s' sound, one of four (this fork): ReBirth 2.0, Vintage ReBirth Synth
-//!   Sound (GLOB byte 482; Edit menu item 323 of the original) Analog 303
-//!   ([`orb_engine::analog303`], kept by an `.rbsx`) or Analog 303 Opti, a new song's; and the
-//!   keyboard mode (Ctrl/Cmd+F, Ctrl/Cmd+G; docs/ui_spec.md section 10).
+//! - **Options**: the 303s' sound, one of three (this fork): ReBirth 2.0, Analog 303
+//!   ([`orb_engine::analog303`], a new song's) or Ladder 303 ([`orb_engine::ladder303`]), the last
+//!   two kept by an `.rbsx`; and the keyboard mode (Ctrl/Cmd+F, Ctrl/Cmd+G; docs/ui_spec.md section
+//!   10).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -121,7 +121,7 @@ pub enum Cmd {
     RefreshMods,
     /// "Info" of the Mods menu: the current mod's splash and details (task-106).
     ModInfo,
-    /// The Options menu's sound of the 303s (this fork: four in place of the Vintage flag).
+    /// The Options menu's sound of the 303s (this fork).
     SetSound(crate::model::Sound),
     /// "Play Mod Startup Sound" of the Options menu (the original's Edit > Preferences).
     ToggleStartupSound,
@@ -913,12 +913,12 @@ impl App {
         };
         let out = path.to_path_buf();
         let label = self.doc.name();
-        let (analog, opti) = (self.panel.analog, self.panel.opti);
+        let (analog, ladder) = (self.panel.analog, self.panel.ladder);
         let (tx, rx) = std::sync::mpsc::channel();
         let job = move || {
             let mut r = Renderer::new(mods);
             r.analog = analog;
-            r.opti = opti;
+            r.ladder = ladder;
             let result = r
                 .render_to_file(
                     &label,
@@ -1589,9 +1589,8 @@ impl App {
                             let now = self.panel.sound();
                             for (s, text) in [
                                 (Sound::Rebirth, "ReBirth 2.0 Synth Sound"),
-                                (Sound::Vintage, "Vintage ReBirth Synth Sound"),
                                 (Sound::Analog, "Analog 303 Synth Sound"),
-                                (Sound::Opti, "Analog 303 Opti Synth Sound"),
+                                (Sound::Ladder, "Ladder 303 Synth Sound"),
                             ] {
                                 if style::menu_check(ui, now == s, true, text).clicked() {
                                     cmd = Some(Cmd::SetSound(s));

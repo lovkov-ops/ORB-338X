@@ -110,7 +110,6 @@ fn constants_decode() {
     assert_eq!(CLAMP_HI, 32767.0);
     assert_eq!(CLAMP_LO, -32768.0);
     assert_eq!(METER_DECAY, 0.92f32);
-    assert_eq!(VINTAGE_OFFSET, 1e-6f32 as f64);
 }
 
 #[test]
@@ -383,17 +382,6 @@ fn pan_law_and_sends() {
     assert_eq!(c[3].target_l, (g + t[68] as f64) as f32);
     assert_eq!(c[3].target_r, (g + t[100] as f64) as f32);
     assert_eq!(e.frame.state.master_target, (2.0 + g) as f32);
-
-    // Vintage: (PAN.L + PAN.R) * T[send] * 0.5 + 1e-6
-    e.frame.vintage = true;
-    e.frame.mixer_update();
-    let c = &e.frame.state.channels;
-    assert_eq!(c[0].send, (1.0 * 0.5 + g) as f32);
-    assert_eq!(
-        c[1].send,
-        ((t[3] as f64 + 1.0) * t[64] as f64 * 0.5 + g) as f32
-    );
-    assert_eq!(c[3].send, GUARD);
 }
 
 #[test]
@@ -860,11 +848,6 @@ fn the_live_message_entry_points() {
     assert_eq!(e.frame.devices.mixer.live.channels[0].pan, 5);
     e.set_param(song::Device::Delay, 3, 99);
     assert_eq!(e.frame.devices.delay.live()[3], 99);
-    // msg 35 id 21
-    e.set_vintage(1);
-    assert!(e.frame.vintage && e.frame.seq.globals.vintage == 1);
-    e.set_vintage(0);
-    assert!(!e.frame.vintage);
     // the msg 35 setters
     e.set_tempo(99_000);
     e.set_shuffle(7);

@@ -62,8 +62,8 @@ const OWN_SUB: u8 = 250;
 
 /// This fork: the msg 35 id of the "Analog 303" sound (not a message of the original).
 const ANALOG: u8 = 30;
-/// And of its being the "Analog 303 Opti".
-const OPTI: u8 = 31;
+/// And of its being the "Ladder 303".
+const LADDER: u8 = 31;
 
 /// What the original's panel sends: a song message of the exe's `sub_423C98` family, without the
 /// song and slot bytes.
@@ -71,9 +71,8 @@ const OPTI: u8 = 31;
 pub enum Msg {
     /// Song msg 35 `{id, v}` (`docs/song_load.md` section 3): 0 song mode, 1 play, 2 record,
     /// 3 loop, 4 tempo (BPM * 1000), 8 locate (ticks), 12 loop start, 16 loop end, 20 shuffle,
-    /// 21 the Vintage sound model (the Edit menu's item 323, handler 0x42C32E). This fork: 9
-    /// where the arranger's song starts (ticks), 30 the "Analog 303" sound, 31 that it
-    /// is the "Analog 303 Opti".
+    /// 21 the original's second sound model (not sent). This fork: 9 where the arranger's song
+    /// starts (ticks), 30 the "Analog 303" sound, 31 that it is the "Ladder 303".
     Global { id: u8, value: u32 },
     /// Song msg 41 `[device, sub, data...]`.
     Device { dev: u8, sub: u8, data: Vec<u8> },
@@ -990,7 +989,6 @@ impl Link {
         t.loop_start = g.loop_start as i32;
         t.loop_end = g.loop_end as i32;
         panel.adopt("transport.shuffle", g.shuffle as i32);
-        panel.vintage = g.is_vintage();
         let payloads: Vec<Vec<u8>> = Device::ALL
             .iter()
             .map(|&d| song.device_payload(d))
@@ -1365,9 +1363,8 @@ impl Link {
             "transport.loop_start" => return global(12),
             "transport.loop_end" => return global(16),
             "transport.shuffle" => return global(20),
-            "song.vintage" => return global(21),
             "song.analog" => return global(ANALOG),
-            "song.opti" => return global(OPTI),
+            "song.ladder" => return global(LADDER),
             _ => {}
         }
         // this fork: the COMP face of the channel the song's compressor is on sets that one
@@ -1440,9 +1437,8 @@ impl Link {
                 12 => Command::LoopStart(*value),
                 16 => Command::LoopEnd(*value),
                 20 => Command::Shuffle(*value as u8),
-                21 => Command::Vintage(*value != 0),
                 &ANALOG => Command::Analog(*value != 0),
-                &OPTI => Command::Opti(*value != 0),
+                &LADDER => Command::Ladder(*value != 0),
                 _ => return None,
             }),
             Msg::Device { dev, sub, data } => {
@@ -1637,11 +1633,11 @@ impl Link {
     /// GLTCH `i`'s settings and steps as a song keeps them (its `.rbsx` part), to the newest
     /// song: the settings' values, live and the pattern-mode copy, and its steps. Their song-mode
     /// events go with [`Link::send_fork_track`].
-    /// This fork: the "Analog 303" sound, and whether it is the Opti, as a song kept it (no edit
-    /// of the song).
-    pub fn send_analog(&mut self, on: bool, opti: bool) {
+    /// This fork: the "Analog 303" sound, and whether it is the Ladder 303, as a
+    /// song kept it (no edit of the song).
+    pub fn send_analog(&mut self, on: bool, ladder: bool) {
         self.backlog.push_back(Command::Analog(on));
-        self.backlog.push_back(Command::Opti(opti));
+        self.backlog.push_back(Command::Ladder(ladder));
         self.flush();
     }
 
@@ -2040,9 +2036,8 @@ impl Link {
         // record: the engine's byte (the song end turns it off, 0x1001F48C)
         t.recording = s.recording && t.song_mode;
         panel.adopt("transport.shuffle", s.shuffle as i32);
-        panel.vintage = s.vintage;
         panel.analog = s.analog;
-        panel.opti = s.opti;
+        panel.ladder = s.ladder;
         self.saved = s.song_mode.then_some(SavedBlocks {
             blocks: s.saved,
             mixer: s.saved_mixer,

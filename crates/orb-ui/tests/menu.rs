@@ -23,6 +23,7 @@ use orb_ui::layout::{self, PANEL_H, PANEL_W};
 use orb_ui::link::{self, Link};
 use orb_ui::menu::{Answer, Cmd, MENU_H};
 use orb_ui::model::{Panel, Sound};
+use orb_ui::rbsx::GenState;
 use orb_ui::session;
 
 fn root() -> PathBuf {
@@ -658,39 +659,42 @@ fn an_edit_of_each_kind_is_saved() {
 }
 
 #[test]
-fn the_vintage_flag_toggles_the_sound_model_and_is_saved() {
-    let src = root().join("tests/songs/diag/songs/303_saw_lowcut.rbs");
+fn a_song_of_the_originals_second_sound_plays_rebirth_2_and_keeps_its_byte() {
+    // the program leaves that sound out; an .rbs saved again still says it to the original
+    let src = root().join("tests/songs/diag/songs/303_vintage_saw.rbs");
+    assert_eq!(read_rbs(&src).glob.vintage, 1);
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::new();
     h.open(&src);
-    assert!(!h.app.panel.vintage);
-    assert!(!h.audio.current_mut().frame.vintage);
-
-    h.app.command(Cmd::SetSound(Sound::Vintage));
-    h.frame(vec![]);
-    h.calls(2);
-    assert!(h.app.panel.vintage);
-    assert!(
-        h.audio.current_mut().frame.vintage,
-        "the engine's sound model"
-    );
-    assert!(h.app.doc.modified);
-    let out = dir.path().join("vintage.rbs");
+    assert_eq!(h.app.panel.sound(), Sound::Rebirth);
+    let out = dir.path().join("again.rbs");
     h.app.save_to(&out);
     assert_eq!(read_rbs(&out).glob.vintage, 1);
+}
 
-    // it opens vintage, and toggles back
-    let mut h2 = Harness::new();
-    h2.open(&out);
-    assert!(h2.app.panel.vintage);
-    assert!(h2.audio.current_mut().frame.vintage);
-    h2.app.command(Cmd::SetSound(Sound::Rebirth));
-    h2.frame(vec![]);
-    h2.calls(2);
-    assert!(!h2.audio.current_mut().frame.vintage);
-    let back = dir.path().join("back.rbs");
-    h2.app.save_to(&back);
-    assert_eq!(read_rbs(&back).glob.vintage, 0);
+#[test]
+fn a_song_of_an_earlier_version_plays_the_sound_that_replaced_its_own() {
+    let read = |keys: &str| {
+        let text = |ladder: &str| {
+            let body = String::from_utf8(orb_ui::rbsx::encode(&GenState {
+                analog: true,
+                ..GenState::default()
+            }))
+            .unwrap();
+            assert!(body.contains("song.ladder=0"));
+            body.replace("song.ladder=0", ladder)
+        };
+        let st = orb_ui::rbsx::decode(text(keys).as_bytes()).unwrap();
+        (st.analog, st.ladder)
+    };
+    let old = |opti: u8, circuit: u8, lite: u8| {
+        format!("song.analog_opti={opti}\nsong.analog_circuit={circuit}\nsong.circuit_lite={lite}")
+    };
+    assert_eq!(read(&old(0, 0, 0)), (true, false));
+    assert_eq!(read(&old(1, 0, 0)), (true, false));
+    assert_eq!(read(&old(0, 1, 0)), (true, true));
+    assert_eq!(read(&old(0, 1, 1)), (true, true));
+    assert_eq!(read("song.ladder=1"), (true, true));
 }
 
 #[test]
@@ -705,21 +709,21 @@ fn the_app_starts_on_the_start_song_and_file_new_is_empty() {
     h.app.start_default();
     h.frame(vec![]);
     h.calls(2);
-    // START.rbsx: Untitled (Save goes to Save As), not modified, on the Analog 303 Opti
+    // START.rbsx: Untitled (Save goes to Save As), not modified, on the Analog 303
     assert!(h.app.doc.path.is_none());
     assert!(!h.app.doc.modified, "the start is no edit");
-    assert_eq!(h.app.panel.sound(), Sound::Opti);
+    assert_eq!(h.app.panel.sound(), Sound::Analog);
     let f = &h.audio.current_mut().frame;
-    assert!(f.analog && f.opti);
+    assert!(f.analog && !f.ladder);
     assert_eq!(h.app.doc.source.glob.tempo, 120_000);
     // File > New: the empty song, on the same sound
     h.app.command(Cmd::SetSound(Sound::Rebirth));
     h.app.new_now();
     h.frame(vec![]);
     h.calls(2);
-    assert_eq!(h.app.panel.sound(), Sound::Opti);
+    assert_eq!(h.app.panel.sound(), Sound::Analog);
     let f = &h.audio.current_mut().frame;
-    assert!(f.analog && f.opti);
+    assert!(f.analog && !f.ladder);
     assert!(!h.app.doc.modified, "a new song is no edit");
     // Options > "Load DEMO Pattern at Startup" off: the start is the empty song
     let mut e = Harness::new();
@@ -728,7 +732,7 @@ fn the_app_starts_on_the_start_song_and_file_new_is_empty() {
     e.app.start_default();
     e.frame(vec![]);
     e.calls(2);
-    assert_eq!(e.app.panel.sound(), Sound::Opti);
+    assert_eq!(e.app.panel.sound(), Sound::Analog);
     assert_eq!(e.app.doc.source.glob.tempo, rbs::Song::empty().glob.tempo);
 }
 
@@ -740,15 +744,12 @@ fn the_analog_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
     h.open(&src);
     assert_eq!(h.app.panel.sound(), Sound::Rebirth);
 
-    // from Vintage to Analog 303: the sound-model byte goes back to ReBirth 2.0
-    h.app.command(Cmd::SetSound(Sound::Vintage));
     h.app.command(Cmd::SetSound(Sound::Analog));
     h.frame(vec![]);
     h.calls(2);
     assert_eq!(h.app.panel.sound(), Sound::Analog);
     let f = &h.audio.current_mut().frame;
     assert!(f.analog, "the engine plays the Analog 303");
-    assert!(!f.vintage);
     assert!(h.app.doc.modified);
 
     // an .rbsx keeps it
@@ -775,7 +776,7 @@ fn the_analog_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
 }
 
 #[test]
-fn the_analog_opti_sound_is_chosen_kept_undone_and_exported() {
+fn the_ladder_303_sound_is_chosen_kept_undone_and_exported() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::with_menu();
     h.open(&root().join("tests/songs/diag/songs/303_saw_lowcut.rbs"));
@@ -794,31 +795,32 @@ fn the_analog_opti_sound_is_chosen_kept_undone_and_exported() {
     let rebirth = export(&mut h, "rebirth.wav");
     h.option("Analog 303 Synth Sound");
     assert_eq!(h.app.panel.sound(), Sound::Analog);
-    assert!(!h.audio.current_mut().frame.opti);
+    assert!(!h.audio.current_mut().frame.ladder);
     let analog = export(&mut h, "analog.wav");
     assert!(analog != rebirth, "an export plays the Analog 303");
-    h.option("Analog 303 Opti Synth Sound");
-    assert_eq!(h.app.panel.sound(), Sound::Opti);
+    h.option("Ladder 303 Synth Sound");
+    assert_eq!(h.app.panel.sound(), Sound::Ladder);
     let f = &h.audio.current_mut().frame;
-    assert!(f.analog && f.opti);
-    assert!(export(&mut h, "opti.wav") != analog, "and the Opti");
+    assert!(f.analog && f.ladder);
+    let ladder = export(&mut h, "ladder.wav");
+    assert!(ladder != analog, "an export plays the Ladder 303");
 
     // an .rbsx keeps it
-    let x = dir.path().join("opti.rbsx");
+    let x = dir.path().join("ladder.rbsx");
     h.app.save_to(&x);
     let mut h2 = Harness::new();
     h2.open(&x);
     h2.frame(vec![]);
     h2.calls(2);
-    assert_eq!(h2.app.panel.sound(), Sound::Opti);
-    assert!(h2.audio.current_mut().frame.opti);
+    assert_eq!(h2.app.panel.sound(), Sound::Ladder);
+    assert!(h2.audio.current_mut().frame.ladder);
     assert!(!h2.app.doc.modified, "opening is no edit");
 
     h.app.undo();
     h.frame(vec![]);
     h.calls(2);
     assert_eq!(h.app.panel.sound(), Sound::Analog);
-    assert!(!h.audio.current_mut().frame.opti);
+    assert!(!h.audio.current_mut().frame.ladder);
 }
 
 #[test]
@@ -1897,10 +1899,10 @@ fn file_new_gives_the_state_of_a_fresh_start() {
 
     // a fresh start without a song argument
     let mut start = Harness::new();
-    // but for a new song's sound, the Analog 303 Opti
-    (start.app.panel.analog, start.app.panel.opti) = (true, true);
+    // but for a new song's sound, the Analog 303
+    start.app.panel.analog = true;
     let untouched = state(&start);
-    (start.app.panel.analog, start.app.panel.opti) = (false, false);
+    start.app.panel.analog = false;
     start.app.start(None);
     start.calls(4);
     assert_eq!(
@@ -2395,6 +2397,15 @@ fn the_about_window_opens_centered_and_closes() {
     assert!(
         shapes.contains(text) && shapes.contains(who),
         "the GUI's credit is drawn"
+    );
+    assert_eq!(
+        orb_ui::about::LINKS.map(|l| l.0),
+        [
+            "Download:",
+            "Original creator:",
+            "Song collection:",
+            "Mod collection:"
+        ]
     );
     for (label, text, _) in orb_ui::about::LINKS {
         assert!(shapes.contains(label), "{label} is drawn");

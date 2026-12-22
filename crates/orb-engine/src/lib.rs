@@ -28,6 +28,7 @@ pub mod drums;
 pub mod eq;
 pub mod frame;
 pub mod glitch;
+pub mod ladder303;
 pub mod limiter;
 pub mod load;
 pub mod modfx;

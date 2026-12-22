@@ -107,7 +107,7 @@ pub fn render_drum(
 }
 
 /// Renders 303 `synth`'s `step` as the first step of its pattern `pattern` of `song`, the other
-/// channels muted, with the "Analog 303" sound or its Opti when the song has it: mono int16
+/// channels muted, with the "Analog 303" or the "Ladder 303" sound when the song has it: mono int16
 /// (left and right averaged), [`FRAMES`] long. None when the engine
 /// refuses the song.
 pub fn render_note(
@@ -116,7 +116,7 @@ pub fn render_note(
     synth: usize,
     pattern: u8,
     step: Step303,
-    (analog, opti): (bool, bool),
+    (analog, ladder): (bool, bool),
 ) -> Option<Vec<i16>> {
     // a 303 plays no drum sample: the engine's silent placeholders are enough
     let mut engine = Engine::new(tables, Devices::implemented(None));
@@ -127,7 +127,7 @@ pub fn render_note(
     engine.stop();
     engine.set_song_mode(0);
     engine.set_analog(analog);
-    engine.set_opti(opti);
+    engine.set_ladder(ladder);
     // a song file may hold a selection past 31 (the panel and the player keep 31): the
     // other rows tick too, and their arrays have 32 patterns
     for d in [
@@ -260,7 +260,7 @@ impl App {
                 synth,
                 pattern,
                 note,
-                (self.panel.analog, self.panel.opti),
+                (self.panel.analog, self.panel.ladder),
             ),
             &mut self.link,
         ) {
@@ -850,10 +850,12 @@ mod tests {
         };
         for synth in 0..2 {
             let play = |sound| render_note(tables.clone(), &song, synth, 0, note, sound).unwrap();
-            let (rebirth, analog, opti) = (play(REBIRTH), play((true, false)), play((true, true)));
+            let (rebirth, analog, ladder) =
+                (play(REBIRTH), play((true, false)), play((true, true)));
             assert!(peak(&analog) > 1000, "{}", peak(&analog));
+            assert!(peak(&ladder) > 1000, "{}", peak(&ladder));
             assert_ne!(rebirth, analog);
-            assert_ne!(analog, opti);
+            assert_ne!(analog, ladder);
         }
     }
 

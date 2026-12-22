@@ -57,8 +57,8 @@ pub struct GenState {
     pub generated: [bool; 2],
     /// The 303s play the "Analog 303" sound (this fork; the RBS part then says ReBirth 2.0).
     pub analog: bool,
-    /// And that sound is the "Analog 303 Opti" (an older version plays the plain one).
-    pub opti: bool,
+    /// And that sound is the "Ladder 303" (an older version plays the Analog 303).
+    pub ladder: bool,
     /// The mixer channels' SOLO and MUTE buttons (this fork; the RBS part keeps only whether a
     /// channel plays).
     pub mix_solo: [bool; 4],
@@ -207,11 +207,10 @@ impl Default for LfoState {
 }
 
 impl GenState {
-    /// A new song's: the 303s play the "Analog 303 Opti" sound.
+    /// A new song's: the 303s play the "Analog 303" sound.
     pub fn new_song() -> Self {
         Self {
             analog: true,
-            opti: true,
             ..Self::default()
         }
     }
@@ -241,7 +240,7 @@ fn op_name(op: Op) -> &'static str {
 pub fn encode(state: &GenState) -> Vec<u8> {
     let mut lines = vec![HEADER.to_string()];
     lines.push(format!("song.analog={}", state.analog as u8));
-    lines.push(format!("song.analog_opti={}", state.opti as u8));
+    lines.push(format!("song.ladder={}", state.ladder as u8));
     for synth in 0..2 {
         let c = state.scale_keys.get(synth);
         let n = synth + 1;
@@ -492,7 +491,11 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
     let mut state = GenState {
         comp_in_slots: version < 2,
         analog: get("song.analog") == Some("1"),
-        opti: get("song.analog_opti") == Some("1"),
+        // a song of an earlier version with one of the two sounds this one replaced plays it;
+        // one with the Analog 303's variant plays the Analog 303
+        ladder: ["song.ladder", "song.analog_circuit"]
+            .map(get)
+            .contains(&Some("1")),
         ..Default::default()
     };
     // BAZE 1 first: BAZE 2 is checked against it
@@ -916,7 +919,7 @@ impl App {
             done: self.op_done,
             generated: self.generated,
             analog: self.panel.analog,
-            opti: self.panel.opti,
+            ladder: self.panel.ladder,
             mix_solo: self.panel.solo,
             mix_mute: self.panel.mute,
             lfo,
@@ -1037,9 +1040,9 @@ impl App {
         // this fork: the "Analog 303" sound as the song kept it (an .rbs: its own sound); not
         // an edit, so it goes to the player without the panel's events
         self.panel.analog = state.analog;
-        self.panel.opti = state.opti;
+        self.panel.ladder = state.ladder;
         if let Some(link) = &mut self.link {
-            link.send_analog(state.analog, state.opti);
+            link.send_analog(state.analog, state.ladder);
         }
         // SOLO and MUTE as the song kept them; a song without them (an .rbs, an older .rbsx):
         // MUTE on where the channel does not play
@@ -1225,7 +1228,7 @@ mod tests {
         st.done[Op::Random as usize][0] = true;
         st.generated[0] = true;
         st.analog = true;
-        st.opti = true;
+        st.ladder = true;
         st.mix_solo[1] = true;
         st.mix_mute[3] = true;
         st.drum_solo[0][2] = true;

@@ -158,13 +158,11 @@ pub enum Command {
     Tempo(u32),
     /// Song msg 35 `{20,v}`.
     Shuffle(u8),
-    /// Song msg 35 `{21,v}`: the Vintage sound model.
-    Vintage(bool),
     /// This fork (not a message of the original): the 303s play the "Analog 303" sound
     /// ([`Engine::set_analog`]).
     Analog(bool),
-    /// This fork: that sound is the "Analog 303 Opti" ([`Engine::set_opti`]).
-    Opti(bool),
+    /// This fork: that sound is the "Ladder 303" ([`Engine::set_ladder`]).
+    Ladder(bool),
     /// A device controller as a track event sets it (slot 11; [`Engine::set_param`]); for the
     /// controllers it takes, the same store as the panel's messages ([`Command::DeviceParam`],
     /// [`Command::MixerGlobal`] ids 1 and 2, [`Command::MixerChannel`] fields 1..4). The pattern
@@ -435,11 +433,10 @@ pub struct Snapshot {
     /// BPM*1000.
     pub tempo: u32,
     pub shuffle: u8,
-    pub vintage: bool,
     /// This fork: the "Analog 303" sound.
     pub analog: bool,
-    /// This fork: and that sound is the "Analog 303 Opti".
-    pub opti: bool,
+    /// This fork: and that sound is the "Ladder 303".
+    pub ladder: bool,
     /// The mixer's live parameters (what the mixer update reads, automation included).
     pub mixer: MixerParams,
     /// The channel meter bytes (0..127) of the last mixer update.
@@ -804,9 +801,8 @@ impl Audio {
             Command::LoopEnd(t) => self.target().set_loop_end(t),
             Command::Tempo(t) => self.target().set_tempo(t),
             Command::Shuffle(v) => self.target().set_shuffle(v),
-            Command::Vintage(on) => self.target().set_vintage(on as u8),
             Command::Analog(on) => self.target().set_analog(on),
-            Command::Opti(on) => self.target().set_opti(on),
+            Command::Ladder(on) => self.target().set_ladder(on),
             Command::Param {
                 device,
                 ctrl,
@@ -1013,9 +1009,8 @@ impl Audio {
         s.loop_end = g.loop_end;
         s.tempo = g.tempo;
         s.shuffle = g.shuffle;
-        s.vintage = f.vintage;
         s.analog = f.analog;
-        s.opti = f.opti;
+        s.ladder = f.ladder;
         s.mixer = f.devices.mixer.live;
         for (m, ch) in s.channel_meters.iter_mut().zip(&f.state.channels) {
             *m = ch.meter;

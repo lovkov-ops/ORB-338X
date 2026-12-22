@@ -19,7 +19,7 @@
 //! With a song it opens that song, with the mod it names (looked up in the Mods folder of the
 //! settings, `ORB_MOD_DIR`, or the default places of `orb render`); without one the panel starts on
 //! a new empty song. The menu bar (task-047, docs/ui_spec.md section 18) opens, saves and exports
-//! songs, chooses the mod and sets the Vintage flag and the keyboard mode. The drum machines play
+//! songs, chooses the mod and sets the 303s' sound and the keyboard mode. The drum machines play
 //! the built-in kit "Standard ReBirth", the standard mod orb embeds (`assets/Standard.rbm`), or
 //! the song's mod laid over it. `--demo`
 //! starts the panel in a lively state with no player (a picture). The window starts maximized;

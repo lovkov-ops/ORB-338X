@@ -1041,7 +1041,7 @@ the window, `App::menu`; the headless panel tests run without it) and the comman
 | Mods | Refresh List | reads the Mods folder again (the list cache, below; task-101); directly after "Choose file..." with a separator after it, so the two form one group (task-118); the status line then says "Mod list refreshed: N mods in <folder> (+a, -b)" (what changed against the previous list, by file), a read error of the folder goes to the error message box (section 18.0) |
 | Mods | Demo Song | opens the `Demo.rbs` of the current song's mod (below); enabled only when that mod file has one, so never for "Standard ReBirth" (task-094) |
 | Mods | Info... | a centered, closable window (Escape closes it) with the splash of the kit that plays at its 2000-era physical size, the mod's INFO facts and the file's (task-106; below) |
-| Options | Vintage ReBirth Synth Sound | the song's sound model (the original has it in the Edit menu) |
+| Options | ReBirth 2.0, Analog 303, Ladder 303 Synth Sound | the 303s' sound (this fork; the original's Edit > Vintage ReBirth Synth Sound is left out) |
 | Options | Play Mod Startup Sound | `Settings::startup_sound`, saved to the settings file at once (a save error goes to the error message box); the original has it in Edit > Preferences (task-086, task-089); the logo click plays the sound whatever it is |
 | Options | Program Synth (Ctrl+F, Cmd+F on macOS), Select Patterns (Ctrl+G, Cmd+G) | `App::key_mode` (section 10, task-070) |
 | Help | Keyboard Shortcuts... | a centered, closable, scrollable window (Escape closes it) that lists every key orb-ui handles by group (menu shortcuts with Cmd on macOS, always-active keys, mode-dependent transport keys, Program Synth with a 303 or a drum machine focused, Select Patterns, windows and the browser); it names the current keyboard mode and marks its groups (task-105; below) |
@@ -1460,7 +1460,7 @@ mod's sound, mixed as the player mixes it, none with the preference off) and
   original's UI neither stops the open song on an open nor keeps it playing in a window of its
   own; the UI code was not traced. Test (crates/orb-ui/tests/menu.rs):
   `opening_a_song_while_playing_stops_it_and_a_refused_open_does_not`.
-- **The Vintage flag** is song message 35 id 21 (`Command::Vintage`); the menu item shows the
+- **The Vintage flag** (left out of this fork, which only keeps the file's byte) is song message 35 id 21; the menu item shows the
   engine's byte and a change marks the song modified.
 - **Unsaved changes.** The song is modified by any edit of the panel that the save writes (not by
   play, stop and locate), a mod change and the Vintage flag. Open (after the browser chose a file)

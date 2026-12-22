@@ -100,14 +100,17 @@ fn the_player_outputs_the_export_after_the_same_idle_count() {
     };
     for &set in sets {
         for (k, v) in m[set].as_object().unwrap() {
-            entries.push((format!("{set}/{k}"), v.clone()));
+            // this fork: not the songs of the original's second 303 sound, which it leaves out
+            if !song(v).globals.is_vintage() {
+                entries.push((format!("{set}/{k}"), v.clone()));
+            }
         }
     }
     if cfg!(debug_assertions) {
         // one of every kind of song, plus the app exports at their own N
         let keep = [
             "diag/303_slide_accent",
-            "diag/303_vintage_saw",
+            "diag/303_square_lowcut",
             "diag/808_snare",
             "diag/909_flam_interval64",
             "diag/delay_automated",
@@ -164,8 +167,8 @@ fn the_player_outputs_the_export_after_the_same_idle_count() {
         );
         checked += 1;
     }
-    // release: 145 diag + 11 app + 8 shipped
-    let want = if cfg!(debug_assertions) { 10 } else { 164 };
+    // release: 138 diag + 10 app + 8 shipped
+    let want = if cfg!(debug_assertions) { 10 } else { 156 };
     assert_eq!(checked, want);
     assert_eq!(faulted.len(), if cfg!(debug_assertions) { 1 } else { 2 });
     eprintln!(

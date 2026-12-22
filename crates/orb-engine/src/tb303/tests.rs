@@ -68,15 +68,6 @@ fn note_on_coefficients_by_sound_model() {
     }
     assert_eq!(d.acc_coef, v as f32);
     assert_eq!((d.amp_in, d.amp_fb, d.env, d.retrig), (1.0, 0.0, 1.0, true));
-    let mut w = Tb303::new();
-    w.vintage = true;
-    w.live = d.live;
-    w.note_on(NOTE);
-    let mut v = c as f64;
-    v = v * v;
-    v = v * v;
-    assert_eq!(w.acc_coef, v as f32);
-    assert_eq!((w.amp_in, w.amp_fb), AMP_VINTAGE);
     // the accent replaces the decay and sets the amount
     d.note_on([0, 0, 1, 0, 0, 0]);
     assert_eq!(d.env_decay, square_n(ACC_DECAY, 6));
@@ -227,9 +218,8 @@ fn idle_output_is_zero_and_the_phase_runs() {
         tick: 0,
         stack_word: None,
     };
-    for vintage in [false, true] {
+    {
         let mut d = Tb303::new();
-        d.vintage = vintage;
         let mut bus = [1.0f32; BLOCK];
         d.process(&mut bus, &ctx);
         assert!(bus.iter().all(|&x| x == 0.0));
@@ -243,7 +233,7 @@ fn idle_output_is_zero_and_the_phase_runs() {
 }
 
 #[test]
-fn a_note_sounds_in_both_models() {
+fn a_note_sounds() {
     let t = Tables::new();
     let ctx = BlockContext {
         tables: &t,
@@ -252,9 +242,8 @@ fn a_note_sounds_in_both_models() {
         tick: 0,
         stack_word: None,
     };
-    for vintage in [false, true] {
+    {
         let mut d = device(&[NOTE]);
-        d.vintage = vintage;
         d.start(0);
         d.step(0, 0, 120_000);
         let mut peak = 0.0f32;
@@ -263,15 +252,14 @@ fn a_note_sounds_in_both_models() {
             d.process(&mut bus, &ctx);
             peak = bus.iter().fold(peak, |m, &x| m.max(x.abs()));
         }
-        assert!(peak > 0.05, "vintage {vintage}: peak {peak}");
-        // the 2.0 engine started its coefficients without a ramp and cleared the flag; the
-        // Vintage loop does not read it
-        assert_eq!(d.retrig, vintage);
+        assert!(peak > 0.05, "peak {peak}");
+        // it started its coefficients without a ramp and cleared the flag
+        assert!(!d.retrig);
     }
 }
 
 /// The sum of `blocks` blocks of a note on 303 `d` (sub level `sub`), as f32 bits.
-fn render_note(vintage: bool, square: bool, sub: u8, blocks: usize) -> Vec<u32> {
+fn render_note(square: bool, sub: u8, blocks: usize) -> Vec<u32> {
     let t = Tables::new();
     let ctx = BlockContext {
         tables: &t,
@@ -281,7 +269,6 @@ fn render_note(vintage: bool, square: bool, sub: u8, blocks: usize) -> Vec<u32> 
         stack_word: None,
     };
     let mut d = device(&[NOTE]);
-    d.vintage = vintage;
     d.set_param(WAVEFORM as u8, square as u8);
     d.set_param(SUB, sub);
     d.start(0);
@@ -301,14 +288,11 @@ fn the_sub_oscillator_is_off_by_default_and_changes_the_sound() {
         (Tb303::new().sub, Tb303::new().fork_param(SUB)),
         (0, Some(0))
     );
-    for vintage in [false, true] {
+    {
         for square in [false, true] {
-            let plain = render_note(vintage, square, 0, 20);
-            assert_ne!(plain, render_note(vintage, square, 127, 20));
-            assert_ne!(
-                render_note(vintage, square, 64, 20),
-                render_note(vintage, square, 127, 20)
-            );
+            let plain = render_note(square, 0, 20);
+            assert_ne!(plain, render_note(square, 127, 20));
+            assert_ne!(render_note(square, 64, 20), render_note(square, 127, 20));
         }
     }
 }

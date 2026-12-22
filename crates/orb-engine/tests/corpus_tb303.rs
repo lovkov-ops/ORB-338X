@@ -49,14 +49,6 @@ const TB303_SONGS: &[&str] = &[
     "303_tune_hi",
     "303_tune_lo",
     "303_two_voices",
-    // the Vintage sound
-    "303_vintage_accent",
-    "303_vintage_highcut",
-    "303_vintage_lowcut",
-    "303_vintage_res127",
-    "303_vintage_saw",
-    "303_vintage_slide",
-    "303_vintage_square",
     // the sequencer and the mixer around a 303
     "delay_303",
     "loop_bar1",
@@ -73,7 +65,7 @@ const TB303_SONGS: &[&str] = &[
 ];
 
 /// Every TB-303 song, with the delay disabled, renders byte-identical to rbhost's render of the
-/// same variant (the WAV's sha256, header included), in both sound models: the 303s without the
+/// same variant (the WAV's sha256, header included): the 303s without the
 /// delay's output, and the only reference check of the disabled delay (0x1000FAD1).
 #[test]
 fn tb303_songs_without_the_delay_match_rbhost() {
@@ -82,17 +74,15 @@ fn tb303_songs_without_the_delay_match_rbhost() {
     let idle = fx["idle_blocks"].as_u64().unwrap() as u32;
     let tables = Arc::new(Tables::new());
     let mut bad = Vec::new();
-    let mut vintage = 0;
     for name in TB303_SONGS {
         let s = without_delay(song(&m["diag"][*name]));
-        vintage += s.globals.is_vintage() as usize;
         let wav = render(&tables, &s, idle);
         assert_eq!(wav.len(), 44 + 4 * fx["frames"].as_u64().unwrap() as usize);
         if sha256(&wav) != fx["wav_sha256"][*name].as_str().unwrap() {
             bad.push(*name);
         }
     }
-    assert_eq!((TB303_SONGS.len(), vintage), (36, 7));
+    assert_eq!(TB303_SONGS.len(), 29);
     assert!(bad.is_empty(), "differ from rbhost: {bad:?}");
 }
 
@@ -107,6 +97,6 @@ fn tb303_songs_differ_without_the_303s() {
         d.channels[1] = Box::new(Silent);
         d
     };
-    let names = ["303_saw_lowcut", "303_vintage_saw", "303_two_voices"];
+    let names = ["303_saw_lowcut", "303_two_voices"];
     assert_eq!(differing(&names, silent), names);
 }

@@ -89,10 +89,12 @@ fn check(name: &str, e: &Value, tables: &Arc<Tables>, set: &Arc<SampleSet>) -> O
 }
 
 /// Checks every entry of the manifest's `set` (in parallel, one engine per song) and fails with
-/// the first difference of each failing song. Returns the number checked.
+/// the first difference of each failing song. Returns the number checked. This fork: not the songs
+/// of the original's second 303 sound, "Vintage", which it leaves out.
 fn check_set(set_name: &str) -> usize {
     let m = manifest();
-    let entries: Vec<(&String, &Value)> = m[set_name].as_object().unwrap().iter().collect();
+    let mut entries: Vec<(&String, &Value)> = m[set_name].as_object().unwrap().iter().collect();
+    entries.retain(|(_, e)| !song(e).globals.is_vintage());
     let tables = Arc::new(Tables::new());
     let set = samples();
     let next = AtomicUsize::new(0);
@@ -125,10 +127,27 @@ fn check_set(set_name: &str) -> usize {
     entries.len()
 }
 
-/// AC #1, #2: the 145 diagnostic songs at 9088 idle blocks.
+/// This fork: a song of the original's second 303 sound renders as the same song with the first.
+#[test]
+fn a_vintage_song_plays_the_2_0_sound() {
+    let e = &manifest()["diag"]["303_vintage_saw"];
+    let tables = Arc::new(Tables::new());
+    let render = |vintage: u8| {
+        let mut s = song(e);
+        assert!(s.globals.is_vintage());
+        s.globals.vintage = vintage;
+        let mut eng = Engine::new(tables.clone(), Devices::implemented(Some(samples())));
+        export::export_song(&mut eng, &s, 9088).unwrap()
+    };
+    let x = render(1);
+    assert!(x.iter().any(|v| v.unsigned_abs() > 1000));
+    assert_eq!(x, render(0));
+}
+
+/// AC #1, #2: the diagnostic songs at 9088 idle blocks.
 #[test]
 fn diag_songs_match_their_references() {
-    assert_eq!(check_set("diag"), 145);
+    assert_eq!(check_set("diag"), 138);
 }
 
 /// AC #1, #2: the 11 exports of the original app, each at its own fitted N.
@@ -143,7 +162,7 @@ fn app_exports_match_at_their_fitted_n() {
         .collect();
     // not all at one N: the test covers the idle count as a parameter
     assert!(ns.iter().any(|&n| n != 9088), "{ns:?}");
-    assert_eq!(check_set("app"), 11);
+    assert_eq!(check_set("app"), 10);
 }
 
 /// AC #1, #2: the 8 shipped songs that use the built-in kit (sha256 and frames only).

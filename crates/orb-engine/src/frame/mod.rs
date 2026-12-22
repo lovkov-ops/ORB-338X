@@ -60,10 +60,6 @@ const CLAMP_HI: f32 = f32::from_bits(0x46FF_FE00); // 32767.0
 const CLAMP_LO: f32 = f32::from_bits(0xC700_0000); // -32768.0
 /// `flt_10151F30`, `flt_10151F44`: the 1e-6 the update adds to every target.
 const OFFSET: f32 = GUARD;
-/// `dbl_10151F20`: the Vintage send's factor.
-const VINTAGE_SEND: f64 = 0.5;
-/// `dbl_10151F28`: 1e-6 as an f32 widened to f64 (`0x3EB0C6F7A0000000`).
-const VINTAGE_OFFSET: f64 = f64::from_bits(0x3EB0_C6F7_A000_0000);
 /// `flt_10151F34`: the meters' full scale.
 const METER_FULL: f32 = 1.0;
 /// `flt_10151F38`: the meters' decay per update.
@@ -218,14 +214,11 @@ pub trait SongDevice: Send {
     fn param_message(&mut self, ctrl: u8, value: u8) {
         self.set_param(ctrl, value);
     }
-    /// Not a slot: the song's sound-model byte (`song+0x16D`, msg 36 byte 21) changed. The 303
-    /// reads the byte at note-on, note-off and in its audio (`sub_10013DA0()+0x15`).
-    fn set_sound_model(&mut self, _vintage: bool) {}
     /// Not a slot (this fork): the song plays the 303s' "Analog 303" sound
-    /// ([`crate::analog303`]) instead of the sound-model byte's.
+    /// ([`crate::analog303`]) instead of the original's.
     fn set_analog(&mut self, _on: bool) {}
-    /// Not a slot (this fork): the "Analog 303" sound is the "Analog 303 Opti", with a click.
-    fn set_opti(&mut self, _on: bool) {}
+    /// Not a slot (this fork): the "Analog 303" sound is the "Ladder 303".
+    fn set_ladder(&mut self, _on: bool) {}
     /// Slots 7 and 8, called once on every device by the song ctor (0x10011941, 0x10011985,
     /// slot 8 with tick 0) with the device's own track: the 303's set the track's quantisation
     /// and insert its initial events.
@@ -1418,12 +1411,10 @@ pub struct EngineState {
 /// The mixer and its devices: everything one block touches.
 pub struct Frame {
     pub state: MixerState,
-    /// `song+0x16D`, the sound-model byte non-zero: the pan-dependent send.
-    pub vintage: bool,
     /// This fork: the 303s play the "Analog 303" sound ([`Engine::set_analog`]).
     pub analog: bool,
-    /// This fork: and that sound is "Analog 303 Opti" ([`Engine::set_opti`]).
-    pub opti: bool,
+    /// This fork: and that sound is the "Ladder 303" ([`Engine::set_ladder`]).
+    pub ladder: bool,
     pub devices: Devices,
     /// `song+8`, run by every block.
     pub seq: Sequencer,
@@ -1578,9 +1569,8 @@ impl Frame {
     pub fn new(tables: Arc<Tables>, devices: Devices) -> Self {
         Frame {
             state: MixerState::default(),
-            vintage: false,
             analog: false,
-            opti: false,
+            ladder: false,
             devices,
             seq: Sequencer::default(),
             tables,
@@ -1666,49 +1656,28 @@ impl Frame {
             ch.target_l = st(OFFSET as f64 + pg[0] as f64);
             ch.target_r = st(OFFSET as f64 + pg[1] as f64);
             let ts = t[cp.send as usize] as f64;
-            ch.send = if !self.vintage {
-                // 0x10012CCD: T[lev] * T[send] + 1e-6
-                st(t[lev] as f64 * ts + OFFSET as f64)
-            } else {
-                // 0x10012CF2: (PAN[0] + PAN[1]) * T[send] * 0.5 + 1e-6
-                st((pg[0] as f64 + pg[1] as f64) * ts * VINTAGE_SEND + VINTAGE_OFFSET)
-            };
+            // 0x10012CCD: T[lev] * T[send] + 1e-6
+            ch.send = st(t[lev] as f64 * ts + OFFSET as f64);
             // this fork: the send into the second delay, as the delay's send
             let tb = t[p.send_b[c] as usize] as f64;
-            self.send_b_gain[c] = if !self.vintage {
-                st(t[lev] as f64 * tb + OFFSET as f64)
-            } else {
-                st((pg[0] as f64 + pg[1] as f64) * tb * VINTAGE_SEND + VINTAGE_OFFSET)
-            };
+            self.send_b_gain[c] = st(t[lev] as f64 * tb + OFFSET as f64);
             // this fork: the sends into the chorus, the flanger and the phaser, as the delay's but
             // along a gentler knob: its amount grows evenly up to the delay's full send (half the
             // knob -6 dB, not -23: the effects were hardly heard below its last quarter)
             for (k, g) in self.mod_gain[c].iter_mut().enumerate() {
                 for (inst, g) in g.iter_mut().enumerate() {
                     let ts = t[127] as f64 * p.mod_send[c][k][inst].min(127) as f64 / 127.0;
-                    *g = if !self.vintage {
-                        st(t[lev] as f64 * ts + OFFSET as f64)
-                    } else {
-                        st((pg[0] as f64 + pg[1] as f64) * ts * VINTAGE_SEND + VINTAGE_OFFSET)
-                    };
+                    *g = st(t[lev] as f64 * ts + OFFSET as f64);
                 }
             }
             // and into the reverbs
             for (inst, g) in self.rvrb_gain[c].iter_mut().enumerate() {
                 let ts = t[p.rvrb_send[c][inst] as usize] as f64;
-                *g = if !self.vintage {
-                    st(t[lev] as f64 * ts + OFFSET as f64)
-                } else {
-                    st((pg[0] as f64 + pg[1] as f64) * ts * VINTAGE_SEND + VINTAGE_OFFSET)
-                };
+                *g = st(t[lev] as f64 * ts + OFFSET as f64);
             }
             // and into the pitch shifter
             let ts = t[p.shift_send[c] as usize] as f64;
-            self.shift_gain[c] = if !self.vintage {
-                st(t[lev] as f64 * ts + OFFSET as f64)
-            } else {
-                st((pg[0] as f64 + pg[1] as f64) * ts * VINTAGE_SEND + VINTAGE_OFFSET)
-            };
+            self.shift_gain[c] = st(t[lev] as f64 * ts + OFFSET as f64);
             // this fork: the channel's EQ
             self.eqs[c].set(p.eq[c]);
             // 0x10012D1A..0x10012D96: the meter byte, then the peak decays
@@ -3057,9 +3026,6 @@ impl Engine {
         seq.set_shuffle(g.shuffle);
         seq.globals.vintage = g.vintage;
         seq.globals.byte22 = g.byte22;
-        f.vintage = g.is_vintage();
-        let v = f.vintage;
-        f.devices.for_each(|d| d.set_sound_model(v));
     }
 
     /// Song msg 41 (0x1001285E): device `d`'s data block, with the current song mode.
@@ -3361,30 +3327,18 @@ impl Engine {
         self.frame.seq.set_shuffle(v);
     }
 
-    /// Song msg 35 `{21,v}`: the sound-model byte (`song+0x16D`; the menu's "Vintage ReBirth
-    /// Synth Sound", `docs/song_load.md` section 3), stored as msg 36 stores it; the 303s read
-    /// it at note-on, note-off and in their audio, the mixer update in its send.
-    pub fn set_vintage(&mut self, v: u8) {
-        let f = &mut self.frame;
-        f.seq.globals.vintage = v;
-        f.vintage = v != 0;
-        let on = f.vintage;
-        f.devices.for_each(|d| d.set_sound_model(on));
-    }
-
     /// This fork (not a message of the original): the 303s play the "Analog 303" sound
-    /// ([`crate::analog303`]) instead of the one the sound-model byte chooses, which stays as
-    /// it is (the mixer still reads it).
+    /// ([`crate::analog303`]) instead of ReBirth 2.0's.
     pub fn set_analog(&mut self, on: bool) {
         self.frame.analog = on;
         self.frame.devices.for_each(|d| d.set_analog(on));
     }
 
-    /// This fork: the "Analog 303" sound, while it plays, is the "Analog 303 Opti": its notes
-    /// start with a click.
-    pub fn set_opti(&mut self, on: bool) {
-        self.frame.opti = on;
-        self.frame.devices.for_each(|d| d.set_opti(on));
+    /// This fork: the "Analog 303" sound, while it plays, is the "Ladder 303"
+    /// ([`crate::ladder303`]).
+    pub fn set_ladder(&mut self, on: bool) {
+        self.frame.ladder = on;
+        self.frame.devices.for_each(|d| d.set_ladder(on));
     }
 
     /// Slot 11 of device `d` with controller `ctrl` (`sub_10012B40`): what a track event does.

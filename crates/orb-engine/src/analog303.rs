@@ -217,15 +217,6 @@ const PARAMS: P = P {
     meg_attack: 0.000_4,
 };
 
-/// The click of "Analog 303 Opti" ([`Knobs::click`]): what ABL3x's VCA CLICKS switch changes at
-/// the start of a note, the same at any knobs and accent. The VCA opens further by
-/// `CLICK * (1 - exp(-t / CLICK_RISE)) * exp(-(t / CLICK_FALL)^2)` (s) and passes `CLICK_THUMP`
-/// of itself.
-const CLICK: f64 = 0.6;
-const CLICK_RISE: f64 = 0.000_5;
-const CLICK_FALL: f64 = 0.003;
-const CLICK_THUMP: f64 = 0.016;
-
 /// The knobs as the model reads them, each 0..1 (the controller over 127).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Knobs {
@@ -235,8 +226,6 @@ pub struct Knobs {
     pub decay: f64,
     pub accent: f64,
     pub square: bool,
-    /// Not a knob: a note that is not slid into starts with a knock ("Analog 303 Opti").
-    pub click: bool,
 }
 
 /// A step as note-on gives it.
@@ -303,8 +292,6 @@ pub struct Analog {
     ring_pos: usize,
     /// The decimator's taps ([`fir`]).
     taps: [f64; TAPS],
-    /// Seconds since the last retrigger, for the click.
-    since: f64,
 }
 
 impl Default for Analog {
@@ -382,10 +369,10 @@ const RING_SNAP: f64 = 0.50;
 /// back by the input stage, rises by `RING_SQUARE` of it with RESONANCE and ENV MOD.
 const RING_DAMP: f64 = 0.07;
 const RING_SQUARE: f64 = 0.16;
-/// The plain "Analog 303" sizzles more than its Opti, by the user's ear: at RESONANCE
-/// `r`, `rise(r, RING_RES)` times `MORE_OCT` octaves on top of a plain note's start and
-/// `MORE_FB` of the feedback on every note's (some 4 dB more of 2 to 6 kHz in an acid line); and
-/// `MORE_DB` times (CUTOFF * RESONANCE * ENV MOD)^2 keeps the level.
+/// More sizzle, by the user's ear: at RESONANCE `r`, `rise(r, RING_RES)` times `MORE_OCT` octaves
+/// on top of a plain note's start and `MORE_FB` of the feedback on every note's (some 4 dB more of
+/// 2 to 6 kHz in an acid line); and `MORE_DB` times (CUTOFF * RESONANCE * ENV MOD)^2 keeps the
+/// level.
 const MORE_OCT: f64 = 0.2;
 const MORE_FB: f64 = 0.20;
 const MORE_DB: f64 = -1.6;
@@ -520,7 +507,6 @@ impl Analog {
             ring: [0.0; TAPS],
             ring_pos: 0,
             taps: fir(),
-            since: f64::INFINITY,
         }
     }
 
@@ -567,7 +553,6 @@ impl Analog {
                 };
             self.amp_end = -p.vca_floor * self.amp_peak;
             self.sliding = false;
-            self.since = 0.0;
             self.pitch = self.pitch_target;
             // how much of the accent's own envelope the note has
             let acc_env = if n.accent {
@@ -647,12 +632,8 @@ impl Analog {
         let (shelf_f, shelf_db) = if k.square { SHELF_SQUARE } else { SHELF_SAW };
         let shelf_c = 1.0 - decay_coef(1.0 / (two_pi * shelf_f), SR);
         let shelf_g = libm::pow(10.0, shelf_db * k.cutoff * k.cutoff / 20.0) - 1.0;
-        let more_db = if k.click {
-            0.0
-        } else {
-            let cre = k.cutoff * k.resonance * k.env_mod;
-            MORE_DB * cre * cre
-        };
+        let cre = k.cutoff * k.resonance * k.env_mod;
+        let more_db = MORE_DB * cre * cre;
         let level = LEVEL
             * if k.square {
                 libm::pow(10.0, SQUARE_TRIM_DB / 20.0)
@@ -671,18 +652,16 @@ impl Analog {
             * (1.0 - RING_SNAP * ring * (2.0 * k.decay).min(1.0));
         let short = 1.0 - k.decay;
         let tail = TAIL_OCT * k.cutoff * k.env_mod * short * short * (1.0 - ring);
-        // the Opti keeps the sound without it
-        let more = if k.click { 0.0 } else { ring };
         let ring_oct = if k.square { RING_OCT_SQUARE } else { RING_OCT };
         let sing = ring
             * rise(k.env_mod, RING_ENV)
             * (ring_oct
                 + RING_MID * 4.0 * k.cutoff * (1.0 - k.cutoff)
                 + RING_SHORT * short * short)
-            + MORE_OCT * more;
+            + MORE_OCT * ring;
         let hold = hold_oct(k) / env_reach;
         let start_shift = (sing - tail) / env_reach - hold;
-        let k_res = k_res * (1.0 + MORE_FB * more);
+        let k_res = k_res * (1.0 + MORE_FB * ring);
         let (fb_rise, fb_fall) = if k.square {
             (RING_SQUARE * ring * rise(k.env_mod, RING_ENV), 0.0)
         } else {
@@ -815,15 +794,7 @@ impl Analog {
             }
             self.bass_lp += (y - self.bass_lp) * bass_c;
             let y = y + (bass_gain - 1.0) * self.bass_lp;
-            // past 5 times its fall nothing of the click is left
-            let click = if k.click && self.since < 5.0 * CLICK_FALL {
-                let x = self.since / CLICK_FALL;
-                CLICK * (1.0 - libm::exp(-self.since / CLICK_RISE)) * libm::exp(-x * x)
-            } else {
-                0.0
-            };
-            self.since += 1.0 / SR;
-            let v = y * (amp + click) + CLICK_THUMP * click;
+            let v = y * amp;
             self.out_lp += (v - self.out_lp) * hp_out;
             let hp = v - self.out_lp;
             self.shelf_lp += (hp - self.shelf_lp) * shelf_c;
@@ -845,7 +816,6 @@ mod tests {
         decay: 0.5,
         accent: 1.0,
         square: false,
-        click: false,
     };
 
     fn note(accent: bool, rest: bool, slid_into: bool) -> Note {
@@ -976,69 +946,6 @@ mod tests {
             let late = peak(&out[48_000..]);
             assert!((720.0..1000.0).contains(&late), "{square} {late}");
         }
-    }
-
-    #[test]
-    fn the_plain_sound_sizzles_more_than_the_opti() {
-        // with both played past the click: the share of the second difference, the treble
-        let treble = |click: bool, resonance: f64| {
-            let k = Knobs {
-                click,
-                resonance,
-                cutoff: 0.4,
-                env_mod: 0.7,
-                ..KNOBS
-            };
-            let mut a = Analog::new();
-            a.note_on(note(false, false, false), &k);
-            let mut out = vec![0f32; 64 * 120];
-            for b in out.chunks_mut(64) {
-                a.process(b, &k, 0.0);
-            }
-            let out = &out[1600..];
-            let sum: f64 = out.iter().map(|&x| f64::from(x).powi(2)).sum();
-            let d: f64 = out
-                .windows(3)
-                .map(|w| f64::from(w[0] - 2.0 * w[1] + w[2]).powi(2))
-                .sum();
-            10.0 * (d / sum).log10()
-        };
-        let more = treble(false, 0.8) - treble(true, 0.8);
-        assert!((1.0..6.0).contains(&more), "{more}");
-        // RESONANCE 0 has no sizzle to add to
-        let none = treble(false, 0.0) - treble(true, 0.0);
-        assert!(none.abs() < 0.05, "{none}");
-    }
-
-    #[test]
-    fn the_click_is_at_a_notes_start_only_and_not_on_one_slid_into() {
-        let run = |click: bool| {
-            // at RESONANCE 0 the click is all that the two sounds differ by
-            let k = Knobs {
-                click,
-                resonance: 0.0,
-                ..KNOBS
-            };
-            let mut a = Analog::new();
-            a.note_on(note(false, false, false), &k);
-            let mut out = vec![0f32; 64 * 100];
-            for (i, b) in out.chunks_mut(64).enumerate() {
-                if i == 50 {
-                    a.note_on(note(false, false, true), &k);
-                }
-                a.process(b, &k, 0.0);
-            }
-            out
-        };
-        let (with, without) = (run(true), run(false));
-        let diff = |from: usize, to: usize| {
-            (from..to)
-                .map(|i| f64::from((with[i] - without[i]).abs()))
-                .fold(0.0, f64::max)
-        };
-        assert!(diff(0, 400) > 0.01, "{}", diff(0, 400));
-        // the output's high-pass settles after it
-        assert!(diff(1600, 6400) < 1e-4, "{}", diff(1600, 6400));
     }
 
     #[test]

@@ -969,7 +969,7 @@ pub struct Sequencer {
     /// The nodes of the tracks' lists (`dword_10100230`, the module doc).
     pub pool: Pool,
     /// `song+0x158`: song mode, play, record, loop, tempo, loop points, shuffle. The sound-model
-    /// byte (`+0x16D`) is the frame's `vintage`.
+    /// byte (`+0x16D`) is only kept.
     pub globals: Globals,
     /// Not in the original: counts the changes of the tracks' event lists after the song ctor
     /// (a msg 37 batch, a merge, a stop's prune), so that a reader knows when to copy them.

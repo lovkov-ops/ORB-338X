@@ -357,14 +357,11 @@ pub struct Panel {
     /// This fork: whether each mixer channel shows its COMP face (its C key opens it, the face's
     /// back key closes it); the panel's state, no message.
     pub ccomp_open: [bool; 4],
-    /// The song's sound model: the Options menu's "Vintage ReBirth Synth Sound" (GLOB byte 482,
-    /// the engine's global byte 21). Changes go through [`Panel::set_vintage`].
-    pub vintage: bool,
     /// This fork: the 303s play the "Analog 303" sound (an `.rbsx` keeps it; the RBS part
     /// then says ReBirth 2.0). Changes go through [`Panel::set_sound`].
     pub analog: bool,
-    /// This fork: and that sound is the "Analog 303 Opti"; false without it.
-    pub opti: bool,
+    /// This fork: and that sound is the "Ladder 303"; false without it.
+    pub ladder: bool,
     /// What the engine must hear, drained by the caller.
     pub events: Vec<Event>,
     /// This fork: the rows' patterns with something in them; the others' keys are gray.
@@ -410,20 +407,18 @@ impl Default for Panel {
 /// This fork: the 303s' sound model, the Options menu's choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
-    /// ReBirth 2.0's sound (the sound-model byte 0).
+    /// ReBirth 2.0's sound.
     Rebirth,
-    /// The original's "Vintage ReBirth Synth Sound".
-    Vintage,
-    /// "Analog 303" ([`orb_engine::analog303`]).
+    /// "Analog 303" ([`orb_engine::analog303`]); a new song's.
     Analog,
-    /// "Analog 303 Opti": with a click at the notes' starts; a new song's.
-    Opti,
+    /// "Ladder 303" ([`orb_engine::ladder303`]).
+    Ladder,
 }
 
 /// This fork: the panel's side of what the Edit menu's Undo and Redo bring back (undo.rs):
-/// every control's setting, the effects' slots, SOLO and MUTE, Vintage, the rows' on/off, the
-/// tempo and the loop. Not the rest of the transport, the pattern selection or the views (FLIP, the
-/// COMP faces, the edit step, pitch mode); the patterns' data is the link's.
+/// every control's setting, the effects' slots, SOLO and MUTE, the 303s' sound, the rows' on/off,
+/// the tempo and the loop. Not the rest of the transport, the pattern selection or the views (FLIP,
+/// the COMP faces, the edit step, pitch mode); the patterns' data is the link's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edits {
     knobs: HashMap<String, i32>,
@@ -441,9 +436,8 @@ pub struct Edits {
     drum_solo: [[bool; 12]; 2],
     drum_mute: [[bool; 12]; 2],
     glitch: [[orb_engine::glitch::Cell; orb_engine::glitch::STEPS]; orb_engine::glitch::COUNT],
-    vintage: bool,
     analog: bool,
-    opti: bool,
+    ladder: bool,
     enabled: [bool; 4],
     tempo: i32,
     looping: bool,
@@ -629,9 +623,8 @@ impl Panel {
             gr_leds_b: [0; 9],
             gr_ccomp: [[0; 9]; 4],
             ccomp_open: [false; 4],
-            vintage: false,
             analog: false,
-            opti: false,
+            ladder: false,
             filled: [[true; 32]; 4],
             events: Vec::new(),
             solo: [false; 4],
@@ -889,9 +882,8 @@ impl Panel {
             drum_solo: self.drum_solo,
             drum_mute: self.drum_mute,
             glitch: self.glitch_steps.each_ref().map(|s| s.cells),
-            vintage: self.vintage,
             analog: self.analog,
-            opti: self.opti,
+            ladder: self.ladder,
             enabled: std::array::from_fn(|r| self.rows[r].enabled),
             tempo: self.transport.tempo,
             looping: self.transport.looping,
@@ -970,9 +962,8 @@ impl Panel {
         self.apply_channels();
         self.drum_solo = e.drum_solo;
         self.drum_mute = e.drum_mute;
-        self.set_vintage(e.vintage);
         self.set_analog(e.analog);
-        self.set_opti(e.opti);
+        self.set_ladder(e.ladder);
         for r in 0..4 {
             if self.rows[r].enabled != e.enabled[r] {
                 self.rows[r].enabled = e.enabled[r];
@@ -1011,14 +1002,6 @@ impl Panel {
         }
     }
 
-    /// Turns the Vintage sound on or off and sends it (song msg 35 `{21, v}`).
-    pub fn set_vintage(&mut self, on: bool) {
-        if self.vintage != on {
-            self.vintage = on;
-            self.set_event("song.vintage", on as i32);
-        }
-    }
-
     /// This fork: turns the "Analog 303" sound on or off and sends it.
     pub fn set_analog(&mut self, on: bool) {
         if self.analog != on {
@@ -1027,33 +1010,27 @@ impl Panel {
         }
     }
 
-    /// This fork: makes that sound the "Analog 303 Opti" or the plain one and sends it.
-    fn set_opti(&mut self, on: bool) {
-        if self.opti != on {
-            self.opti = on;
-            self.set_event("song.opti", on as i32);
+    /// This fork: makes that sound the "Ladder 303" or the plain one and sends it.
+    fn set_ladder(&mut self, on: bool) {
+        if self.ladder != on {
+            self.ladder = on;
+            self.set_event("song.ladder", on as i32);
         }
     }
 
-    /// This fork: the song's sound model, one of the Options menu's four.
+    /// This fork: the 303s' sound model, one of the Options menu's three.
     pub fn sound(&self) -> Sound {
-        if self.analog && self.opti {
-            Sound::Opti
-        } else if self.analog {
-            Sound::Analog
-        } else if self.vintage {
-            Sound::Vintage
-        } else {
-            Sound::Rebirth
+        match (self.analog, self.ladder) {
+            (true, true) => Sound::Ladder,
+            (true, false) => Sound::Analog,
+            (false, _) => Sound::Rebirth,
         }
     }
 
-    /// This fork: chooses the song's sound model. The two "Analog 303" leave the sound-model byte
-    /// at ReBirth 2.0, the sound an `.rbs` of the song falls back to.
+    /// This fork: chooses the 303s' sound model.
     pub fn set_sound(&mut self, s: Sound) {
-        self.set_vintage(s == Sound::Vintage);
-        self.set_opti(s == Sound::Opti);
-        self.set_analog(matches!(s, Sound::Analog | Sound::Opti));
+        self.set_ladder(s == Sound::Ladder);
+        self.set_analog(s != Sound::Rebirth);
     }
 
     /// The value the engine holds for the control `id` (the one the panel would send, 0..=127;

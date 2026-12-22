@@ -46,14 +46,18 @@ extra features for the two bass synths. Everything the original does, it does to
   like the others.
 - **Hear the note in pitch mode:** while the song is stopped, a key pressed in pitch mode plays
   its note with the synth's current sound.
-- **Analog 303, a third sound for the 303s** next to ReBirth 2.0 and Vintage (Options menu):
+- **Analog 303, a second sound for the 303s** next to ReBirth 2.0 (Options menu):
   a model of the TB-303's circuit (ladder filter, accent circuit, VCA), fitted by measurement
   to an analog-modelled 303 and then by ear. Kept in `.rbsx` songs (an `.rbs` opens on ReBirth
-  2.0); `orb render --analog` renders with it.
-- **Analog 303 Opti, a fourth sound:** the Analog 303 with a short knock at the start of its
-  notes and a little less sizzle in its resonance. The demo song and a new song start on it; `orb render --analog-opti` renders with it.
+  2.0). The demo song and a new song start on it; `orb render --analog` renders with it.
+- **Ladder 303, a third sound:** a light model of the TB-303's circuit around a four-stage diode
+  ladder filter (some 3% of a core per 303). The sound was tuned by
+  measurement. Kept in `.rbsx` songs (an older ORB-338X plays the Analog 303);
+  `orb render --ladder` renders with it.
+- **No Vintage sound:** the original's second 303 sound is left out; a song that asks for it plays
+  ReBirth 2.0's (an `.rbs` saved again still asks for it, for the original).
 - **A demo song at the start:** without a song asked for, the app opens a demo song with the
-  Analog 303 Opti as an Untitled song. Options > Load DEMO Pattern at Startup turns it off (on by
+  Analog 303 as an Untitled song. Options > Load DEMO Pattern at Startup turns it off (on by
   default); File > New still gives the empty song.
 - **`.rbsx` songs:** a ReBirth song plus the GENERATE, LFO, FLIP and effects settings. Plain `.rbs` songs still
   open and save as before; Save As has a button for each format.
@@ -199,6 +203,8 @@ See [docs/building.md](docs/building.md).
 
 ORB-338X is free software under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-only).
 Copyright (C) 2026 the OpenRB-338 authors.
+
+TB-303 is a trademark of Roland Corporation.
 
 ReBirth RB-338 is a trademark of Propellerhead Software (now Reason Studios). ORB-338X is not
 affiliated with or endorsed by them. The built-in standard kit (`assets/Standard.rbm`) holds

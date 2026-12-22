@@ -3,15 +3,13 @@
 //!
 //! The device keeps the DLL's fields; each field's doc names its offset. The step function
 //! (slot 1, 0x100253A0) plays the current pattern on the sequencer's ticks: note-on 0x10023CD4,
-//! note-off 0x10023C74. The audio (slot 14, 0x10023F10) runs one of two sound engines, chosen by
-//! the song's sound-model byte (`song+0x16D`, tested at 0x10023F2D):
-//! - zero, "ReBirth 2.0 sound": `sub_100248C4`, control values once per 64-sample block, the filter
-//!   coefficients interpolated between two resonance rows (`sub_10023800`) and ramped every 2
-//!   samples;
-//! - non-zero, "Vintage": the code inline in 0x10023F10, control values every 4 samples from one
-//!   resonance row.
+//! note-off 0x10023C74. The audio (slot 14, 0x10023F10) is the "ReBirth 2.0 sound",
+//! `sub_100248C4`: control values once per 64-sample block, the filter coefficients interpolated
+//! between two resonance rows (`sub_10023800`) and ramped every 2 samples. (The original has a
+//! second sound, "Vintage", chosen by the song's sound-model byte `song+0x16D`; this fork leaves
+//! it out and plays those songs with this one.)
 //!
-//! Both feed the same per-sample voice: the oscillator, a one-pole pre-filter, the 2-pole
+//! It feeds a per-sample voice: the oscillator, a one-pole pre-filter, the 2-pole
 //! resonant low-pass and a DC blocker. The sample loops keep every state in x87 registers or
 //! qword locals and store an f32 only at the block end; the output samples and the accent
 //! envelope (`+0xCBC`) are the only f32 stores inside the loops.
@@ -21,6 +19,7 @@ mod tests;
 
 use crate::analog303::{self, Analog};
 use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
+use crate::ladder303::Ladder;
 use crate::seq::TrackMut;
 use crate::step_fx::{self, StepFx};
 use crate::tables::Tables;
@@ -81,14 +80,11 @@ const ACC_DECAY: f32 = f32::from_bits(0x3F7F_EBAF); // 0.99969
 // The amp's input and feedback constants (immediates).
 /// Note-on, 2.0 sound (0x10023E3D: `esi` = 1.0, `edi` = 0).
 const AMP_ON_20: (f32, f32) = (1.0, 0.0);
-/// Note-on and note-off, Vintage (0x10023E25, 0x10023C9B).
-/// The values are 0.1 and 0.9.
-const AMP_VINTAGE: (f32, f32) = (f32::from_bits(0x3DCC_CCCD), f32::from_bits(0x3F66_6666));
 /// Note-off, 2.0 sound (0x10023CB3). The values are 0.063 and 0.937.
 const AMP_OFF_20: (f32, f32) = (f32::from_bits(0x3D81_0625), f32::from_bits(0x3F6F_DF3B));
 
-// The audio. The Vintage engine's constants are at 0x10153B78..0x10153BDC, the 2.0 engine's at
-// 0x10153BE0..0x10153C50; the values are the same except the resonance scale.
+// The audio. The constants are at 0x10153BE0..0x10153C50 (and 0x10153B78..0x10153BDC, the same
+// values for the original's second sound).
 /// `dbl_10153B78` / `dbl_10153BE0`.
 const ONE: f64 = 1.0;
 /// `dbl_10153B80` / `dbl_10153BE8`.
@@ -107,8 +103,6 @@ const KA_BASE: f64 = f64::from_bits(0x3FBA_06D3_A06D_3A07); // 0.101666666666666
 const ENV_BIAS: f64 = f64::from_bits(0x3FD9_9999_9999_999A); // 0.4
 /// `flt_10153BB8` / `flt_10153C30`: the denormal offset added to the envelope and the amp.
 const OFFSET: f32 = f32::from_bits(0x3586_37BD);
-/// `flt_10153BBC`: the Vintage resonance scale, f32 1/127.
-const RESO_VINTAGE: f32 = f32::from_bits(0x3C01_0204);
 /// `dbl_10153C08`: the 2.0 resonance scale, f64 1/127.
 const RESO_20: f64 = f64::from_bits(0x3F80_2040_8102_0408);
 /// `flt_10153C3C`: the 2.0 resonance row position scale (`7 * x * 127 < 7`).
@@ -183,9 +177,9 @@ struct Voice {
 }
 
 impl Voice {
-    /// One sample (0x100241A5..0x1002429A for the Vintage saw; the same expression in every
-    /// loop): the phase step and wrap, the oscillator, `s = c3*s + x`,
-    /// `y = (s*g + y1*c0) - y2*c1`, `o = (y - y1) + o*DC`; the output is `f32(o)`.
+    /// One sample (as 0x100241A5..0x1002429A; the same expression in every loop): the phase step
+    /// and wrap, the oscillator, `s = c3*s + x`, `y = (s*g + y1*c0) - y2*c1`, `o = (y - y1) +
+    /// o*DC`; the output is `f32(o)`.
     #[inline]
     fn sample(&mut self, inc: f64, square: bool, k: &Coefs) -> f32 {
         let mut ph = self.ph + inc;
@@ -214,7 +208,7 @@ impl Voice {
 }
 
 /// A TB-303.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct Tb303 {
     /// `+4` (CDevice): the tick of the bar the pattern started at (song mode).
     pub pat_start: i32,
@@ -273,8 +267,6 @@ pub struct Tb303 {
     pub coefs: [f32; 4],
     /// The song's global byte 0 (`sub_1001FCB0`), followed through slot 9.
     pub song_mode: bool,
-    /// The song's byte `+0x16D` (`sub_10013DA0()+0x15`), followed through msg 36.
-    pub vintage: bool,
     /// This fork: the live sub-oscillator level ([`SUB`]), its pattern-mode copy, and its half
     /// cycle.
     pub sub: u8,
@@ -285,11 +277,13 @@ pub struct Tb303 {
     pub step_fx: StepFx,
     pub fx_off: u8,
     /// This fork: the song plays the "Analog 303" sound ([`crate::analog303`]) instead of the
-    /// original's two, and its voice.
+    /// original's, and its voice.
     pub analog: bool,
-    /// This fork: and with its click, the "Analog 303 Opti" sound.
-    pub opti: bool,
     pub voice: Box<Analog>,
+    /// This fork: the "Ladder 303" sound ([`crate::ladder303`]) in place of the Analog 303 while
+    /// the song plays that, and its voice, made when the sound is first chosen.
+    pub ladder: bool,
+    pub ladder_voice: Option<Box<Ladder>>,
 }
 
 impl Default for Tb303 {
@@ -342,15 +336,15 @@ impl Tb303 {
             acc_coef: 0.0,
             coefs: [0.0; 4],
             song_mode: false,
-            vintage: false,
             sub: 0,
             sub_params: 0,
             sub_hi: false,
             step_fx: step_fx::none(),
             fx_off: 0,
             analog: false,
-            opti: false,
             voice: Box::default(),
+            ladder: false,
+            ladder_voice: None,
         }
     }
 
@@ -368,18 +362,17 @@ impl Tb303 {
         self.gate = 0.0;
         // this fork: the Analog 303's gate closes with the original's
         self.voice.close();
-        (self.amp_in, self.amp_fb) = if self.vintage {
-            AMP_VINTAGE
-        } else {
-            AMP_OFF_20
-        };
+        if let Some(l) = &mut self.ladder_voice {
+            l.close();
+        }
+        (self.amp_in, self.amp_fb) = AMP_OFF_20;
     }
 
     /// Note-on 0x10023CD4 with the step's six bytes. A rest step still sets the coefficients,
     /// the pitch and the slide flag; only a played step opens the gate.
     pub fn note_on(&mut self, step: [u8; 6]) {
         let [note, slide, accent, up, down, rest] = step;
-        let n = if self.vintage { 2 } else { 6 };
+        let n = 6;
         // 0x10023CF2: fild reso; fmul 1/12700; fadd 0.99; fmul 0.999; fstp
         let c = st((self.live[RESONANCE] as f64 * ACC_RESO_SCALE + ACC_RESO_BASE) * ACC_RESO_MUL);
         self.acc_coef = square_n(c, n);
@@ -395,7 +388,7 @@ impl Tb303 {
         self.env_decay = square_n(self.env_decay, n);
         if rest == 0 {
             self.gate = 1.0;
-            (self.amp_in, self.amp_fb) = if self.vintage { AMP_VINTAGE } else { AMP_ON_20 };
+            (self.amp_in, self.amp_fb) = AMP_ON_20;
             if !self.slide {
                 self.env = 1.0;
                 self.retrig = true;
@@ -419,6 +412,9 @@ impl Tb303 {
             };
             let k = self.knobs();
             self.voice.note_on(n, &k);
+            if let Some(l) = &mut self.ladder_voice {
+                l.note_on(n);
+            }
         }
         // 0x10023ED5: dword_10124708 counts note-ons; nothing reads it
         self.slide = slide != 0;
@@ -434,7 +430,6 @@ impl Tb303 {
             decay: k(DECAY),
             accent: k(ACCENT),
             square: self.live[WAVEFORM] != 0,
-            click: self.opti,
         }
     }
 
@@ -563,51 +558,6 @@ impl Tb303 {
         self.coefs = [st(k.c0), st(k.c1), st(k.g), st(k.c3)];
         self.store_voice(&v);
         self.env = st(e1);
-        self.amp = st(amp);
-    }
-
-    /// The Vintage sound, inline in 0x10023F10 (0x10023F38..0x10024897).
-    fn process_vintage(&mut self, bus: &mut Block, t: &Tables) {
-        let r = self.live[RESONANCE] as f64 * RESO_VINTAGE as f64;
-        let cs = self.smooth_cutoff(t);
-        let inc = self.glide(t);
-        // 0x10023FDA, 0x10024002: the amp and the envelope get the offset, are stored, and the
-        // loop runs on the unrounded sums
-        let mut amp = self.amp as f64 + OFFSET as f64;
-        self.amp = st(amp);
-        let mut e = OFFSET as f64 + self.env as f64;
-        self.env = st(e);
-        let ka = KA_BASE - r * KA_SLOPE;
-        let em = self.live[ENVMOD] as f64 * EM_SCALE + EM_BASE;
-        let acc_in = (ONE - self.acc_coef as f64) * self.acc_amount as f64;
-        let acc_coef = self.acc_coef as f64;
-        let decay = self.env_decay as f64;
-        let row = &t.tb303_filter[(self.live[RESONANCE] >> 4) as usize];
-        let square = self.live[WAVEFORM] != 0;
-        let mut v = self.voice();
-        for quad in bus.as_chunks_mut::<4>().0 {
-            // 0x100240DD
-            let e1 = e * decay;
-            let acc = acc_coef * self.acc_env as f64 + e * acc_in;
-            self.acc_env = st(acc);
-            amp = amp * self.amp_fb as f64 + self.gate as f64 * self.amp_in as f64;
-            let c = clamp_c(((e1 - ENV_BIAS) * em + cs) + acc * ka);
-            let g = (acc + ONE) * amp;
-            e = e1;
-            let f = &row[(c * C_SCALE as f64) as i64 as i32 as usize];
-            let k = Coefs {
-                c0: f[0] as f64,
-                c1: f[1] as f64,
-                g: g * f[2] as f64,
-                c3: f[3] as f64,
-            };
-            for o in quad.iter_mut() {
-                *o = v.sample(inc, square, &k);
-            }
-        }
-        // 0x10024841
-        self.store_voice(&v);
-        self.env = st(e);
         self.amp = st(amp);
     }
 }
@@ -741,6 +691,8 @@ impl SongDevice for Tb303 {
         self.cs1 = 0.5;
         self.gate_off = -1;
         self.voice.reset();
+        // this fork: the Ladder 303 is not reset, only silenced (its gate shuts), so that the
+        // first note after Play does not click
         self.silence();
     }
 
@@ -798,10 +750,6 @@ impl SongDevice for Tb303 {
         }
     }
 
-    fn set_sound_model(&mut self, vintage: bool) {
-        self.vintage = vintage;
-    }
-
     fn set_analog(&mut self, on: bool) {
         if on != self.analog {
             self.analog = on;
@@ -809,8 +757,16 @@ impl SongDevice for Tb303 {
         }
     }
 
-    fn set_opti(&mut self, on: bool) {
-        self.opti = on;
+    fn set_ladder(&mut self, on: bool) {
+        if on && self.ladder_voice.is_none() {
+            self.ladder_voice = Some(Box::default());
+        }
+        if on != self.ladder {
+            self.ladder = on;
+            if let Some(l) = &mut self.ladder_voice {
+                l.reset();
+            }
+        }
     }
 
     fn fork_param(&self, ctrl: u8) -> Option<u8> {
@@ -860,13 +816,14 @@ impl ChannelDevice for Tb303 {
 
     /// Slot 14, 0x10023F10.
     fn process(&mut self, bus: &mut Block, ctx: &BlockContext) {
-        if self.analog {
+        let k = self.knobs();
+        let sub = self.sub.min(127) as f64 / 127.0;
+        if let (true, true, Some(l)) = (self.analog, self.ladder, &mut self.ladder_voice) {
+            // this fork: the Ladder 303 ([`crate::ladder303`])
+            l.process(bus, &k, sub);
+        } else if self.analog {
             // this fork: the Analog 303 ([`crate::analog303`])
-            let full = self.sub.min(127) as f64 / 127.0;
-            let k = self.knobs();
-            self.voice.process(bus, &k, full);
-        } else if self.vintage {
-            self.process_vintage(bus, ctx.tables);
+            self.voice.process(bus, &k, sub);
         } else {
             self.process_20(bus, ctx.tables);
         }

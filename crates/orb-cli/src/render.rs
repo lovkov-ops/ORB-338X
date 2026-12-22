@@ -158,8 +158,8 @@ pub struct Renderer {
     mod_sets: HashMap<PathBuf, Arc<SampleSet>>,
     /// This fork: the 303s play the "Analog 303" sound (`orb_engine::analog303`).
     pub analog: bool,
-    /// And that sound is the "Analog 303 Opti".
-    pub opti: bool,
+    /// And that sound is the "Ladder 303" (`orb_engine::ladder303`).
+    pub ladder: bool,
 }
 
 impl Renderer {
@@ -169,7 +169,7 @@ impl Renderer {
             mods,
             mod_sets: HashMap::new(),
             analog: false,
-            opti: false,
+            ladder: false,
         }
     }
 
@@ -179,7 +179,7 @@ impl Renderer {
         let samples = self.samples(label, song)?;
         let mut engine = Engine::new(self.tables.clone(), Devices::implemented(samples));
         engine.set_analog(self.analog);
-        engine.set_opti(self.opti);
+        engine.set_ladder(self.ladder);
         let samples = export::export_song(&mut engine, song, idle_blocks)
             .map_err(|r| fail(1, format!("{label}: {r}")))?;
         // A render call that faults in the original (the PCF's divide by zero) writes nothing;

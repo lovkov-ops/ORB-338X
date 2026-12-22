@@ -3,8 +3,8 @@
 //! This test binary's global allocator counts the allocations, reallocations and frees made on
 //! a thread while that thread is "armed"; the test arms itself only around the callback's work
 //! ([`Audio::render_i16`] and [`Output::fill`]) and sends every kind of command from the
-//! unarmed UI side in between: transport, song and pattern mode, loop, tempo, shuffle, Vintage,
-//! device controllers, the mixer's master and mutes, a data block, the panel's device and
+//! unarmed UI side in between: transport, song and pattern mode, loop, tempo, shuffle, the 303s'
+//! sound, device controllers, the mixer's master and mutes, a data block, the panel's device and
 //! pattern messages (task-055, a whole pattern's box included), the mod change (task-056),
 //! the preview player's startup sound, its replacement, stop and end (task-074), songs loaded over
 //! a stopped song, over a playing one (pending) and switched to by Play, through the direct 44.1
@@ -116,7 +116,7 @@ fn the_callback_does_not_allocate() {
     let cmds = vec![
         Command::Tempo(150_000),
         Command::Shuffle(100),
-        Command::Vintage(true),
+        Command::Analog(true),
         Command::LoopOn(true),
         Command::LoopStart(768),
         Command::LoopEnd(3 * 768),

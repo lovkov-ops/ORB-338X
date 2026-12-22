@@ -72,13 +72,12 @@ enum Cmd {
         /// The original's sound, bit for bit: without ORB-338X's louder drum machines.
         #[arg(long)]
         original: bool,
-        /// The 303s play ORB-338X's "Analog 303" sound instead of the song's own (ReBirth 2.0
-        /// or Vintage).
+        /// The 303s play ORB-338X's "Analog 303" sound instead of ReBirth 2.0's.
         #[arg(long)]
         analog: bool,
-        /// As --analog, with the "Analog 303 Opti" sound: the notes start with a click.
-        #[arg(long)]
-        analog_opti: bool,
+        /// The 303s play ORB-338X's "Ladder 303" sound: a light model of the TB-303's circuit.
+        #[arg(long, conflicts_with = "analog")]
+        ladder: bool,
     },
     /// Play a song through the default audio output device with the real-time player, for
     /// listening (no UI): from its song position (or --bar) until the song stops (or Ctrl+C).
@@ -299,7 +298,7 @@ fn main() -> ExitCode {
             standard_kit,
             original: _,
             analog,
-            analog_opti,
+            ladder,
         } => render(
             &input,
             &output,
@@ -311,7 +310,7 @@ fn main() -> ExitCode {
                 mod_dir,
                 standard_kit,
             },
-            (analog || analog_opti, analog_opti),
+            (analog || ladder, ladder),
         ),
         Cmd::Play {
             input,
@@ -564,7 +563,7 @@ fn render(
     range: Option<&str>,
     idle_blocks: u32,
     mods: ModOpts,
-    (analog, opti): (bool, bool),
+    (analog, ladder): (bool, bool),
 ) -> Result<(), Fail> {
     let format =
         Format::from_extension(output.extension().and_then(|e| e.to_str())).ok_or_else(|| {
@@ -593,7 +592,7 @@ fn render(
     let label = input.display().to_string();
     let mut r = Renderer::new(mods);
     r.analog = analog;
-    r.opti = opti;
+    r.ladder = ladder;
     r.render_to_file(&label, &song, idle_blocks, format, quality, output)
 }
 

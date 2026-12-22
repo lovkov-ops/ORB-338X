@@ -196,7 +196,6 @@ fn live_parameters_from_another_thread() {
     );
     send(&mut p, Command::Tempo(97_000));
     send(&mut p, Command::Shuffle(127));
-    send(&mut p, Command::Vintage(true));
     send(&mut p, Command::LoopOn(true));
     send(&mut p, Command::LoopStart(BAR as u32));
     send(&mut p, Command::LoopEnd(4 * BAR as u32));
@@ -208,14 +207,12 @@ fn live_parameters_from_another_thread() {
             && s.mixer.channels[1].enabled == 0
             && s.tempo == 97_000
             && s.shuffle == 127
-            && s.vintage
             && s.loop_on
             && s.loop_start == BAR as u32
             && s.loop_end == 4 * BAR as u32
     });
     done.store(true, Ordering::Relaxed);
-    let a = audio.join().unwrap();
-    assert!(a.current().frame.vintage);
+    audio.join().unwrap();
 }
 
 #[test]
