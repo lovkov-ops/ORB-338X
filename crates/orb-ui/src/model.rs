@@ -364,10 +364,10 @@ pub struct Panel {
     /// This fork: whether each mixer channel shows its COMP face (its C key opens it, the face's
     /// back key closes it); the panel's state, no message.
     pub ccomp_open: [bool; 4],
-    /// This fork: the 303s play the "Analog 303" sound (an `.rbsx` keeps it; the RBS part
+    /// This fork: the 303s play the "Screaming" sound (an `.rbsx` keeps it; the RBS part
     /// then says ReBirth 2.0). Changes go through [`Panel::set_sound`].
     pub analog: bool,
-    /// This fork: and that sound is the "Ladder 303"; false without it.
+    /// This fork: and that sound is the "Cutting"; false without it.
     pub ladder: bool,
     /// What the engine must hear, drained by the caller.
     pub events: Vec<Event>,
@@ -416,10 +416,10 @@ impl Default for Panel {
 pub enum Sound {
     /// ReBirth 2.0's sound.
     Rebirth,
-    /// "Analog 303" ([`orb_engine::analog303`]); a new song's.
-    Analog,
-    /// "Ladder 303" ([`orb_engine::ladder303`]).
-    Ladder,
+    /// "Cutting" ([`orb_engine::cutting`]); a new song's.
+    Cutting,
+    /// "Screaming" ([`orb_engine::screaming`]).
+    Screaming,
 }
 
 /// This fork: the panel's side of what the Edit menu's Undo and Redo bring back (undo.rs):
@@ -1014,7 +1014,7 @@ impl Panel {
         }
     }
 
-    /// This fork: turns the "Analog 303" sound on or off and sends it.
+    /// This fork: turns the "Screaming" sound on or off and sends it.
     pub fn set_analog(&mut self, on: bool) {
         if self.analog != on {
             self.analog = on;
@@ -1022,7 +1022,7 @@ impl Panel {
         }
     }
 
-    /// This fork: makes that sound the "Ladder 303" or the plain one and sends it.
+    /// This fork: makes that sound the "Cutting" or the plain one and sends it.
     fn set_ladder(&mut self, on: bool) {
         if self.ladder != on {
             self.ladder = on;
@@ -1033,15 +1033,15 @@ impl Panel {
     /// This fork: the 303s' sound model, one of the Options menu's three.
     pub fn sound(&self) -> Sound {
         match (self.analog, self.ladder) {
-            (true, true) => Sound::Ladder,
-            (true, false) => Sound::Analog,
+            (true, true) => Sound::Cutting,
+            (true, false) => Sound::Screaming,
             (false, _) => Sound::Rebirth,
         }
     }
 
     /// This fork: chooses the 303s' sound model.
     pub fn set_sound(&mut self, s: Sound) {
-        self.set_ladder(s == Sound::Ladder);
+        self.set_ladder(s == Sound::Cutting);
         self.set_analog(s != Sound::Rebirth);
     }
 

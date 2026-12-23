@@ -709,21 +709,21 @@ fn the_app_starts_on_the_start_song_and_file_new_is_empty() {
     h.app.start_default();
     h.frame(vec![]);
     h.calls(2);
-    // START.rbsx: Untitled (Save goes to Save As), not modified, on the Analog 303
+    // START.rbsx: Untitled (Save goes to Save As), not modified, on the Cutting sound
     assert!(h.app.doc.path.is_none());
     assert!(!h.app.doc.modified, "the start is no edit");
-    assert_eq!(h.app.panel.sound(), Sound::Analog);
+    assert_eq!(h.app.panel.sound(), Sound::Cutting);
     let f = &h.audio.current_mut().frame;
-    assert!(f.analog && !f.ladder);
+    assert!(f.analog && f.ladder);
     assert_eq!(h.app.doc.source.glob.tempo, 120_000);
     // File > New: the empty song, on the same sound
     h.app.command(Cmd::SetSound(Sound::Rebirth));
     h.app.new_now();
     h.frame(vec![]);
     h.calls(2);
-    assert_eq!(h.app.panel.sound(), Sound::Analog);
+    assert_eq!(h.app.panel.sound(), Sound::Cutting);
     let f = &h.audio.current_mut().frame;
-    assert!(f.analog && !f.ladder);
+    assert!(f.analog && f.ladder);
     assert!(!h.app.doc.modified, "a new song is no edit");
     // Options > "Load DEMO Pattern at Startup" off: the start is the empty song
     let mut e = Harness::new();
@@ -732,24 +732,24 @@ fn the_app_starts_on_the_start_song_and_file_new_is_empty() {
     e.app.start_default();
     e.frame(vec![]);
     e.calls(2);
-    assert_eq!(e.app.panel.sound(), Sound::Analog);
+    assert_eq!(e.app.panel.sound(), Sound::Cutting);
     assert_eq!(e.app.doc.source.glob.tempo, rbs::Song::empty().glob.tempo);
 }
 
 #[test]
-fn the_analog_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
+fn the_screaming_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
     let src = root().join("tests/songs/diag/songs/303_saw_lowcut.rbs");
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::new();
     h.open(&src);
     assert_eq!(h.app.panel.sound(), Sound::Rebirth);
 
-    h.app.command(Cmd::SetSound(Sound::Analog));
+    h.app.command(Cmd::SetSound(Sound::Screaming));
     h.frame(vec![]);
     h.calls(2);
-    assert_eq!(h.app.panel.sound(), Sound::Analog);
+    assert_eq!(h.app.panel.sound(), Sound::Screaming);
     let f = &h.audio.current_mut().frame;
-    assert!(f.analog, "the engine plays the Analog 303");
+    assert!(f.analog, "the engine plays the Screaming");
     assert!(h.app.doc.modified);
 
     // an .rbsx keeps it
@@ -759,7 +759,7 @@ fn the_analog_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
     h2.open(&x);
     h2.frame(vec![]);
     h2.calls(2);
-    assert_eq!(h2.app.panel.sound(), Sound::Analog);
+    assert_eq!(h2.app.panel.sound(), Sound::Screaming);
     assert!(h2.audio.current_mut().frame.analog);
     assert!(!h2.app.doc.modified, "opening is no edit");
 
@@ -776,7 +776,7 @@ fn the_analog_sound_plays_is_kept_by_an_rbsx_and_an_rbs_falls_back() {
 }
 
 #[test]
-fn the_ladder_303_sound_is_chosen_kept_undone_and_exported() {
+fn the_cutting_sound_is_chosen_kept_undone_and_exported() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::with_menu();
     h.open(&root().join("tests/songs/diag/songs/303_saw_lowcut.rbs"));
@@ -793,17 +793,17 @@ fn the_ladder_303_sound_is_chosen_kept_undone_and_exported() {
         std::fs::read(&out).unwrap()
     };
     let rebirth = export(&mut h, "rebirth.wav");
-    h.option("Analog 303 Synth Sound");
-    assert_eq!(h.app.panel.sound(), Sound::Analog);
+    h.option("Screaming Synth Sound");
+    assert_eq!(h.app.panel.sound(), Sound::Screaming);
     assert!(!h.audio.current_mut().frame.ladder);
     let analog = export(&mut h, "analog.wav");
-    assert!(analog != rebirth, "an export plays the Analog 303");
-    h.option("Ladder 303 Synth Sound");
-    assert_eq!(h.app.panel.sound(), Sound::Ladder);
+    assert!(analog != rebirth, "an export plays the Screaming");
+    h.option("Cutting Synth Sound");
+    assert_eq!(h.app.panel.sound(), Sound::Cutting);
     let f = &h.audio.current_mut().frame;
     assert!(f.analog && f.ladder);
     let ladder = export(&mut h, "ladder.wav");
-    assert!(ladder != analog, "an export plays the Ladder 303");
+    assert!(ladder != analog, "an export plays the Cutting");
 
     // an .rbsx keeps it
     let x = dir.path().join("ladder.rbsx");
@@ -812,14 +812,14 @@ fn the_ladder_303_sound_is_chosen_kept_undone_and_exported() {
     h2.open(&x);
     h2.frame(vec![]);
     h2.calls(2);
-    assert_eq!(h2.app.panel.sound(), Sound::Ladder);
+    assert_eq!(h2.app.panel.sound(), Sound::Cutting);
     assert!(h2.audio.current_mut().frame.ladder);
     assert!(!h2.app.doc.modified, "opening is no edit");
 
     h.app.undo();
     h.frame(vec![]);
     h.calls(2);
-    assert_eq!(h.app.panel.sound(), Sound::Analog);
+    assert_eq!(h.app.panel.sound(), Sound::Screaming);
     assert!(!h.audio.current_mut().frame.ladder);
 }
 
@@ -1899,10 +1899,12 @@ fn file_new_gives_the_state_of_a_fresh_start() {
 
     // a fresh start without a song argument
     let mut start = Harness::new();
-    // but for a new song's sound, the Analog 303
+    // but for a new song's sound, Cutting
     start.app.panel.analog = true;
+    start.app.panel.ladder = true;
     let untouched = state(&start);
     start.app.panel.analog = false;
+    start.app.panel.ladder = false;
     start.app.start(None);
     start.calls(4);
     assert_eq!(

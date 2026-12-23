@@ -18,9 +18,9 @@
 //!   platform; task-048); every entry is bit-identical to dumps of the original's tables
 //!   (task-019), so none is embedded.
 
-pub mod analog303;
 pub mod comp;
 pub mod compare;
+pub mod cutting;
 pub mod delay;
 pub mod dist;
 pub mod dist_kinds;
@@ -28,7 +28,6 @@ pub mod drums;
 pub mod eq;
 pub mod frame;
 pub mod glitch;
-pub mod ladder303;
 pub mod limiter;
 pub mod load;
 pub mod modfx;
@@ -37,6 +36,7 @@ pub mod pcf;
 pub mod process;
 pub mod reverb;
 pub mod samples;
+pub mod screaming;
 pub mod seq;
 pub mod shift;
 pub mod sidechain;

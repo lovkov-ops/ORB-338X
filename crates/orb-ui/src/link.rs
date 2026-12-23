@@ -60,9 +60,9 @@ pub const ROW_DEVICES: [Device; 4] = [
 /// original's).
 const OWN_SUB: u8 = 250;
 
-/// This fork: the msg 35 id of the "Analog 303" sound (not a message of the original).
+/// This fork: the msg 35 id of the "Screaming" sound (not a message of the original).
 const ANALOG: u8 = 30;
-/// And of its being the "Ladder 303".
+/// And of its being the "Cutting".
 const LADDER: u8 = 31;
 
 /// What the original's panel sends: a song message of the exe's `sub_423C98` family, without the
@@ -72,7 +72,7 @@ pub enum Msg {
     /// Song msg 35 `{id, v}` (`docs/song_load.md` section 3): 0 song mode, 1 play, 2 record,
     /// 3 loop, 4 tempo (BPM * 1000), 8 locate (ticks), 12 loop start, 16 loop end, 20 shuffle,
     /// 21 the original's second sound model (not sent). This fork: 9 where the arranger's song
-    /// starts (ticks), 30 the "Analog 303" sound, 31 that it is the "Ladder 303".
+    /// starts (ticks), 30 the "Screaming" sound, 31 that it is the "Cutting".
     Global { id: u8, value: u32 },
     /// Song msg 41 `[device, sub, data...]`.
     Device { dev: u8, sub: u8, data: Vec<u8> },
@@ -1723,7 +1723,7 @@ impl Link {
     /// GLTCH `i`'s settings and steps as a song keeps them (its `.rbsx` part), to the newest
     /// song: the settings' values, live and the pattern-mode copy, and its steps. Their song-mode
     /// events go with [`Link::send_fork_track`].
-    /// This fork: the "Analog 303" sound, and whether it is the Ladder 303, as a
+    /// This fork: the "Screaming" sound, and whether it is the Cutting, as a
     /// song kept it (no edit of the song).
     pub fn send_analog(&mut self, on: bool, ladder: bool) {
         self.backlog.push_back(Command::Analog(on));

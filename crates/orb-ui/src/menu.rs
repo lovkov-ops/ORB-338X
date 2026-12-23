@@ -15,9 +15,9 @@
 //!   ([`crate::settings::Settings::startup_sound`]) the new mod's startup sound plays, as it does
 //!   when a song is opened and at the start ([`App::start`]), but only when the kit changes
 //!   (task-099). "Demo Song" opens the `Demo.rbs` of the current mod as an unsaved song (task-094).
-//! - **Options**: the 303s' sound, one of three (this fork): ReBirth 2.0, Analog 303
-//!   ([`orb_engine::analog303`], a new song's) or Ladder 303 ([`orb_engine::ladder303`]), the last
-//!   two kept by an `.rbsx`; and the keyboard mode (Ctrl/Cmd+F, Ctrl/Cmd+G; docs/ui_spec.md section
+//! - **Options**: the 303s' sound, one of three (this fork): ReBirth 2.0, Screaming
+//!   ([`orb_engine::screaming`], a new song's) or Cutting ([`orb_engine::cutting`]), the last two
+//!   kept by an `.rbsx`; and the keyboard mode (Ctrl/Cmd+F, Ctrl/Cmd+G; docs/ui_spec.md section
 //!   10).
 
 use std::path::{Path, PathBuf};
@@ -1589,8 +1589,8 @@ impl App {
                             let now = self.panel.sound();
                             for (s, text) in [
                                 (Sound::Rebirth, "ReBirth 2.0 Synth Sound"),
-                                (Sound::Analog, "Analog 303 Synth Sound"),
-                                (Sound::Ladder, "Ladder 303 Synth Sound"),
+                                (Sound::Cutting, "Cutting Synth Sound"),
+                                (Sound::Screaming, "Screaming Synth Sound"),
                             ] {
                                 if style::menu_check(ui, now == s, true, text).clicked() {
                                     cmd = Some(Cmd::SetSound(s));

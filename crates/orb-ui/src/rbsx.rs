@@ -55,9 +55,9 @@ pub struct GenState {
     pub done: [[bool; 2]; 3],
     /// Whether GENERATE has run on each synth (ALTER and SHIFT wait for it).
     pub generated: [bool; 2],
-    /// The 303s play the "Analog 303" sound (this fork; the RBS part then says ReBirth 2.0).
+    /// The 303s play the "Screaming" sound (this fork; the RBS part then says ReBirth 2.0).
     pub analog: bool,
-    /// And that sound is the "Ladder 303" (an older version plays the Analog 303).
+    /// And that sound is the "Cutting" (an older version plays the Screaming).
     pub ladder: bool,
     /// The mixer channels' SOLO and MUTE buttons (this fork; the RBS part keeps only whether a
     /// channel plays).
@@ -207,10 +207,11 @@ impl Default for LfoState {
 }
 
 impl GenState {
-    /// A new song's: the 303s play the "Analog 303" sound.
+    /// A new song's: the 303s play the "Cutting" sound.
     pub fn new_song() -> Self {
         Self {
             analog: true,
+            ladder: true,
             ..Self::default()
         }
     }
@@ -505,7 +506,7 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
         comp_in_slots: version < 2,
         analog: get("song.analog") == Some("1"),
         // a song of an earlier version with one of the two sounds this one replaced plays it;
-        // one with the Analog 303's variant plays the Analog 303
+        // one with the Screaming's variant plays the Screaming
         ladder: ["song.ladder", "song.analog_circuit"]
             .map(get)
             .contains(&Some("1")),
@@ -1052,7 +1053,7 @@ impl App {
         self.op_sel = state.sel;
         self.op_done = state.done;
         self.generated = state.generated;
-        // this fork: the "Analog 303" sound as the song kept it (an .rbs: its own sound); not
+        // this fork: the "Screaming" sound as the song kept it (an .rbs: its own sound); not
         // an edit, so it goes to the player without the panel's events
         self.panel.analog = state.analog;
         self.panel.ladder = state.ladder;

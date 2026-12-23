@@ -46,18 +46,17 @@ extra features for the two bass synths. Everything the original does, it does to
   like the others.
 - **Hear the note in pitch mode:** while the song is stopped, a key pressed in pitch mode plays
   its note with the synth's current sound.
-- **Analog 303, a second sound for the 303s** next to ReBirth 2.0 (Options menu):
-  a model of the TB-303's circuit (ladder filter, accent circuit, VCA), fitted by measurement
-  to an analog-modelled 303 and then by ear. Kept in `.rbsx` songs (an `.rbs` opens on ReBirth
-  2.0). The demo song and a new song start on it; `orb render --analog` renders with it.
-- **Ladder 303, a third sound:** a light model of the TB-303's circuit around a four-stage diode
-  ladder filter (some 3% of a core per 303). The sound was tuned by
-  measurement. Kept in `.rbsx` songs (an older ORB-338X plays the Analog 303);
-  `orb render --ladder` renders with it.
+- **Cutting, a second sound for the 303s** next to ReBirth 2.0 (Options menu): a light model of
+  the TB-303 around a four-stage diode ladder filter (some 3% of a core per 303), tuned by
+  measurement. The demo song and a new song start on it. Kept in `.rbsx` songs (an `.rbs` opens on
+  ReBirth 2.0, an older ORB-338X plays Screaming); `orb render --cutting` renders with it.
+- **Screaming, a third sound:** a model of the TB-303's circuit (ladder filter, accent circuit,
+  VCA), fitted by measurement to an analog-modelled 303 and then by ear; the "Analog 303" of
+  earlier versions. Kept in `.rbsx` songs; `orb render --screaming` renders with it.
 - **No Vintage sound:** the original's second 303 sound is left out; a song that asks for it plays
   ReBirth 2.0's (an `.rbs` saved again still asks for it, for the original).
 - **A demo song at the start:** without a song asked for, the app opens a demo song with the
-  Analog 303 as an Untitled song. Options > Load DEMO Pattern at Startup turns it off (on by
+  Cutting sound as an Untitled song. Options > Load DEMO Pattern at Startup turns it off (on by
   default); File > New still gives the empty song.
 - **`.rbsx` songs:** a ReBirth song plus the GENERATE, LFO, FLIP and effects settings. Plain `.rbs` songs still
   open and save as before; Save As has a button for each format.

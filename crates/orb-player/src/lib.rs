@@ -158,10 +158,10 @@ pub enum Command {
     Tempo(u32),
     /// Song msg 35 `{20,v}`.
     Shuffle(u8),
-    /// This fork (not a message of the original): the 303s play the "Analog 303" sound
+    /// This fork (not a message of the original): the 303s play the "Screaming" sound
     /// ([`Engine::set_analog`]).
     Analog(bool),
-    /// This fork: that sound is the "Ladder 303" ([`Engine::set_ladder`]).
+    /// This fork: that sound is the "Cutting" ([`Engine::set_ladder`]).
     Ladder(bool),
     /// A device controller as a track event sets it (slot 11; [`Engine::set_param`]); for the
     /// controllers it takes, the same store as the panel's messages ([`Command::DeviceParam`],
@@ -433,9 +433,9 @@ pub struct Snapshot {
     /// BPM*1000.
     pub tempo: u32,
     pub shuffle: u8,
-    /// This fork: the "Analog 303" sound.
+    /// This fork: the "Screaming" sound.
     pub analog: bool,
-    /// This fork: and that sound is the "Ladder 303".
+    /// This fork: and that sound is the "Cutting".
     pub ladder: bool,
     /// The mixer's live parameters (what the mixer update reads, automation included).
     pub mixer: MixerParams,

@@ -17,9 +17,9 @@
 #[cfg(test)]
 mod tests;
 
-use crate::analog303::{self, Analog};
+use crate::cutting::Cutting;
 use crate::frame::{Block, BlockContext, ChannelDevice, SongDevice};
-use crate::ladder303::Ladder;
+use crate::screaming::{self, Screaming};
 use crate::seq::TrackMut;
 use crate::step_fx::{self, StepFx};
 use crate::tables::Tables;
@@ -276,14 +276,14 @@ pub struct Tb303 {
     /// that plays.
     pub step_fx: StepFx,
     pub fx_off: u8,
-    /// This fork: the song plays the "Analog 303" sound ([`crate::analog303`]) instead of the
+    /// This fork: the song plays the "Screaming" sound ([`crate::screaming`]) instead of the
     /// original's, and its voice.
     pub analog: bool,
-    pub voice: Box<Analog>,
-    /// This fork: the "Ladder 303" sound ([`crate::ladder303`]) in place of the Analog 303 while
+    pub voice: Box<Screaming>,
+    /// This fork: the "Cutting" sound ([`crate::cutting`]) in place of the Screaming while
     /// the song plays that, and its voice, made when the sound is first chosen.
     pub ladder: bool,
-    pub ladder_voice: Option<Box<Ladder>>,
+    pub ladder_voice: Option<Box<Cutting>>,
 }
 
 impl Default for Tb303 {
@@ -360,7 +360,7 @@ impl Tb303 {
             return;
         }
         self.gate = 0.0;
-        // this fork: the Analog 303's gate closes with the original's
+        // this fork: the Screaming's gate closes with the original's
         self.voice.close();
         if let Some(l) = &mut self.ladder_voice {
             l.close();
@@ -401,9 +401,9 @@ impl Tb303 {
         if !self.slide {
             self.pitch = self.pitch_target;
         }
-        // this fork: the Analog 303's voice hears the same step
+        // this fork: the Screaming's voice hears the same step
         if self.analog {
-            let n = analog303::Note {
+            let n = screaming::Note {
                 pitch: (TUNE_TABLE[(self.live[TUNE] >> 2) as usize] as f64 + semis as f64 - 33.0)
                     / 12.0,
                 accent: accent != 0,
@@ -420,10 +420,10 @@ impl Tb303 {
         self.slide = slide != 0;
     }
 
-    /// This fork: the knobs as the Analog 303 reads them.
-    fn knobs(&self) -> analog303::Knobs {
+    /// This fork: the knobs as the Screaming reads them.
+    fn knobs(&self) -> screaming::Knobs {
         let k = |c: usize| self.live[c].min(127) as f64 / 127.0;
-        analog303::Knobs {
+        screaming::Knobs {
             cutoff: k(CUTOFF),
             resonance: k(RESONANCE),
             env_mod: k(ENVMOD),
@@ -654,7 +654,7 @@ impl SongDevice for Tb303 {
     fn start(&mut self, now: i32) {
         self.wrapped = true;
         self.pat_start = Self::bar_of(now);
-        // this fork: the Analog 303's oscillator starts its cycle with the song
+        // this fork: the Screaming's oscillator starts its cycle with the song
         self.voice.restart();
     }
 
@@ -691,7 +691,7 @@ impl SongDevice for Tb303 {
         self.cs1 = 0.5;
         self.gate_off = -1;
         self.voice.reset();
-        // this fork: the Ladder 303 is not reset, only silenced (its gate shuts), so that the
+        // this fork: the Cutting is not reset, only silenced (its gate shuts), so that the
         // first note after Play does not click
         self.silence();
     }
@@ -819,10 +819,10 @@ impl ChannelDevice for Tb303 {
         let k = self.knobs();
         let sub = self.sub.min(127) as f64 / 127.0;
         if let (true, true, Some(l)) = (self.analog, self.ladder, &mut self.ladder_voice) {
-            // this fork: the Ladder 303 ([`crate::ladder303`])
+            // this fork: the Cutting ([`crate::cutting`])
             l.process(bus, &k, sub);
         } else if self.analog {
-            // this fork: the Analog 303 ([`crate::analog303`])
+            // this fork: the Screaming ([`crate::screaming`])
             self.voice.process(bus, &k, sub);
         } else {
             self.process_20(bus, ctx.tables);

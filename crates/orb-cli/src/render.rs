@@ -156,9 +156,9 @@ pub struct Renderer {
     pub tables: Arc<Tables>,
     mods: ModOpts,
     mod_sets: HashMap<PathBuf, Arc<SampleSet>>,
-    /// This fork: the 303s play the "Analog 303" sound (`orb_engine::analog303`).
+    /// This fork: the 303s play the "Screaming" sound (`orb_engine::screaming`).
     pub analog: bool,
-    /// And that sound is the "Ladder 303" (`orb_engine::ladder303`).
+    /// And that sound is the "Cutting" (`orb_engine::cutting`).
     pub ladder: bool,
 }
 

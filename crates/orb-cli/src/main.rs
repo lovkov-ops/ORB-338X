@@ -72,11 +72,11 @@ enum Cmd {
         /// The original's sound, bit for bit: without ORB-338X's louder drum machines.
         #[arg(long)]
         original: bool,
-        /// The 303s play ORB-338X's "Analog 303" sound instead of ReBirth 2.0's.
-        #[arg(long)]
+        /// The 303s play ORB-338X's "Screaming" sound instead of ReBirth 2.0's.
+        #[arg(long = "screaming", alias = "analog")]
         analog: bool,
-        /// The 303s play ORB-338X's "Ladder 303" sound: a light model of the TB-303's circuit.
-        #[arg(long, conflicts_with = "analog")]
+        /// The 303s play ORB-338X's "Cutting" sound: a light model of the TB-303.
+        #[arg(long = "cutting", alias = "ladder", conflicts_with = "analog")]
         ladder: bool,
     },
     /// Play a song through the default audio output device with the real-time player, for

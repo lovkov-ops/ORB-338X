@@ -107,7 +107,7 @@ pub fn render_drum(
 }
 
 /// Renders 303 `synth`'s `step` as the first step of its pattern `pattern` of `song`, the other
-/// channels muted, with the "Analog 303" or the "Ladder 303" sound when the song has it: mono int16
+/// channels muted, with the "Screaming" or the "Cutting" sound when the song has it: mono int16
 /// (left and right averaged), [`FRAMES`] long. None when the engine
 /// refuses the song.
 pub fn render_note(
@@ -289,7 +289,7 @@ mod tests {
         DRUM_GAIN.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// [`render_note`]'s sound: not the "Analog 303".
+    /// [`render_note`]'s sound: not the "Screaming".
     const REBIRTH: (bool, bool) = (false, false);
 
     fn peak(a: &[i16]) -> i32 {

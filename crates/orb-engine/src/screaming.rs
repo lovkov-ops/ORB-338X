@@ -1,4 +1,4 @@
-//! This fork: "Analog 303", the 303's third sound model (not in the original). The original's
+//! This fork: "Screaming", the 303's third sound model (not in the original). The original's
 //! two models ([`crate::tb303`]) are left as they are; this one is chosen per song.
 //!
 //! The voice is modelled on the known structure of the TB-303's circuit, and its numbers were
@@ -242,7 +242,7 @@ pub struct Note {
 
 /// The voice's state.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Analog {
+pub struct Screaming {
     phase: f64,
     /// The square's high-pass state.
     sq_lp: f64,
@@ -294,7 +294,7 @@ pub struct Analog {
     taps: [f64; TAPS],
 }
 
-impl Default for Analog {
+impl Default for Screaming {
     fn default() -> Self {
         Self::new()
     }
@@ -469,9 +469,9 @@ fn fir() -> [f64; TAPS] {
     h
 }
 
-impl Analog {
+impl Screaming {
     pub fn new() -> Self {
-        Analog {
+        Screaming {
             phase: 0.0,
             sq_lp: 0.0,
             sub_hi: false,
@@ -828,7 +828,7 @@ mod tests {
     }
 
     /// The RMS (dB) of `blocks` blocks.
-    fn level(a: &mut Analog, blocks: usize) -> f64 {
+    fn level(a: &mut Screaming, blocks: usize) -> f64 {
         let mut sum = 0.0;
         let mut b = [0f32; 64];
         for _ in 0..blocks {
@@ -840,7 +840,7 @@ mod tests {
 
     #[test]
     fn a_note_sounds_and_its_gate_closes() {
-        let mut a = Analog::new();
+        let mut a = Screaming::new();
         assert!(level(&mut a, 20) < -200.0, "silent before a note");
         a.note_on(note(false, false, false), &KNOBS);
         let on = level(&mut a, 30);
@@ -854,13 +854,13 @@ mod tests {
 
     #[test]
     fn an_accent_is_louder_and_a_slide_does_not_retrigger() {
-        let mut plain = Analog::new();
+        let mut plain = Screaming::new();
         plain.note_on(note(false, false, false), &KNOBS);
-        let mut acc = Analog::new();
+        let mut acc = Screaming::new();
         acc.note_on(note(true, false, false), &KNOBS);
         assert!(level(&mut acc, 20) > level(&mut plain, 20) + 3.0);
 
-        let mut a = Analog::new();
+        let mut a = Screaming::new();
         a.note_on(note(false, false, false), &KNOBS);
         level(&mut a, 200);
         let meg = a.meg;
@@ -876,7 +876,7 @@ mod tests {
             env_mod: 1.0,
             ..Knobs::default()
         };
-        let mut a = Analog::new();
+        let mut a = Screaming::new();
         a.note_on(note(false, false, false), &k);
         // the level of the output's second difference against its own: its brightness (dB)
         let (mut x1, mut x2) = (0.0, 0.0);
@@ -935,7 +935,7 @@ mod tests {
                 square,
                 ..Knobs::default()
             };
-            let mut a = Analog::new();
+            let mut a = Screaming::new();
             a.note_on(note(false, false, false), &k);
             let mut out = vec![0f32; 64 * 800];
             for b in out.chunks_mut(64) {
@@ -955,7 +955,7 @@ mod tests {
             ..KNOBS
         };
         let run = |accent: bool| {
-            let mut a = Analog::new();
+            let mut a = Screaming::new();
             a.note_on(note(accent, false, false), &k);
             let mut out = vec![0f32; 64 * 50];
             for b in out.chunks_mut(64) {
@@ -968,7 +968,7 @@ mod tests {
 
     #[test]
     fn a_held_note_fades_through_its_glides_and_ends() {
-        let mut a = Analog::new();
+        let mut a = Screaming::new();
         a.note_on(note(false, false, false), &KNOBS);
         let start = level(&mut a, 100);
         // a glide every step (107 ms at 140 BPM) for 2 s: about 7 dB a second down
@@ -994,7 +994,7 @@ mod tests {
         // a note, then one slid into, with or without an accent, at DECAY `decay`
         let slid = |accent: bool, decay: f64| {
             let k = Knobs { decay, ..KNOBS };
-            let mut a = Analog::new();
+            let mut a = Screaming::new();
             a.note_on(note(false, false, false), &k);
             let mut b = [0f32; 64];
             for _ in 0..74 {
@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn a_rest_after_a_slide_keeps_the_note_and_glides() {
-        let mut a = Analog::new();
+        let mut a = Screaming::new();
         a.note_on(note(false, false, false), &KNOBS);
         level(&mut a, 40);
         a.note_on(
@@ -1039,7 +1039,7 @@ mod tests {
     #[test]
     fn it_renders_the_same_every_time() {
         let run = || {
-            let mut a = Analog::new();
+            let mut a = Screaming::new();
             a.note_on(note(true, false, false), &KNOBS);
             let mut out = vec![0f32; 64 * 50];
             for b in out.chunks_mut(64) {

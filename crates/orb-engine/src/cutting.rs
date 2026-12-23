@@ -1,4 +1,4 @@
-//! This fork: the "Ladder 303" sound, the 303s' third (some 3% of a core per 303 on an Apple
+//! This fork: the "Cutting" sound, the 303s' third (some 3% of a core per 303 on an Apple
 //! M-series Mac).
 //!
 //! It does not compute a schematic's parts. Each part of the voice is a short law fitted to
@@ -6,7 +6,7 @@
 //! feedback, the envelope, the accent circuit, the VCA. The control laws run once a sample, the
 //! sound four times.
 
-use crate::analog303::{Knobs, Note};
+use crate::screaming::{Knobs, Note};
 
 const SR: f64 = 44100.0;
 const OS: usize = 4;
@@ -128,7 +128,7 @@ const SUB_FADE: f64 = 0.03;
 /// The output's level before its trim by the knobs: as loud as the reference, at the gain that
 /// puts it next to the other sounds (the mean of 64 recordings, K-weighted).
 const LEVEL: f64 = 0.953;
-/// The level against ReBirth 2.0's, by the knobs: dB, the sum of these times the Analog 303's
+/// The level against ReBirth 2.0's, by the knobs: dB, the sum of these times the Screaming's
 /// trim terms (1, CUTOFF, RESONANCE, ENV MOD and their products), for the saw and for the square,
 /// so that the voice sounds as loud (LUFS) as the 2.0 model on the same pattern. Fitted on 120
 /// settings of each (`NEW 303`, `tools/level_grid.py`): within 0.7 dB of it (spread), at most 2.1
@@ -360,7 +360,7 @@ impl Laws {
 
 /// The voice.
 #[derive(Debug, Clone)]
-pub struct Ladder {
+pub struct Cutting {
     knobs: Option<Knobs>,
     phase: f64,
     /// The sub-oscillator's half of its cycle.
@@ -398,15 +398,15 @@ pub struct Ladder {
     fir: [f64; TAPS],
 }
 
-impl Default for Ladder {
+impl Default for Cutting {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Ladder {
+impl Cutting {
     pub fn new() -> Self {
-        Ladder {
+        Cutting {
             knobs: None,
             phase: 0.0,
             odd: false,
@@ -682,7 +682,7 @@ mod tests {
     }
 
     fn ladder(k: &Knobs, sub: f64) -> Vec<f32> {
-        let c = std::cell::RefCell::new(Ladder::new());
+        let c = std::cell::RefCell::new(Cutting::new());
         line(
             |n| c.borrow_mut().note_on(n),
             || c.borrow_mut().close(),
@@ -758,7 +758,7 @@ mod tests {
                 decay: 0.0,
                 ..Knobs::default()
             };
-            let mut l = Ladder::new();
+            let mut l = Cutting::new();
             let x = held(|b, start| {
                 if start {
                     l.note_on(note(-12, false, false));
@@ -812,8 +812,8 @@ mod tests {
     #[test]
     fn a_closed_gate_falls_silent_and_a_held_note_sounds_once() {
         let k = knobs(0.6, 0.3, 0.4, false);
-        let mut c = Ladder::new();
-        let peak = |c: &mut Ladder, seconds: f64| {
+        let mut c = Cutting::new();
+        let peak = |c: &mut Cutting, seconds: f64| {
             let mut m = 0.0f32;
             for _ in 0..(seconds * SR) as usize / BLOCK {
                 let mut b = [0.0f32; BLOCK];
@@ -841,7 +841,7 @@ mod tests {
         // RESO, CUTOFF and their level trim jump during a held note: no jump in the sound
         // sharper than the note's own edges
         let step = |turn: bool| {
-            let mut c = Ladder::new();
+            let mut c = Cutting::new();
             c.note_on(note(0, false, false));
             let mut out = Vec::new();
             for i in 0..200 {

@@ -214,10 +214,10 @@ pub trait SongDevice: Send {
     fn param_message(&mut self, ctrl: u8, value: u8) {
         self.set_param(ctrl, value);
     }
-    /// Not a slot (this fork): the song plays the 303s' "Analog 303" sound
-    /// ([`crate::analog303`]) instead of the original's.
+    /// Not a slot (this fork): the song plays the 303s' "Screaming" sound
+    /// ([`crate::screaming`]) instead of the original's.
     fn set_analog(&mut self, _on: bool) {}
-    /// Not a slot (this fork): the "Analog 303" sound is the "Ladder 303".
+    /// Not a slot (this fork): the "Screaming" sound is the "Cutting".
     fn set_ladder(&mut self, _on: bool) {}
     /// Slots 7 and 8, called once on every device by the song ctor (0x10011941, 0x10011985,
     /// slot 8 with tick 0) with the device's own track: the 303's set the track's quantisation
@@ -1419,9 +1419,9 @@ pub struct EngineState {
 /// The mixer and its devices: everything one block touches.
 pub struct Frame {
     pub state: MixerState,
-    /// This fork: the 303s play the "Analog 303" sound ([`Engine::set_analog`]).
+    /// This fork: the 303s play the "Screaming" sound ([`Engine::set_analog`]).
     pub analog: bool,
-    /// This fork: and that sound is the "Ladder 303" ([`Engine::set_ladder`]).
+    /// This fork: and that sound is the "Cutting" ([`Engine::set_ladder`]).
     pub ladder: bool,
     pub devices: Devices,
     /// `song+8`, run by every block.
@@ -3341,15 +3341,15 @@ impl Engine {
         self.frame.seq.set_shuffle(v);
     }
 
-    /// This fork (not a message of the original): the 303s play the "Analog 303" sound
-    /// ([`crate::analog303`]) instead of ReBirth 2.0's.
+    /// This fork (not a message of the original): the 303s play the "Screaming" sound
+    /// ([`crate::screaming`]) instead of ReBirth 2.0's.
     pub fn set_analog(&mut self, on: bool) {
         self.frame.analog = on;
         self.frame.devices.for_each(|d| d.set_analog(on));
     }
 
-    /// This fork: the "Analog 303" sound, while it plays, is the "Ladder 303"
-    /// ([`crate::ladder303`]).
+    /// This fork: the "Screaming" sound, while it plays, is the "Cutting"
+    /// ([`crate::cutting`]).
     pub fn set_ladder(&mut self, on: bool) {
         self.frame.ladder = on;
         self.frame.devices.for_each(|d| d.set_ladder(on));
