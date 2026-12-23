@@ -294,10 +294,23 @@ pub fn encode(state: &GenState) -> Vec<u8> {
         lines.push(format!("{key}.track={}", track_text(&state.limit_track[i])));
     }
     // the effects slots, by their panel ids
+    use orb_engine::frame::{SLOT, fx_in};
     let mut names = crate::link::fork_mixer_ids();
     names.extend(crate::link::song_mixer_ids());
     for (g, v, track) in &state.mixer_fx {
         if let Some((id, _)) = names.iter().find(|x| x.1 == *g) {
+            // a slot's effect alone, for the versions that do not know which one of two it is,
+            // and then with it
+            let is_slot = (SLOT..SLOT + 4).contains(g);
+            let marked = |v: &u8| is_slot && *v != fx_in(*v);
+            if marked(v) || track.iter().any(|e| marked(&e.1)) {
+                lines.push(format!("{id}.held={v}"));
+                lines.push(format!("{id}.held.track={}", track_text(track)));
+                let plain: Vec<(i32, u8)> = track.iter().map(|e| (e.0, fx_in(e.1))).collect();
+                lines.push(format!("{id}={}", fx_in(*v)));
+                lines.push(format!("{id}.track={}", track_text(&plain)));
+                continue;
+            }
             lines.push(format!("{id}={v}"));
             lines.push(format!("{id}.track={}", track_text(track)));
         }
@@ -581,6 +594,8 @@ pub fn decode(body: &[u8]) -> Option<GenState> {
     }
     // the effects slots (an older file without them: a new song's)
     for (id, g) in crate::link::fork_mixer_ids() {
+        let held = format!("{id}.held");
+        let id = if get(&held).is_some() { held } else { id };
         let Some(v) = get(&id).and_then(|v| v.parse::<u32>().ok()) else {
             continue;
         };

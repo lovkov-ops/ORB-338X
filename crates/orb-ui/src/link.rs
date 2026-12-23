@@ -718,6 +718,92 @@ fn events_of(track: &[TrackEvent], ctrl: u8) -> Vec<(i32, u8)> {
     l
 }
 
+/// The channel (0..4) and insert (0 DIST, 1 PCF) that parameter `key` is the amount of. An
+/// insert's amount is heard while its key is on, and the panel has one knob for the two: such a
+/// parameter's values are the knob's, 0 while the key is off, and what is sent for them moves
+/// the key as well ([`key_events`]).
+fn insert_of((d, ctrl): Key) -> Option<(usize, usize)> {
+    use orb_engine::frame::{MORE, WET};
+    if d != Device::Mixer.id() || !(WET..MORE).contains(&ctrl) {
+        return None;
+    }
+    let x = usize::from(ctrl - WET);
+    (x % 3 < 2).then_some((x / 3, x % 3))
+}
+
+/// The controller of an insert's key that an automation moves: the DIST's own, the PCF's of
+/// more channels.
+fn key_ctrl((c, k): (usize, usize)) -> u8 {
+    match k {
+        0 => 9 + 6 * c as u8,
+        _ => orb_engine::frame::MORE + 2 * c as u8,
+    }
+}
+
+/// The song's PCF's channel.
+const PCF_ID: u8 = 2;
+
+/// Parameter `key`'s events in its track; of an insert's amount what its knob does (from the
+/// song's start on; what has no event is as `mixer` has it), where `start`, if above 0, is the
+/// amount at the song's start when the song has none. After the key goes off the next event of
+/// the amount counts again, as of any other knob.
+fn values_of(track: &[TrackEvent], mixer: &MixerParams, key: Key, start: u8) -> Vec<(i32, u8)> {
+    use orb_engine::frame::WET_FULL;
+    let Some((c, k)) = insert_of(key) else {
+        return events_of(track, key.1);
+    };
+    let own = key_ctrl((c, k));
+    let mut id = mixer.pcf_id;
+    let mut on = match k {
+        0 => mixer.channels[c].dist != 0,
+        _ => mixer.more[c][0] != 0,
+    };
+    let mut wet = match start {
+        0 => mixer.wet[c][k],
+        v => v,
+    };
+    let mut out: Vec<(i32, u8)> = Vec::new();
+    let mut i = 0;
+    let mut tick = 0;
+    loop {
+        // the events of one tick, the first ones with those before the start
+        let (mut keyed, mut moved) = (tick == 0, false);
+        while let Some(e) = track.get(i).filter(|e| e.tick <= tick) {
+            if e.ctrl == own {
+                (on, keyed) = (e.value != 0, true);
+            } else if k == 1 && e.ctrl == PCF_ID {
+                (id, keyed) = (e.value, true);
+            } else if e.ctrl == key.1 {
+                (wet, moved) = (e.value.min(WET_FULL), true);
+            }
+            i += 1;
+        }
+        let sounds = on || (k == 1 && usize::from(id) == c + 1);
+        if keyed || moved {
+            let v = if sounds || !keyed { wet } else { 0 };
+            if out.last().is_none_or(|l| l.1 != v) {
+                out.push((tick, v));
+            }
+        }
+        match track.get(i) {
+            Some(e) => tick = e.tick,
+            None => return out,
+        }
+    }
+}
+
+/// The key's events for an insert's amount's `values`: on while they are above 0.
+fn key_events(values: &[(i32, u8)]) -> Vec<(i32, u8)> {
+    let mut out: Vec<(i32, u8)> = Vec::new();
+    for &(t, v) in values {
+        let on = u8::from(v > 0);
+        if out.last().is_none_or(|l| l.1 != on) {
+            out.push((t, on));
+        }
+    }
+    out
+}
+
 /// The bars of the rows' tracks (the arranger's, this fork).
 fn row_cells(tracks: &[Vec<TrackEvent>; 9]) -> [Vec<u8>; 4] {
     ROW_DEVICES.map(|d| orb_engine::seq::cells(&tracks[d as usize]))
@@ -1062,6 +1148,7 @@ impl Link {
         self.kit = samples;
         self.machine_kit = [None, None];
         self.loaded = std::array::from_fn(|t| engine.frame.seq.events(t).to_vec());
+        self.mixer = engine.frame.devices.mixer.live;
         self.loaded_at = None;
         self.cells = row_cells(&self.loaded);
         self.arranges_sent = 0;
@@ -1570,6 +1657,9 @@ impl Link {
     /// This fork: another controller this fork adds (the master's limiter) as a song keeps it,
     /// its value and its track events `(tick, value)`, to the newest song.
     pub fn send_fork_track(&mut self, device: Device, ctrl: u8, value: u8, events: &[(i32, u8)]) {
+        if device == Device::Mixer {
+            self.mixer.set_fork(ctrl, value);
+        }
         self.backlog.push_back(Command::ForkTrack {
             device,
             ctrl,
@@ -1755,8 +1845,8 @@ impl Link {
     fn follow_lanes(&mut self, was: &[Vec<TrackEvent>; 9]) {
         let keys: Vec<Key> = self.lanes.keys().copied().collect();
         for key in keys {
-            let before = events_of(&was[key.0 as usize], key.1);
-            let now = events_of(&self.loaded[key.0 as usize], key.1);
+            let before = values_of(&was[key.0 as usize], &self.mixer, key, 0);
+            let now = self.values(key, 0);
             let Some((lo, hi)) = changed(&before, &now) else {
                 continue;
             };
@@ -1766,7 +1856,9 @@ impl Link {
                 // without points it is no lane any more
                 if lane.points.is_empty() {
                     self.lanes.remove(&key);
-                    self.send_events(key, false, &now);
+                    self.send_values(key, false, &now);
+                } else if !self.key_follows(key, &now) {
+                    self.send_values(key, true, &now);
                 }
             }
         }
@@ -1797,7 +1889,7 @@ impl Link {
             return false;
         }
         let mut lane = self.lanes.get(&key).cloned().unwrap_or_else(|| {
-            let mut under = events_of(&self.loaded[key.0 as usize], key.1);
+            let mut under = self.values(key, start);
             if under.first().is_none_or(|e| e.0 > 0) {
                 under.insert(0, (0, start));
             }
@@ -1827,7 +1919,7 @@ impl Link {
     pub fn clear_lane(&mut self, key: Key) -> Option<u8> {
         let under = match self.lanes.get(&key) {
             Some(lane) => lane.under.clone(),
-            None => events_of(&self.loaded[key.0 as usize], key.1),
+            None => self.values(key, 0),
         };
         if !can_have(key) || !(self.lanes.contains_key(&key) || under.iter().any(|e| e.0 > 0)) {
             return None;
@@ -1836,7 +1928,7 @@ impl Link {
         // a track without a start value has none after
         let rest: Vec<(i32, u8)> = under.iter().copied().filter(|e| e.0 <= 0).collect();
         self.lanes.remove(&key);
-        self.send_events(key, false, &rest);
+        self.send_values(key, false, &rest);
         self.cleared.entry(key).or_default().push(under);
         self.flush_marked();
         Some(start)
@@ -1856,7 +1948,7 @@ impl Link {
             while depth(&self.cleared) > depth(then) {
                 let under = self.cleared.get_mut(&key).and_then(Vec::pop);
                 self.lanes.remove(&key);
-                self.send_events(key, false, &under.unwrap_or_default());
+                self.send_values(key, false, &under.unwrap_or_default());
             }
             while depth(&self.cleared) < depth(then) {
                 if self.clear_lane(key).is_none() {
@@ -1877,10 +1969,11 @@ impl Link {
         let all: usize = self.loaded.iter().map(Vec::len).sum();
         let had = &self.loaded[key.0 as usize];
         let had = had.iter().filter(|e| e.ctrl == key.1).count();
-        if events.len() > had && all - had + events.len() > POOL_NODES - ROOM {
+        let keys = insert_of(key).map_or(0, |_| key_events(&events).len());
+        if events.len() > had && all - had + events.len() + keys > POOL_NODES - ROOM {
             return false;
         }
-        self.send_events(key, !lane.points.is_empty(), &events);
+        self.send_values(key, !lane.points.is_empty(), &events);
         if lane.points.is_empty() {
             self.lanes.remove(&key);
         } else {
@@ -1888,6 +1981,37 @@ impl Link {
         }
         self.flush_marked();
         true
+    }
+
+    /// Parameter `key`'s events as the song has them now ([`values_of`]).
+    pub fn values(&self, key: Key, start: u8) -> Vec<(i32, u8)> {
+        values_of(&self.loaded[key.0 as usize], &self.mixer, key, start)
+    }
+
+    /// Whether the key of an insert's amount is on where `values`, its amount's, are above 0.
+    fn key_follows(&self, key: Key, values: &[(i32, u8)]) -> bool {
+        let Some((c, k)) = insert_of(key) else {
+            return true;
+        };
+        let track = &self.loaded[key.0 as usize];
+        // the song's PCF is the channel's all along
+        let ids = events_of(track, PCF_ID);
+        let its = |id: u8| usize::from(id) == c + 1;
+        if k == 1 && !ids.is_empty() && ids.iter().all(|e| its(e.1)) {
+            return true;
+        }
+        events_of(track, key_ctrl((c, k))) == key_events(values)
+    }
+
+    /// Parameter `key`'s events become `events`; with an insert's amount its key goes on and
+    /// off.
+    fn send_values(&mut self, key: Key, kept: bool, events: &[(i32, u8)]) {
+        self.send_events(key, kept, events);
+        if let Some(at) = insert_of(key)
+            && !self.key_follows(key, events)
+        {
+            self.send_events((key.0, key_ctrl(at)), kept, &key_events(events));
+        }
     }
 
     fn send_events(&mut self, (d, ctrl): Key, kept: bool, events: &[(i32, u8)]) {
@@ -1932,6 +2056,10 @@ impl Link {
         let s = *self.player.snapshot();
         self.refresh_tracks();
         self.mixer = s.mixer;
+        panel.insert_lanes = Default::default();
+        for (c, k) in self.lanes.keys().filter_map(|&key| insert_of(key)) {
+            panel.insert_lanes[c][k] = true;
+        }
         // the meters and the running lights follow every call
         for c in 0..4 {
             panel.meters.insert(

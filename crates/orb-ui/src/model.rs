@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use orb_engine::frame::voices::VoiceMix;
+use orb_engine::frame::{SLOT_B, fx_in};
 use orb_engine::step_fx::{self, StepFx};
 use orb_engine::step_own::{self, StepOwn};
 
@@ -346,6 +347,12 @@ pub struct Panel {
     /// This fork: the effect each effects slot holds, top to bottom (the mixer's `SLOT`
     /// controllers, `mixer.slot1`..`4`; [`FX_KINDS`] order).
     pub slots: [u8; 4],
+    /// The slots marked as an effect's second one (`orb_engine::frame::SLOT_B`), and the
+    /// engine's wet amounts of the channels' DIST and PCF: what their knobs show while on.
+    slot_b: [bool; 4],
+    wet: [[i32; 2]; 4],
+    /// This fork: the channels' DIST and PCF whose amount the song has points for (the link's).
+    pub insert_lanes: [[bool; 2]; 4],
     /// Meter states 0..=10 by control id (mixer, master, effect input); engine-fed.
     pub meters: HashMap<String, u8>,
     /// The compressor's nine gain-reduction LEDs: 0 off, 1 green, 2 amber, 3 red.
@@ -576,6 +583,13 @@ pub fn fx_instance(name: &str) -> Option<(u8, usize)> {
     }
 }
 
+/// This fork: whether slot `s` holds the second one of an effect whose first is in a slot too
+/// (it is named with a 2).
+pub fn is_second_of_two(codes: &[u8; 4], s: usize) -> bool {
+    use orb_engine::frame::{fx_in, instance_in, slot_of};
+    instance_in(codes, s) > 0 && slot_of(codes, fx_in(codes[s]), 0).is_some()
+}
+
 /// This fork: the section and kind of a DIST's kind lamp (`dist_b.kind3` → `("dist_b", 3)`).
 pub fn dist_kind_lamp(id: &str) -> Option<(&str, i32)> {
     let (sec, name) = id.split_once('.')?;
@@ -618,6 +632,9 @@ impl Panel {
             comp_id: 0,
             more: [[false; 2]; 4],
             slots: orb_engine::frame::DEFAULT_SLOTS,
+            slot_b: [false; 4],
+            wet: [[127; 2]; 4],
+            insert_lanes: [[false; 2]; 4],
             meters: HashMap::new(),
             gr_leds: [0; 9],
             gr_leds_b: [0; 9],
@@ -876,7 +893,7 @@ impl Panel {
             pcf_id: self.pcf_id,
             comp_id: self.comp_id,
             more: self.more,
-            slots: self.slots,
+            slots: self.slot_codes(),
             solo: self.solo,
             mute: self.mute,
             drum_solo: self.drum_solo,
@@ -894,12 +911,7 @@ impl Panel {
     /// Brings `e` back, sending the engine only what differs from now, as the controls'
     /// own changes would.
     pub fn restore(&mut self, e: &Edits) {
-        for s in 0..4 {
-            if self.slots[s] != e.slots[s] {
-                self.slots[s] = e.slots[s];
-                self.set_event(&format!("mixer.slot{}", s + 1), e.slots[s] as i32);
-            }
-        }
+        self.set_slots(e.slots);
         /// The ids whose value `then` has and `now` has not, in order.
         fn diff<V: PartialEq>(now: &HashMap<String, V>, then: &HashMap<String, V>) -> Vec<String> {
             let mut ids: Vec<String> = then
@@ -1117,7 +1129,12 @@ impl Panel {
         if let Some((c, name)) = mixer_insert(id) {
             let old = self.knobs.insert(id.into(), p).unwrap_or(0);
             let (was, on) = (behavior::knob_send(old) > 0, self.knob_on(id));
-            if on != was {
+            let k = ["dist", "pcf"].iter().position(|&n| n == name);
+            if !on && was && self.transport.song_mode && k.is_some_and(|k| self.insert_lanes[c][k])
+            {
+                // the song's points move it on from 0 as from any other value: its key stays on
+                self.set_event(&format!("{id}_wet"), 0);
+            } else if on != was {
                 self.insert_on(c, name, on);
             }
             // how much of the effect is heard (this fork): the knob's value while it is on
@@ -1164,10 +1181,44 @@ impl Panel {
         }
     }
 
-    /// This fork: the slot (0..4) that holds instance `inst` of effect `fx` (0 the upper of
-    /// the slots that hold it, 1 the lower), if any.
+    /// This fork: the slots as the engine has them: the effects, and which are second ones.
+    pub fn slot_codes(&self) -> [u8; 4] {
+        std::array::from_fn(|s| self.slots[s] | (u8::from(self.slot_b[s]) * SLOT_B))
+    }
+
+    /// This fork: which one of its effect slot `s` holds, 0 the song's own, 1 the second.
+    pub fn slot_instance(&self, s: usize) -> usize {
+        orb_engine::frame::instance_in(&self.slot_codes(), s)
+    }
+
+    /// This fork: the slot (0..4) that holds instance `inst` of effect `fx`, if any.
     pub fn slot_of(&self, fx: u8, inst: usize) -> Option<usize> {
-        (0..4).filter(|&s| self.slots[s] == fx).nth(inst)
+        orb_engine::frame::slot_of(&self.slot_codes(), fx, inst)
+    }
+
+    /// This fork: the slots become `codes`, sent where they differ; the ones that hold a second
+    /// one first, so that none is taken for the first of its effect on the way.
+    fn set_slots(&mut self, codes: [u8; 4]) {
+        let now = self.slot_codes();
+        let mut order = [0, 1, 2, 3];
+        order.sort_by_key(|&s: &usize| codes[s] & SLOT_B == 0);
+        for s in order.into_iter().filter(|&s| now[s] != codes[s]) {
+            (self.slots[s], self.slot_b[s]) = (fx_in(codes[s]), codes[s] & SLOT_B != 0);
+            self.set_event(&format!("mixer.slot{}", s + 1), codes[s] as i32);
+        }
+    }
+
+    /// This fork: the slots hold `held`, an effect and which one of it each: a second one is
+    /// marked where its place does not say it.
+    fn hold(&mut self, held: [(u8, usize); 4]) {
+        let marked = self.slot_codes().map(|c| c & SLOT_B != 0);
+        let codes = std::array::from_fn(|s| {
+            let (fx, inst) = held[s];
+            let stays = marked[s] && self.slots[s] == fx;
+            let mark = inst > 0 && (stays || !held[..s].contains(&(fx, 0)));
+            fx | (u8::from(mark) * SLOT_B)
+        });
+        self.set_slots(codes);
     }
 
     /// This fork: whether a section's or a mixer knob's effect is in no slot (not drawn).
@@ -1189,11 +1240,14 @@ impl Panel {
     }
 
     /// This fork: effect `fx` into slot `s` ([`Panel::can_put`]), sent; the effect that was
-    /// there is in no slot then (not heard; its settings are kept).
+    /// there is in no slot then (not heard; its settings are kept). Another one of `fx` stays the
+    /// one it is, with its settings and the channels' knobs, wherever the new one goes.
     pub fn put_slot(&mut self, s: usize, fx: u8) {
         if self.can_put(s, fx) {
-            self.slots[s] = fx;
-            self.set_event(&format!("mixer.slot{}", s + 1), fx as i32);
+            let mut held = std::array::from_fn(|o| (self.slots[o], self.slot_instance(o)));
+            let first = (0..4).any(|o| o != s && held[o] == (fx, 0));
+            held[s] = (fx, usize::from(first));
+            self.hold(held);
         }
     }
 
@@ -1202,10 +1256,9 @@ impl Panel {
         if a >= 4 || b >= 4 || self.slots[a] == self.slots[b] {
             return;
         }
-        self.slots.swap(a, b);
-        for s in [a, b] {
-            self.set_event(&format!("mixer.slot{}", s + 1), self.slots[s] as i32);
-        }
+        let mut held = std::array::from_fn(|o| (self.slots[o], self.slot_instance(o)));
+        held.swap(a, b);
+        self.hold(held);
     }
 
     /// Whether a knob is above 0 (the mixer's DIST, PCF and COMP knobs: on).
@@ -1255,6 +1308,8 @@ impl Panel {
             (true, Some(x)) if x != c => set_more(self, c, true),
             (true, Some(_)) => {}
             (false, Some(x)) if x == c => {
+                // (its own `more`: an automation's)
+                set_more(self, c, false);
                 let next = (0..4).find(|&j| self.more[j][k]);
                 if let Some(j) = next {
                     set_more(self, j, false);
@@ -1266,8 +1321,16 @@ impl Panel {
         self.sync_insert_knobs();
     }
 
+    /// Where channel `c`'s DIST (`k` 0) or PCF (1) knob is while on, by the engine's amount.
+    fn wet_knob(&self, c: usize, k: usize) -> i32 {
+        match self.wet[c][k] {
+            127.. => KNOB_MAX,
+            v => behavior::knob_from_engine(v),
+        }
+    }
+
     /// The mixer's PCF and COMP knobs as `pcf_id`, `comp_id` and `more` have them: a channel
-    /// that has the effect on (its knob at the top if it was at 0), the others at 0.
+    /// that has the effect on (its knob at its amount if it was at 0), the others at 0.
     fn sync_insert_knobs(&mut self) {
         for c in 0..4 {
             for (name, chosen) in [
@@ -1279,7 +1342,12 @@ impl Panel {
                     continue;
                 }
                 if chosen && !self.knob_on(&id) {
-                    self.knobs.insert(id, KNOB_MAX);
+                    let p = if name == "pcf" {
+                        self.wet_knob(c, 1)
+                    } else {
+                        KNOB_MAX
+                    };
+                    self.knobs.insert(id, p);
                 } else if !chosen && self.knob_on(&id) {
                     self.knobs.insert(id, 0);
                 }
@@ -1376,6 +1444,11 @@ impl Panel {
             .filter(|k| mixer_insert(k).is_some())
         {
             // an insert's wet amount (this fork): the knob's value while it is on
+            if let Some((c, name)) = mixer_insert(knob)
+                && let Some(k) = ["dist", "pcf"].iter().position(|&n| n == name)
+            {
+                self.wet[c][k] = v;
+            }
             if self.held.as_deref() != Some(knob)
                 && self.knob_on(knob)
                 && v > 0
@@ -1384,11 +1457,12 @@ impl Panel {
                 self.knobs
                     .insert(knob.into(), behavior::knob_from_engine(v));
             }
-        } else if let Some((_, "dist")) = mixer_insert(id) {
-            // the original's key, 0 or 1: the knob at 0, or at the top if it was at 0
+        } else if let Some((c, "dist")) = mixer_insert(id) {
+            // the original's key, 0 or 1: the knob at 0, or at the wet amount if it was at 0
             let on = v != 0;
             if on != self.knob_on(id) {
-                self.knobs.insert(id.into(), if on { KNOB_MAX } else { 0 });
+                let p = if on { self.wet_knob(c, 0) } else { 0 };
+                self.knobs.insert(id.into(), p);
             }
         } else if let Some(p) = self.knobs.get_mut(id) {
             if behavior::is_tune(id) {
@@ -1414,7 +1488,7 @@ impl Panel {
             .and_then(|n| n.checked_sub(1))
             .filter(|&s| s < 4)
         {
-            self.slots[s] = v as u8;
+            (self.slots[s], self.slot_b[s]) = (fx_in(v as u8), v as u8 & SLOT_B != 0);
         } else if let Some((c, k)) = more_of(id) {
             self.more[c][k] = v != 0;
             self.sync_insert_knobs();
@@ -1546,8 +1620,11 @@ impl Panel {
     /// The name of the effect slot `slot` holds (this fork), as the mixer's knobs have it.
     pub fn slot_name(&self, slot: usize) -> String {
         let kind = |s: usize| FX_KINDS.get(self.slots[s] as usize).copied().unwrap_or("");
-        let second = (0..slot).any(|s| self.slots[s] == self.slots[slot]);
-        let n = if second { " 2" } else { "" };
+        let n = if is_second_of_two(&self.slot_codes(), slot) {
+            " 2"
+        } else {
+            ""
+        };
         kind(slot).to_uppercase() + n
     }
 
@@ -2972,10 +3049,12 @@ mod tests {
         p.put_slot(1, FX_DIST);
         assert_eq!(p.slots, [FX_DELAY, FX_DIST, FX_DELAY, FX_DIST]);
         assert!(!p.can_put(0, FX_DIST));
-        // the second DIST's face and knobs where the lower slot is (the fourth)
+        // the second DIST's face and knobs where it was put, above the first, which stays the
+        // first
         assert!(!p.out_of_slots("dist_b", "amount") && p.out_of_slots("comp_b", "ratio"));
-        assert_eq!(p.slot_dy("dist_b", "amount"), 180.0);
-        assert_eq!(p.slot_dy("mixer2", "dist_b"), 44.0);
+        assert_eq!(p.slot_dy("dist_b", "amount"), 0.0);
+        assert_eq!(p.slot_dy("dist", "amount"), 180.0);
+        assert_eq!(p.slot_dy("mixer2", "dist"), 44.0);
         // the compressor is no slot's (each channel's own)
         assert!(!p.can_put(1, FX_COMP));
         p.put_slot(1, FX_RVRB);

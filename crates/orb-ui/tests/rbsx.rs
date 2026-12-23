@@ -528,7 +528,7 @@ fn an_rbsx_keeps_the_master_limiter_and_its_moves() {
 /// effects' settings and the channels' knobs of them, and their song-mode moves.
 #[test]
 fn an_rbsx_keeps_the_effects_slots() {
-    use orb_engine::frame::{FX_PCF, WET_B};
+    use orb_engine::frame::{FX_PCF, SLOT_B, WET_B};
     use orb_engine::song::Device;
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::new();
@@ -557,7 +557,7 @@ fn an_rbsx_keeps_the_effects_slots() {
         .send_fork_track(Device::Mixer, WET_B + 4, 127, &moves);
     h.calls(2);
     let snap = *h.app.link.as_mut().unwrap().player().snapshot();
-    assert_eq!(snap.mixer.slots[0], FX_PCF);
+    assert_eq!(snap.mixer.slots[0], FX_PCF | SLOT_B, "the second one");
     assert_eq!(snap.mixer.wet_b[1][1], 127);
     assert_eq!(snap.mixer.eq[0], [127, 64, 0]);
     assert_eq!(snap.mixer.dist_kind, [3, 7]);
@@ -599,7 +599,7 @@ fn an_rbsx_keeps_the_effects_slots() {
     assert!(h2.app.panel.radio_on("dist.kind3") && !h2.app.panel.radio_on("dist.kind0"));
     assert!(h2.app.panel.radio_on("dist_b.kind7"));
     assert_eq!(h2.app.panel.value("mixer1.eq_lo"), Some(127));
-    assert_eq!(h2.app.panel.slots, snap.mixer.slots);
+    assert_eq!(h2.app.panel.slot_codes(), snap.mixer.slots);
     assert!(!h2.app.panel.out_of_slots("pcf_b", "freq"));
     assert!(!h2.app.doc.modified, "opening is no edit");
 
@@ -664,7 +664,7 @@ fn an_rbsx_keeps_the_pitch_shifter() {
 /// it.
 #[test]
 fn an_rbsx_keeps_the_reverb() {
-    use orb_engine::frame::FX_RVRB;
+    use orb_engine::frame::{FX_RVRB, SLOT_B};
     let dir = tempfile::tempdir().unwrap();
     // a new song (pattern mode: a save keeps the live mixer)
     let mut h = Harness::new();
@@ -677,7 +677,7 @@ fn an_rbsx_keeps_the_reverb() {
     h.calls(2);
     h.calls(2);
     let snap = *h.app.link.as_mut().unwrap().player().snapshot();
-    assert_eq!(snap.mixer.slots[1], FX_RVRB);
+    assert_eq!(snap.mixer.slots[1], FX_RVRB | SLOT_B, "the second one");
     assert_eq!(snap.mixer.rvrb[0][1], 2);
     assert_eq!(snap.mixer.rvrb[0][3], 127);
     assert!(snap.mixer.rvrb_send[3][0] > 0);

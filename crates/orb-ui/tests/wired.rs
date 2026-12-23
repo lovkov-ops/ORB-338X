@@ -16,6 +16,7 @@ use orb_engine::tables::Tables;
 use orb_player::{Audio, CALL_FRAMES, Snapshot};
 use orb_ui::app::App;
 use orb_ui::arranger::SHOWN_BARS;
+use orb_ui::behavior;
 use orb_ui::layout::{self, PANEL_H, PANEL_W};
 use orb_ui::link::{Link, Msg};
 use orb_ui::model::{BAR, Panel};
@@ -1635,7 +1636,7 @@ fn the_second_dist_pcf_and_comp_reach_the_engine() {
     h.frame(vec![]);
     h.calls(2);
     let s = h.snap();
-    assert_eq!(s.mixer.slots[0], FX_PCF);
+    assert_eq!(s.mixer.slots[0], FX_PCF | orb_engine::frame::SLOT_B);
     assert_eq!(s.mixer.wet_b[1][1], 127);
     assert_eq!(s.mixer.pcf_b[4] as i32, before + 1);
     h.frame(vec![]);
@@ -7650,4 +7651,267 @@ fn the_glitchs_locator_follows_the_song() {
     h.calls(4);
     h.frame(vec![]);
     assert_eq!(h.app.panel.glitch_steps[0].at, None);
+}
+
+// ---- this fork: the inserts' automation and two of one effect ------------------------------
+
+impl Harness {
+    /// What the panel did reaches the engine, and what that did the panel.
+    fn settle(&mut self) {
+        self.frame(vec![]);
+        self.calls(2);
+        self.calls(1);
+    }
+}
+
+/// How much of channel `c`'s DIST (`k` 0) or PCF (1) the engine lets be heard: 0 while its key
+/// is off.
+fn heard(h: &mut Harness, c: usize, k: usize) -> u8 {
+    let m = h.audio.current_mut().frame.devices.mixer.live;
+    let on = match k {
+        0 => m.channels[c].dist != 0,
+        _ => usize::from(m.pcf_id) == c + 1 || m.more[c][0] != 0,
+    };
+    if on { m.wet[c][k] } else { 0 }
+}
+
+/// What the engine lets be heard of each channel's insert, and the panel's knobs of it.
+fn inserts(h: &mut Harness, name: &str) -> [(i32, i32); 4] {
+    std::array::from_fn(|c| {
+        let knob = h.app.panel.knob(&format!("mixer{}.{name}", c + 1));
+        let k = usize::from(name == "pcf");
+        (heard(h, c, k).into(), behavior::knob_send(knob))
+    })
+}
+
+/// (this fork) Points drawn for a channel's DIST or PCF are heard on every channel, also where
+/// the knob is at 0 (its key off) when they are drawn; the knob follows them. Undo takes them
+/// back to silence, pattern mode's knob is their start, and an `.rbsx` has them.
+#[test]
+fn an_inserts_points_are_heard_with_its_knob_at_0() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["dist", "pcf"] {
+        let mut h = Harness::new_song();
+        let knobs = |h: &mut Harness, v: i32| {
+            for c in 1..=4 {
+                let id = format!("mixer{c}.{name}");
+                h.app.panel.set_knob(&id, behavior::knob_from_engine(v));
+            }
+            h.settle();
+        };
+        knobs(&mut h, 0);
+        h.click_mode(2);
+        h.calls(2);
+        h.put(0, 0, 0);
+        h.put(0, 9, 0);
+        h.click("transport.stop");
+        h.settle();
+        for c in 0..4 {
+            h.app.zoom(c, 0);
+            let i = (h.app.lane_params().iter())
+                .position(|p| p.id == format!("mixer{}.{name}_wet", c + 1))
+                .unwrap();
+            h.app.choose_param(i);
+            h.wait();
+            h.click_at(h.app.point_at(768, 100.0));
+            h.calls(2);
+            assert_eq!(h.app.points().len(), 1, "{name} {c}");
+        }
+        let start = |h: &mut Harness| {
+            h.click("transport.stop");
+            h.settle();
+            inserts(h, name)
+        };
+        let end = |h: &mut Harness| {
+            h.click("transport.ff");
+            h.settle();
+            inserts(h, name)
+        };
+        assert_eq!(start(&mut h), [(0, 0); 4], "{name}");
+        assert_eq!(end(&mut h), [(100, 100); 4], "{name}");
+        // undone, and again
+        for _ in 0..4 {
+            h.app.undo();
+        }
+        h.settle();
+        assert!(h.app.link.as_ref().unwrap().lanes().is_empty());
+        assert_eq!(inserts(&mut h, name), [(0, 0); 4], "{name} undone");
+        for _ in 0..4 {
+            h.app.redo();
+        }
+        h.settle();
+        assert_eq!(inserts(&mut h, name), [(100, 100); 4], "{name} redone");
+        // pattern mode has its own knobs, and these are the points' start
+        h.click_mode(0);
+        h.settle();
+        assert_eq!(inserts(&mut h, name), [(0, 0); 4], "{name} pattern mode");
+        knobs(&mut h, 40);
+        assert_eq!(inserts(&mut h, name), [(40, 40); 4], "{name}");
+        h.click_mode(2);
+        h.settle();
+        assert_eq!(start(&mut h), [(40, 40); 4], "{name}");
+        assert_eq!(end(&mut h), [(100, 100); 4], "{name}");
+        // as saved
+        let file = dir.path().join(format!("{name}.rbsx"));
+        h.app.save_to(&file);
+        let mut o = Harness::new();
+        o.app.samples = Some(samples());
+        o.app.open_song(&file);
+        o.settle();
+        o.click_mode(2);
+        o.settle();
+        assert_eq!(start(&mut o), [(40, 40); 4], "{name} saved");
+        assert_eq!(end(&mut o), [(100, 100); 4], "{name} saved");
+        let lanes = |h: &Harness| h.app.link.as_ref().unwrap().lanes().clone();
+        assert_eq!(lanes(&o), lanes(&h), "{name}");
+        // the whole automation away: it stays at its start
+        o.app.zoom(3, 0);
+        let i = (o.app.lane_params().iter())
+            .position(|p| p.id == format!("mixer4.{name}_wet"))
+            .unwrap();
+        o.app.choose_param(i);
+        o.app.clear_param();
+        o.settle();
+        assert_eq!(inserts(&mut o, name)[3], (40, 40), "{name} cleared");
+    }
+}
+
+/// (this fork) A song of an older version has a DIST's points with the DIST's key off all along:
+/// they are heard. A knob turned to 0 while recording over points: silence there, and the
+/// points after it are heard again.
+#[test]
+fn an_inserts_older_points_and_a_recording_over_them() {
+    use orb_ui::automation::{Lane, Point, Shape};
+    let mut h = Harness::new_song();
+    let key = (Device::Mixer.id(), WET);
+    let point = |tick, value| Point {
+        tick,
+        value,
+        shape: Shape::Line(0),
+    };
+    let lane = Lane {
+        points: vec![point(768, 100), point(3072, 60)],
+        under: vec![(0, 0)],
+    };
+    let link = h.app.link.as_mut().unwrap();
+    link.load_lanes(&[(key, lane)]);
+    h.settle();
+    h.click_mode(2);
+    h.settle();
+    h.put(0, 0, 0);
+    h.put(0, 9, 0);
+    h.click("transport.stop");
+    h.settle();
+    assert_eq!(inserts(&mut h, "dist")[0], (0, 0));
+    h.click("transport.record");
+    h.click("transport.play");
+    while h.app.panel.transport.position < 780 {
+        h.calls(1);
+    }
+    let (heard, knob) = inserts(&mut h, "dist")[0];
+    assert!(
+        (95..=100).contains(&heard) && heard == knob,
+        "{heard} {knob}"
+    );
+    h.app.panel.set_knob("mixer1.dist", 0);
+    h.settle();
+    let from = h.app.panel.transport.position;
+    while h.app.panel.transport.position < 1500 {
+        h.calls(1);
+        assert_eq!(inserts(&mut h, "dist")[0], (0, 0));
+    }
+    h.click("transport.record");
+    h.click("transport.stop");
+    h.settle();
+    let values = h.app.link.as_ref().unwrap().values(key, 0);
+    let at = |t: i32| orb_ui::automation::value_at(&values, t);
+    assert_eq!((at(from), at(1490), at(3072)), (0, 0, 60), "{values:?}");
+    assert!(at(768) == 100 && at(2000) > 60, "{values:?}");
+    let lanes = h.app.link.as_ref().unwrap().lanes().clone();
+    assert_eq!(lanes[&key].render(), values);
+    while h.app.panel.transport.position < 3072 {
+        h.click("transport.ff");
+        h.calls(2);
+    }
+    assert_eq!(inserts(&mut h, "dist")[0], (60, 60));
+}
+
+/// (this fork) A second one of an effect, put in a slot above the first: the first keeps its
+/// settings, the channels' knobs and its place; taken away again the first is as it was; and so
+/// when the first is taken away. As saved, too.
+#[test]
+fn a_second_effect_leaves_the_first_as_it_is() {
+    use orb_engine::frame::{FX_DIST, FX_PCF, FX_RVRB, fx_in, slot_of};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new_song();
+    assert_eq!(h.app.panel.slot_of(FX_RVRB, 0), Some(3));
+    let knob = |h: &Harness, id: &str| behavior::knob_send(h.app.panel.knob(id));
+    h.app.panel.set_knob("mixer2.rvrb", 400);
+    let send = knob(&h, "mixer2.rvrb");
+    let engine = |h: &mut Harness| h.audio.current_mut().frame.devices.mixer.live;
+    h.settle();
+    let hall = engine(&mut h).rvrb[0];
+    // the second, on slot 1, a plate
+    h.app.panel.put_slot(0, FX_RVRB);
+    h.settle();
+    let m = engine(&mut h);
+    assert_eq!(slot_of(&m.slots, FX_RVRB, 0), Some(3));
+    assert_eq!(slot_of(&m.slots, FX_RVRB, 1), Some(0));
+    assert_eq!(i32::from(m.rvrb_send[1][0]), send);
+    assert_eq!(m.rvrb_send[1][1], 0);
+    assert_eq!(h.app.panel.slot_dy("mixer2", "rvrb"), 66.0);
+    assert_eq!(h.app.panel.slot_dy("mixer2", "rvrb_b"), 0.0);
+    assert_eq!(h.app.panel.slot_name(3), "RVRB");
+    assert_eq!(h.app.panel.slot_name(0), "RVRB 2");
+    let id = orb_engine::frame::RVRB + 5;
+    let kind = orb_ui::link::fork_mixer_ids();
+    let (id, _) = kind.iter().find(|x| x.1 == id + 1).unwrap();
+    h.app.panel.adopt(id, 2);
+    h.app.link.as_mut().unwrap().send_value(id, 2);
+    h.settle();
+    let plate = engine(&mut h).rvrb[1];
+    assert_ne!(plate, hall);
+    // saved and opened: as it is; an older version reads the effects alone
+    let file = dir.path().join("a.rbsx");
+    h.app.save_to(&file);
+    let bytes = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+    assert!(bytes.contains("mixer.slot1=0\n") && bytes.contains("mixer.slot1.held=64\n"));
+    let mut o = Harness::new();
+    o.app.samples = Some(samples());
+    o.app.open_song(&file);
+    o.settle();
+    assert_eq!(engine(&mut o).slots, engine(&mut h).slots);
+    assert_eq!(o.app.panel.slot_codes(), h.app.panel.slot_codes());
+    assert_eq!(engine(&mut o).rvrb, [hall, plate]);
+    // the plate away: the hall is there
+    o.app.panel.put_slot(0, FX_DIST);
+    o.settle();
+    let m = engine(&mut o);
+    assert_eq!(slot_of(&m.slots, FX_RVRB, 0), Some(3));
+    assert_eq!((m.rvrb[0], i32::from(m.rvrb_send[1][0])), (hall, send));
+    // the hall away: the plate stays the plate
+    h.app.panel.put_slot(3, FX_PCF);
+    h.settle();
+    let m = engine(&mut h);
+    assert_eq!(slot_of(&m.slots, FX_RVRB, 0), None);
+    assert_eq!(slot_of(&m.slots, FX_RVRB, 1), Some(0));
+    assert_eq!(h.app.panel.slot_name(0), "RVRB");
+    assert!(h.app.panel.out_of_slots("rvrb", "") && !h.app.panel.out_of_slots("rvrb_b", ""));
+    // and moves with its settings; Undo's way back
+    h.app.panel.swap_slots(0, 2);
+    h.settle();
+    assert_eq!(h.app.panel.slot_of(FX_RVRB, 1), Some(2));
+    // the lower one of two without marks (an older song's) keeps its own when the upper goes
+    let mut p = Panel::new();
+    p.put_slot(0, FX_DIST);
+    let upper = p.slot_of(FX_DIST, 1).unwrap();
+    assert_eq!((upper, fx_in(p.slot_codes()[0])), (0, FX_DIST));
+    p.adopt("mixer.slot1", FX_DIST.into());
+    p.adopt("mixer.slot2", FX_DIST.into());
+    assert_eq!(p.slot_of(FX_DIST, 1), Some(1));
+    p.put_slot(0, FX_RVRB);
+    assert_eq!(
+        (p.slot_of(FX_DIST, 0), p.slot_of(FX_DIST, 1)),
+        (None, Some(1))
+    );
 }

@@ -1627,6 +1627,60 @@ fn a_second_dist_pcf_and_comp() {
     assert_eq!(COMP_B + 3, 124);
 }
 
+/// This fork: a slot marked with [`SLOT_B`] holds the second one of its effect wherever the first
+/// one is: heard as a second one below the first, above it (the sends and the effects of the
+/// slots between them do not hear the order) and alone.
+#[test]
+fn a_marked_slot_holds_the_second_one() {
+    let render = |slots: [u8; 4], setup: &dyn Fn(&mut Engine)| {
+        let mut d = Devices::implemented(None);
+        for c in 0..4 {
+            d.channels[c] = Box::new(Ramp(c as u32));
+        }
+        let mut e = Engine::new(tables(), d);
+        for (s, fx) in slots.into_iter().enumerate() {
+            e.mixer_global(SLOT + s as u8, fx);
+        }
+        setup(&mut e);
+        let mut buf = vec![0i16; 2 * 64 * 400];
+        e.render(&mut buf, 64 * 400);
+        buf
+    };
+    let b = SLOT_B;
+    let g = FX_GLITCH;
+    for (fx, second, first) in [
+        (FX_DELAY, SEND_B, None),
+        (FX_RVRB, RVRB_SEND + 1, Some(RVRB_SEND)),
+        (FX_CHO, MOD_SEND + 1, Some(MOD_SEND)),
+        (FX_PHA, MOD_SEND + 5, Some(MOD_SEND + 4)),
+        (FX_DIST, WET_B, None),
+        (FX_PCF, WET_B + 1, None),
+    ] {
+        let set = |e: &mut Engine| {
+            e.mixer_global(second, 100);
+            if let Some(f) = first {
+                e.mixer_global(f, 60);
+            }
+        };
+        let none = render([fx, g, g, fx], &|_| {});
+        let below = render([fx, g, g, fx], &set);
+        assert_ne!(below, none, "{fx}");
+        assert_eq!(render([fx, g, g, fx | b], &set), below, "{fx}");
+        assert_eq!(render([fx | b, g, g, fx], &set), below, "{fx} above");
+        // alone it is the second still
+        let alone = render([g, fx | b, g, g], &set);
+        assert_ne!(alone, render([g, fx, g, g], &set), "{fx} alone");
+        assert_ne!(alone, render([g; 4], &set), "{fx} alone, heard");
+    }
+    let mut m = MixerParams::default();
+    m.set_fork(SLOT, FX_COMP | b);
+    assert_eq!(m.slots[0], FX_RVRB | b);
+    assert_eq!(
+        (slot_of(&m.slots, FX_RVRB, 1), instance_in(&m.slots, 0)),
+        (Some(0), 1)
+    );
+}
+
 /// This fork: each channel's EQ (HI, MID, LO): all at 0 dB the original's sound; a band moved
 /// changes only its channel, and back at 0 dB the sound is the original's again.
 #[test]

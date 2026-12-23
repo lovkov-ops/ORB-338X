@@ -22,7 +22,7 @@ use orb_engine::seq::{LAST_EVENT_TICK, automates};
 use orb_engine::song::Device;
 
 use crate::link::{MixerTarget, ccomp_of, controls, mixer_target, song_comp_id};
-use crate::model::FX_KINDS;
+use crate::model::{FX_KINDS, is_second_of_two};
 
 /// A parameter in a row's list.
 #[derive(Clone, Debug, PartialEq)]
@@ -202,14 +202,14 @@ pub fn label_of(kind: &str) -> String {
 /// The effect in slot `s` as the panel's controls name it: its kind, and whether it is the
 /// second of two.
 pub fn slot_effect(slots: &[u8; 4], s: usize) -> Option<(&'static str, bool)> {
-    let fx = *slots.get(s)?;
+    let fx = orb_engine::frame::fx_in(*slots.get(s)?);
     let kind = *FX_KINDS.get(fx as usize)?;
-    Some((kind, slots[..s].contains(&fx)))
+    Some((kind, orb_engine::frame::instance_in(slots, s) > 0))
 }
 
 /// The parameters of the arranger's row `row`: a machine's (0..=3), an effects slot's (4..=7)
-/// or the master's, with the effects that are in `slots` and the song's compressor on `comp_id`'s
-/// channel (2..=5: 1..=4).
+/// or the master's, with the effects that are in `slots` (`Panel::slot_codes`) and the song's
+/// compressor on `comp_id`'s channel (2..=5: 1..=4).
 pub fn params(row: usize, slots: &[u8; 4], comp_id: u8) -> Vec<Param> {
     let param = |id: String, label: &str| param(id, label, comp_id);
     let mut l: Vec<Option<Param>> = Vec::new();
@@ -237,7 +237,7 @@ pub fn params(row: usize, slots: &[u8; 4], comp_id: u8) -> Vec<Param> {
                     ("dist" | "pcf", false) => format!("{channel}.{kind}_wet"),
                     _ => format!("{channel}.{kind}"),
                 };
-                let n = if second { " 2" } else { "" };
+                let n = if is_second_of_two(slots, s) { " 2" } else { "" };
                 l.push(param(id, &format!("{}{n}", label_of(kind))));
             }
             l.extend(CHANNEL.map(|(n, label)| param(format!("{channel}.{n}"), label)));

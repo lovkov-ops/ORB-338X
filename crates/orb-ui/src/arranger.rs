@@ -402,7 +402,7 @@ impl App {
     /// the engine's): the song's become the panel's (`to_song`), or the panel's the song's.
     fn start_values(&mut self, to_song: bool) {
         let all: Vec<Param> = (0..ROWS)
-            .flat_map(|r| params(r, &self.panel.slots, self.panel.comp_id))
+            .flat_map(|r| params(r, &self.panel.slot_codes(), self.panel.comp_id))
             .collect();
         for par in all {
             let key = (par.device.id(), par.ctrl);
@@ -416,6 +416,13 @@ impl App {
             let start = value_at(&lane.under, 0);
             link.forward(&mut self.panel);
             if !to_song {
+                // (an insert's knob: its key too)
+                if let Some(knob) = par.id.strip_suffix("_wet") {
+                    let p = crate::behavior::knob_from_engine(start.into());
+                    self.panel.set_knob(knob, p);
+                    link.forward(&mut self.panel);
+                    continue;
+                }
                 link.send_value(&par.id, start);
                 self.panel.adopt(&par.id, i32::from(start));
                 self.lfo_around(&par.id, start);
@@ -666,7 +673,7 @@ impl App {
 
     /// The parameters of row `row`.
     pub fn row_params(&self, row: usize) -> Vec<Param> {
-        params(row, &self.panel.slots, self.panel.comp_id)
+        params(row, &self.panel.slot_codes(), self.panel.comp_id)
     }
 
     /// The zoomed row's parameters.
@@ -709,7 +716,7 @@ impl App {
         // an insert's knob is its amount
         let is = |p: &Param| p.id == id || p.id.strip_suffix("_wet") == Some(id);
         let found = (0..ROWS).find_map(|row| {
-            let i = params(row, &self.panel.slots, self.panel.comp_id)
+            let i = params(row, &self.panel.slot_codes(), self.panel.comp_id)
                 .iter()
                 .position(is)?;
             Some((row, i))
@@ -757,6 +764,15 @@ impl App {
     /// What the song moves the chosen parameter to.
     pub fn lane_curve(&self) -> Vec<(i32, u8)> {
         match (self.lane_param(), &self.link) {
+            // an insert's amount is its knob's: 0 while its key is off
+            (Some(p), Some(link)) if p.id.ends_with("_wet") => {
+                let l = link.values((p.device.id(), p.ctrl), 0);
+                if l.iter().all(|e| e.0 <= 0) {
+                    Vec::new()
+                } else {
+                    l
+                }
+            }
             (Some(p), Some(link)) => curve(&link.loaded_tracks()[p.device as usize], p.ctrl),
             _ => Vec::new(),
         }
@@ -1990,10 +2006,8 @@ impl App {
 
     /// The on switch of an effects slot's effect; none for the master.
     fn lane_switch(&self, row: usize) -> Option<String> {
-        let fx = *self.panel.slots.get(row.checked_sub(4)?)?;
-        let kind = crate::model::FX_KINDS.get(fx as usize)?;
-        // of two of one effect, the lower slot's is the second
-        let second = self.panel.slots[..row - 4].contains(&fx);
+        let slot = row.checked_sub(4)?;
+        let (kind, second) = crate::automation::slot_effect(&self.panel.slot_codes(), slot)?;
         Some(format!("{kind}{}.on", if second { "_b" } else { "" }))
     }
 
@@ -2471,9 +2485,11 @@ impl App {
         };
         let kind = crate::model::FX_KINDS.get(fx as usize);
         let name = kind.map_or(String::new(), |k| crate::automation::label_of(k));
-        // of two of one effect, the lower slot's is the second
-        let second = self.panel.slots[..row - 4].contains(&fx);
-        if second { format!("{name} 2") } else { name }
+        if crate::model::is_second_of_two(&self.panel.slot_codes(), row - 4) {
+            format!("{name} 2")
+        } else {
+            name
+        }
     }
 
     /// The picker of the chosen cell, and its input.

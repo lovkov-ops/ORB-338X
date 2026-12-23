@@ -628,8 +628,12 @@ pub const FX_SHIFT: u8 = 8;
 /// channels' knobs are the delay's controllers ([`crate::glitch::ctrl`]), its steps
 /// [`Frame::glitch`]'s.
 pub const FX_GLITCH: u8 = 9;
-/// This fork: the mixer's controllers of the second delay (the lower of two slots that hold
-/// the delay): `DELAY_B + p`, p the delay's controller 0..4 ([`crate::delay::ENABLED`]..).
+/// This fork: added to a slot's effect: the slot holds the second one of it ([`instance_in`]),
+/// whatever slot has the first and whether any has.
+pub const SLOT_B: u8 = 64;
+const SLOT_B_LAST: u8 = SLOT_B + FX_GLITCH;
+/// This fork: the mixer's controllers of the second delay ([`instance_in`]): `DELAY_B + p`, p the
+/// delay's controller 0..4 ([`crate::delay::ENABLED`]..).
 pub const DELAY_B: u8 = SLOT + 4;
 /// This fork: the mixer's controller of channel c's send into the second delay, `SEND_B + c`.
 pub const SEND_B: u8 = DELAY_B + 5;
@@ -821,7 +825,7 @@ impl MixerParams {
     }
 
     /// Sets this fork's controller `ctrl` ([`is_fork_mixer`]); others: nothing.
-    fn set_fork(&mut self, ctrl: u8, value: u8) {
+    pub fn set_fork(&mut self, ctrl: u8, value: u8) {
         match ctrl {
             LIMIT => self.limit = value,
             LIMIT_AMT => self.limit_amt = value.min(127),
@@ -897,8 +901,12 @@ impl MixerParams {
             }
             _ if ctrl >= SLOT && is_fork_mixer(ctrl) => {
                 // the compressor is no slot's (each channel's own, [`CCOMP`]): the reverb
-                let v = value.min(FX_GLITCH);
-                self.slots[(ctrl - SLOT) as usize] = if v == FX_COMP { FX_RVRB } else { v };
+                let (v, second) = match value {
+                    SLOT_B..=SLOT_B_LAST => (fx_in(value), SLOT_B),
+                    v => (v.min(FX_GLITCH), 0),
+                };
+                let v = if v == FX_COMP { FX_RVRB } else { v };
+                self.slots[(ctrl - SLOT) as usize] = v | second;
             }
             _ if ctrl >= MORE && is_fork_mixer(ctrl) => {
                 let x = (ctrl - MORE) as usize;
@@ -999,16 +1007,16 @@ impl MixerParams {
         }
     }
 
-    /// How many slots hold effect `fx`.
-    pub fn slots_of(&self, fx: u8) -> usize {
-        self.slots.iter().filter(|&&s| s == fx).count()
+    /// Whether a slot holds the `inst`th (0 the first) of effect `fx`.
+    pub fn holds(&self, fx: u8, inst: usize) -> bool {
+        slot_of(&self.slots, fx, inst).is_some()
     }
 
     /// The order a channel runs its inserts in (0 the distortion, 1 the PCF, 2 the
     /// compressor): their slots' order (the original's: 0, 1, 2). An insert no slot holds goes
     /// last, in the original's order.
     pub fn insert_order(&self) -> [usize; 3] {
-        let at = |fx: u8| self.slots.iter().position(|&s| s == fx).unwrap_or(4);
+        let at = |fx: u8| self.slots.iter().position(|&s| fx_in(s) == fx).unwrap_or(4);
         let mut order = [0, 1, 2];
         order.sort_by_key(|&k| at([FX_DIST, FX_PCF, FX_COMP][k]));
         order
@@ -1714,7 +1722,7 @@ impl Frame {
         }
         // this fork: the second delay while two slots hold the delay (made with its own line,
         // dropped with it), given the controllers that changed
-        if p.slots_of(FX_DELAY) >= 2 {
+        if p.holds(FX_DELAY, 1) {
             let db = self.delay_b.get_or_insert_with(|| {
                 let mut d = crate::delay::Delay::new(crate::process::ProcessState::new());
                 d.silence();
@@ -1802,7 +1810,7 @@ impl Frame {
         for (c, copies) in self.copies_b.iter_mut().enumerate() {
             for (k, sides) in copies.iter_mut().enumerate() {
                 let fx = [FX_DIST, FX_PCF, FX_COMP][k];
-                if p.slots_of(fx) < 2 || p.wet_b[c][k] == 0 {
+                if !p.holds(fx, 1) || p.wet_b[c][k] == 0 {
                     *sides = [None, None];
                     if k == 0 {
                         for fx in &mut self.kinds[c][1] {
@@ -1866,14 +1874,12 @@ impl Frame {
                     continue;
                 }
                 let chain: &mut voices::GroupChain = slot.get_or_insert_with(Default::default);
-                let mut seen = [0usize; 3];
                 for s in 0..4 {
                     let Some(k) = insert_index(p.slots[s]) else {
                         chain.ins[s] = [None, None];
                         continue;
                     };
-                    let inst = seen[k];
-                    seen[k] += 1;
+                    let inst = instance_in(&p.slots, s);
                     let hears = if inst == 0 {
                         [r.dist, r.pcf || r.pcf_copy, r.comp || r.comp_copy][k]
                     } else {
@@ -1911,7 +1917,7 @@ impl Frame {
         for k in 0..3 {
             let fx = FX_CHO + k as u8;
             for inst in 0..2 {
-                let on = p.slots_of(fx) > inst
+                let on = p.holds(fx, inst)
                     && p.mods[k][inst][crate::modfx::ON] != 0
                     && (0..4).any(|c| p.mod_send[c][k][inst] != 0);
                 if !on {
@@ -1927,7 +1933,7 @@ impl Frame {
         }
         // and the reverbs
         for inst in 0..2 {
-            let on = p.slots_of(FX_RVRB) > inst
+            let on = p.holds(FX_RVRB, inst)
                 && p.rvrb[inst][crate::reverb::ON] != 0
                 && (0..4).any(|c| p.rvrb_send[c][inst] != 0);
             if !on {
@@ -1940,7 +1946,7 @@ impl Frame {
             self.meters_rvrb[inst] = rv.meter();
         }
         // and the pitch shifter
-        let on = p.slots_of(FX_SHIFT) > 0
+        let on = p.holds(FX_SHIFT, 0)
             && p.shift[crate::shift::ON] != 0
             && p.shift_send.iter().any(|&s| s != 0);
         if on {
@@ -2040,7 +2046,7 @@ impl Frame {
         };
         let splits = self.splits();
         // this fork: the GLTCHes' settings (the delay's controllers), the slots that hold them
-        // (the first one the lower) and their steps in this block (glitch.rs)
+        // and their steps in this block (glitch.rs)
         let glitch_slots: [Option<usize>; crate::glitch::COUNT] =
             std::array::from_fn(|i| slot_of(&self.devices.mixer.live.slots, FX_GLITCH, i));
         for (i, g) in self.glitch.iter_mut().enumerate() {
@@ -2130,8 +2136,8 @@ impl Frame {
                 ),
             ];
             // this fork: in their slots' order (the original's: the distortion, the PCF, the
-            // compressor); an insert no slot holds is not heard; the lower of two slots that
-            // hold an insert is its second one, each channel's own copy
+            // compressor); an insert no slot holds is not heard; an insert's second one
+            // (instance_in) is each channel's own copy
             let in_slots = self.devices.mixer.live.slots;
             let wet_b = self.devices.mixer.live.wet_b[c];
             let copies_b = &mut self.copies_b[c];
@@ -2141,12 +2147,11 @@ impl Frame {
             let ccomp_ott = self.devices.mixer.live.ccomp[c][CCOMP_OTT];
             let [kind_a, kind_b] = &mut self.kinds[c];
             let [ott_a, ott_b] = &mut self.otts[c];
-            let mut seen = [false; 3];
             // the compressor, no slot's, after the slots' inserts (where the original's fourth
             // slot had it); a split drum machine's after its sets are summed (below)
             let chain = (in_slots.into_iter().enumerate())
+                .map(|(s, code)| (Some(s), fx_in(code)))
                 .filter(|&(_, fx)| fx != FX_COMP)
-                .map(|(s, fx)| (Some(s), fx))
                 .chain((!split_now).then_some((None, FX_COMP)));
             // this fork: the GLTCHes after the slots' inserts, before the compressor, the first
             // one first: as much as the channel's knob says, of a 303 what its slot's lamp lets
@@ -2178,7 +2183,7 @@ impl Frame {
                 };
                 // a 303's sound before the insert of a slot whose lamp fades (step_fx.rs)
                 let before = s.zip(gates.as_ref()).map(|(s, g)| (g[s], *bus));
-                if seen[k] {
+                if s.is_some_and(|s| instance_in(&in_slots, s) > 0) {
                     let [left, right] = &mut copies_b[k];
                     let Some(lc) = left else {
                         continue;
@@ -2208,7 +2213,6 @@ impl Frame {
                         }
                     }
                 } else {
-                    seen[k] = true;
                     if let Some((ins, song)) = inserts[k].take() {
                         ctx.stack_word = self.stack_word;
                         let b = if split_now {
@@ -2281,13 +2285,11 @@ impl Frame {
                     };
                     let chain: &mut voices::GroupChain = chain;
                     let [pl, pr] = &mut split.parts[set];
-                    let mut seen = [0usize; 3];
                     for (s, &fx) in slots.iter().enumerate() {
                         let Some(k) = insert_index(fx) else {
                             continue;
                         };
-                        let inst = seen[k].min(1);
-                        seen[k] += 1;
+                        let inst = instance_in(&slots, s).min(1);
                         let w = if inst == 0 { wet[k] } else { wb[k] };
                         let alt = alt_of(k, kinds[inst], otts[inst]);
                         for (side, b) in [&mut *pl, &mut *pr].into_iter().enumerate() {
@@ -2560,7 +2562,7 @@ impl Frame {
         }
         // 0x10013844: the send effect
         ctx.stack_word = None;
-        if self.devices.mixer.live.slots.contains(&FX_DELAY) {
+        if self.devices.mixer.live.holds(FX_DELAY, 0) {
             self.devices.delay.process(&mut self.state.send, l, r, &ctx);
             self.stack_word = self.devices.delay.stack_word(self.out_end, self.stack_word);
         } else {
@@ -2747,17 +2749,29 @@ enum Alt {
 
 /// This fork: the insert (0 DIST, 1 PCF, 2 COMP) effect `fx` of a slot is; none for a send.
 fn insert_index(fx: u8) -> Option<usize> {
-    [FX_DIST, FX_PCF, FX_COMP].iter().position(|&f| f == fx)
+    [FX_DIST, FX_PCF, FX_COMP]
+        .iter()
+        .position(|&f| f == fx_in(fx))
+}
+
+/// This fork: the effect of a slot's value (without [`SLOT_B`]).
+pub fn fx_in(slot: u8) -> u8 {
+    slot & !SLOT_B
+}
+
+/// This fork: which one of its effect slot `s` holds: 0 the first (the song's own), 1 the
+/// second, with controllers of its own. A slot with [`SLOT_B`] holds the second; of two without
+/// it (an older song's) the lower one does.
+pub fn instance_in(slots: &[u8; 4], s: usize) -> usize {
+    match slots[s] {
+        v if v & SLOT_B != 0 => 1,
+        v => slots[..s].iter().filter(|&&o| o == v).count(),
+    }
 }
 
 /// This fork: the slot that holds the `inst`th (0 the first) of effect `fx`.
-fn slot_of(slots: &[u8; 4], fx: u8, inst: usize) -> Option<usize> {
-    slots
-        .iter()
-        .enumerate()
-        .filter(|x| *x.1 == fx)
-        .nth(inst)
-        .map(|x| x.0)
+pub fn slot_of(slots: &[u8; 4], fx: u8, inst: usize) -> Option<usize> {
+    (0..4).find(|&s| fx_in(slots[s]) == fx && instance_in(slots, s) == inst)
 }
 
 /// The alternative of insert k (0 DIST, 1 PCF, 2 COMP) given its DIST kind and its OTT.
