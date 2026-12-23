@@ -316,7 +316,7 @@ Actions are pinned to a commit SHA (the version in a comment). No workflow uses 
     so formatting needs a nightly; this one is pinned and installed with
     `rustup toolchain install nightly-2026-10-18 --profile minimal --component rustfmt`.
     Build, clippy and tests use the stable toolchain pinned in `rust-toolchain.toml`.
-  - `test` on `ubuntu-latest`, `windows-latest` and `macos-latest`:
+  - `test` on `ubuntu-latest`, `windows-latest` and `macos-15-intel`:
     `cargo clippy --workspace --all-targets --locked -- -D warnings` and
     `cargo test --workspace --locked --no-fail-fast` (one run shows every failure). Some tests
     run `tools/*.py` with Python 3 (every runner has it): `ORB_PYTHON` if set, else the first of
